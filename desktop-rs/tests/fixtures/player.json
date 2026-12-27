@@ -1,0 +1,1 @@
+{"videoDetails":{"videoId":"a","title":"Uno"},"streamingData":{"formats":[{"url":"https://example.org/video","height":720}],"adaptiveFormats":[{"url":"https://example.org/audio","mimeType":"audio/mp4"}]}}
