@@ -113,18 +113,58 @@ pub fn channel(id: &str, v: &V) -> ChannelInfo {
         videos: videos(&v["contents"]),
     }
 }
-fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
-    let (endpoint, mut body) = match cmd {
-        "search" => ("search", json!({"query":arg})),
-        "info" => ("player", json!({"videoId":arg})),
-        "channel" => (
-            "browse",
-            json!({"browseId":arg,"params":"EgZ2aWRlb3PyBgQKAjoA"}),
-        ),
-        _ => return Err("Usa search TEXTO | info VIDEO_ID | channel UC_ID".into()),
+fn payload(path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
+    use rquickjs::{Context, Function, Runtime};
+    let source = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            include_str!("../../../extractors/youtube.js").to_owned()
+        }
+        Err(e) => return Err(e.to_string()),
     };
-    body["context"] =
-        json!({"client":{"clientName":"WEB","clientVersion":"2.20250620.01.00","hl":"es"}});
+    let rt = Runtime::new().map_err(|e| e.to_string())?;
+    rt.set_memory_limit(4 * 1024 * 1024);
+    let start = std::time::Instant::now();
+    rt.set_interrupt_handler(Some(Box::new(move || {
+        start.elapsed() > Duration::from_millis(200)
+    })));
+    let context = Context::full(&rt).map_err(|e| e.to_string())?;
+    let data = context
+        .with(|ctx| -> rquickjs::Result<String> {
+            ctx.eval::<(), _>(source)?;
+            let f: Function = ctx.globals().get("payload")?;
+            f.call((cmd, arg))
+        })
+        .map_err(|e| format!("youtube.js: {e}"))?;
+    serde_json::from_str(&data).map_err(|e| e.to_string())
+}
+
+#[test]
+fn reload() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("np-js-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("youtube.js");
+    assert_eq!(payload(&path, "search", "test")?["query"], "test");
+    std::fs::write(&path, "function payload(){return JSON.stringify({rev:2})}").unwrap();
+    assert_eq!(payload(&path, "search", "test")?["rev"], 2);
+    std::fs::write(&path, "throw Error()").unwrap();
+    assert!(payload(&path, "search", "test").is_err());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    Ok(())
+}
+fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
+    let endpoint = match cmd {
+        "search" => "search",
+        "info" => "player",
+        "channel" => "browse",
+        _ => return Err("Comando desconocido".into()),
+    };
+    let path = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("extractors")
+        .join("youtube.js");
+    let body = payload(&path, cmd, arg)?;
     let mut response = agent
         .post(format!(
             "https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"
