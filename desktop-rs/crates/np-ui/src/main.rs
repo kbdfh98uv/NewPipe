@@ -207,6 +207,9 @@ impl App {
     }
 
     fn request(&mut self, ctx: &Context, cmd: &str, arg: String) {
+        self.request_from(ctx, cmd, arg, self.s.instance.clone())
+    }
+    fn request_from(&mut self, ctx: &Context, cmd: &str, arg: String, instance: String) {
         if self.pending.is_some() {
             return;
         }
@@ -216,7 +219,8 @@ impl App {
         self.failed = false;
         self.status = "Cargando…".into();
         let ctx = ctx.clone();
-        let instance = self.s.instance.clone();
+
+        let alternate = self.s.instance.is_empty() && !instance.is_empty();
         let cmd = cmd.to_owned();
         std::thread::spawn(move || {
             let r = (|| {
@@ -229,7 +233,13 @@ impl App {
                 }
                 pool.submit(cmd, arg)?.recv().map_err(|e| e.to_string())?
             })();
-            let _ = tx.send(r);
+            let _ = tx.send(r.map_err(|e| {
+                if alternate {
+                    format!("Invidious no pudo reproducir el video. {e}")
+                } else {
+                    e
+                }
+            }));
             ctx.request_repaint();
         });
     }
@@ -575,9 +585,28 @@ impl eframe::App for App {
             if self.failed
                 && self.pending.is_none()
                 && let Some((cmd, arg)) = self.last.clone()
-                && ui.button("Reintentar").clicked()
             {
-                self.request(&ctx, &cmd, arg)
+                if ui.button("Reintentar").clicked() {
+                    self.request(&ctx, &cmd, arg.clone())
+                }
+                if cmd == "info"
+                    && self.s.instance.is_empty()
+                    && !arg.is_empty()
+                    && arg
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                {
+                    ui.label("Podés probar este video sin cambiar Ajustes. Estos servidores públicos de Invidious recibirán tu IP y el ID del video al consultarlos.");
+                    ui.small(
+                        "invidious.nerdvpn.de · yt.chocolatemoo53.com · invidious.tiekoetter.com",
+                    );
+                    ui.horizontal_wrapped(|ui|{
+if ui.button("Probar con Invidious").clicked(){
+self.request_from(&ctx,"info",arg.clone(),"https://invidious.nerdvpn.de,https://yt.chocolatemoo53.com,https://invidious.tiekoetter.com".into());
+}
+if ui.button("Copiar enlace de YouTube").clicked(){ctx.copy_text(format!("https://www.youtube.com/watch?v={arg}"))}
+});
+                }
             }
         }
         ui.collapsing("Diagnóstico", |ui| {

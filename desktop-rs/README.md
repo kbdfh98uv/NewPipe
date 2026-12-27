@@ -89,3 +89,7 @@ Descomprimir en una carpeta escribible. El marcador portable junto al binario ha
 En Ajustes o NP_INSTANCE usar una URL Invidious, hasta tres separadas por comas para conmutación, o pt+https://servidor para PeerTube. Cada instancia configurada puede recibir las consultas al fallar la anterior. Usar servidores de confianza. CLI admite search:2 TEXTO, playlist ID y comments ID con Invidious. PeerTube admite search, channel e info. El feed se actualiza desde Suscripciones. La cola dura la sesión. M silencia y S alterna velocidad. La importación reemplaza la biblioteca y requiere confirmación en UI.
 
 La interfaz conserva el último punto de reproducción de forma aproximada. El tiempo exacto de reanudación y la recuperación de red en servidores no buscables no están garantizados. Las pruebas sintéticas no garantizan disponibilidad ni compatibilidad actual con cada instancia.
+
+### Si YouTube devuelve un video sin pistas
+
+El mensaje aparece antes de cargar libmpv. Cambiar H.264 por VP9 no crea enlaces de reproducción. Si falla la reproducción directa, «Probar con Invidious» solicita el mismo ID, solo para ese intento, a un máximo de tres servidores públicos de la [lista oficial](https://github.com/iv-org/documentation/blob/master/docs/instances.md). Cada servidor consultado recibe la IP y el identificador. La búsqueda y los ajustes no se modifican. La disponibilidad de esos servidores varía. «Copiar enlace de YouTube» permite conservar la URL original. No se descifran firmas ni se garantiza la reproducción de formatos protegidos.

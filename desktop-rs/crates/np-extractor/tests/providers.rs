@@ -63,3 +63,27 @@ fn invalid_js() {
     }
     std::fs::remove_file(p).unwrap();
 }
+#[test]
+fn default_playback_diagnostics() {
+    use np_extractor::{MediaError, info};
+    use serde_json::json;
+    assert_eq!(
+        info(&json!({"videoDetails":{"videoId":"id"}})).unwrap_err(),
+        MediaError::Missing
+    );
+    assert!(
+        matches!(info(&json!({"videoDetails":{"videoId":"id"},"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Acceso"}})),Err(MediaError::Unavailable(s)) if s.contains("Acceso"))
+    );
+}
+#[test]
+fn alternate_video() {
+    let bad = server(200, r#"{"videoId":"example","formatStreams":[]}"#);
+    let good = server(
+        200,
+        r#"{"videoId":"example","title":"demo","formatStreams":[{"url":"/video.mp4","qualityLabel":"720p60","type":"video/mp4"}],"hlsUrl":"/index.m3u8"}"#,
+    );
+    let v = query(format!("{bad},{good}"), "info");
+    assert_eq!(v["tracks"][0]["url"], format!("{good}/video.mp4"));
+    assert_eq!(v["tracks"][0]["height"], 720);
+    assert_eq!(v["tracks"][1]["url"], format!("{good}/index.m3u8"));
+}

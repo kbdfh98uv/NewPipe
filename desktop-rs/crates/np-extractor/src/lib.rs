@@ -68,12 +68,18 @@ pub fn videos(v: &V) -> Vec<StreamInfo> {
 pub enum MediaError {
     Unavailable(String),
     Unsupported,
+    Missing,
 }
 impl std::fmt::Display for MediaError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Self::Unavailable(s) => f.write_str(s),
-            Self::Unsupported => f.write_str("Solo formatos protegidos o no compatibles"),
+            Self::Unsupported => f.write_str(
+                "El proveedor no ofreció enlaces directos ni manifiestos HLS/DASH compatibles.",
+            ),
+            Self::Missing => {
+                f.write_str("El proveedor devolvió los datos del video sin pistas de reproducción.")
+            }
         }
     }
 }
@@ -84,6 +90,15 @@ impl From<String> for MediaError {
     }
 }
 pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
+    let status = &v["playabilityStatus"];
+    if let Some(code) = status["status"].as_str()
+        && code != "OK"
+    {
+        let reason = status["reason"]
+            .as_str()
+            .unwrap_or("El proveedor no permite reproducir este video");
+        return Err(MediaError::Unavailable(format!("{code} · {reason}")));
+    }
     let d = &v["videoDetails"];
     let id = d["videoId"]
         .as_str()
@@ -125,6 +140,12 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
         }
     }
     if tracks.is_empty() {
+        if ["formats", "adaptiveFormats"]
+            .iter()
+            .all(|k| data[k].as_array().is_none_or(Vec::is_empty))
+        {
+            return Err(MediaError::Missing);
+        }
         return Err(MediaError::Unsupported);
     }
     Ok(StreamInfo {
@@ -224,7 +245,7 @@ fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
         return Err("Respuesta sin contenido compatible".into());
     }
     Ok(match cmd {
-        "info" => json!(info(&v).map_err(|e| e.to_string())?),
+        "info" => json!(info(&v).map_err(|e| format!("YouTube · {e}"))?),
         "search" => json!(videos(&v["contents"])),
         _ => json!(channel(arg, &v)),
     })
@@ -305,7 +326,32 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Re
     if cmd == "playlist" {
         return map_api("search", arg, &v["videos"]);
     }
+    if cmd == "info" {
+        if !v.is_object() {
+            return Err("Respuesta de video inválida".into());
+        }
+        let mut normalized = v;
+        for key in ["hlsUrl", "dashUrl"] {
+            absolute(&mut normalized[key], base)
+        }
+        for key in ["adaptiveFormats", "formatStreams"] {
+            if let Some(formats) = normalized[key].as_array_mut() {
+                for t in formats.iter_mut().filter(|t| t.is_object()) {
+                    absolute(&mut t["url"], base)
+                }
+            }
+        }
+        return map_api(cmd, arg, &normalized);
+    }
     map_api(cmd, arg, &v)
+}
+fn absolute(v: &mut V, base: &str) {
+    if let Some(path) = v.as_str()
+        && path.starts_with('/')
+        && !path.starts_with("//")
+    {
+        *v = json!(format!("{}{path}", base.trim_end_matches('/')))
+    }
 }
 fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
     if let Some(e) = v["error"].as_str() {
@@ -317,7 +363,7 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
             ("formatStreams", "formats"),
             ("adaptiveFormats", "adaptiveFormats"),
         ] {
-            data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"height":t["resolution"].as_str().unwrap_or("").trim_end_matches('p').parse::<u32>().ok(),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
+            data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"height":t["height"].as_u64().or_else(||["resolution","qualityLabel","size"].iter().find_map(|k|{let label=t[k].as_str()?.rsplit('x').next()?;label.split('p').next()?.parse::<u64>().ok()})),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
         }
         let mut item = json!(
             info(&json!({"videoDetails":v,"streamingData":data})).map_err(|e| e.to_string())?
