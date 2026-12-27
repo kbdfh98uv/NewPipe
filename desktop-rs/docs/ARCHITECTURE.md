@@ -16,3 +16,13 @@ BackupFileLocator requiere newpipe.db en la raíz del ZIP. NewPipeDatabase conso
 El reproductor carga libmpv API 2 dinámicamente. Se usa wid con una ventana hija X11 (también XWayland) o Win32 para dejar la presentación en manos de mpv, sin leer fotogramas en Rust ni mezclar estados OpenGL con egui. El controlador y hwdec=auto-safe determinan si la ruta efectiva evita copias. Confirmarlo con diagnóstico y herramientas de GPU.
 
 El hilo de UI consume eventos de eframe. Las respuestas despiertan la UI con request_repaint. Dos trabajadores de miniaturas comparten una cola de 12 solicitudes y una salida de dos imágenes. La caché de texturas usa bytes RGBA y la de disco fecha de modificación. Los límites excluyen buffers transitorios y sobrecarga del driver.
+
+## Persistencia y recursos
+
+Los respaldos 2–8 se migran en una copia temporal mediante la secuencia SQL de Migrations.kt antes de validar Room 9 y copiar con la API backup. Los esquemas de prueba se leen del checkout Android sin modificarlo. Las versiones futuras se rechazan. La caché del feed usa un archivo aparte y conserva la última actualización manual, hasta 32 canales y diez elementos por canal. No mezclar proveedores en el mismo directorio de datos. Los enlaces del historial y las suscripciones usan todavía convenciones de YouTube, incluso con PeerTube.
+
+SQLite usa 512 KiB como objetivo de caché por conexión principal, temporales en archivo y mmap desactivado. QuickJS se crea por operación con 24 MiB y 200 ms. Las texturas se reducen a 160×90 y se conservan como TextureHandle. La interfaz usa las fuentes integradas de egui.
+
+## Reproducción
+
+Usar XWayland con DISPLAY en Wayland. No hay backend de vídeo Wayland puro. Los controles se sitúan encima del rectángulo hijo escalado con pixels_per_point. El reproductor se inicializa bajo demanda y reutiliza el contexto de vídeo para cambios directos compatibles. Las pistas de audio externas o los cambios de modo pueden necesitar otra apertura. Los eventos de mpv despiertan la UI y durante reproducción se guarda periódicamente la posición. Reintentos de red a 1, 2 y 4 segundos con el último tiempo conocido. El retorno al punto exacto depende de la búsqueda en el servidor. Linux permite consultar vainfo desde Ajustes. Windows aprende la capacidad de D3D11VA observando hwdec-current durante la reproducción. La detección positiva de AV1 habilita su preferencia. El botón de Windows borra la caché para volver a aprender al reproducir.

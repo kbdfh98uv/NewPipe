@@ -72,3 +72,23 @@ INSERT INTO remote_playlists VALUES(1,0,'remote','link','','a',{remote}7);"))?;
     }
     Ok(())
 }
+#[test]
+fn future_version_preserves_destination() -> np_db::Result<()> {
+    let d = tempfile::tempdir()?;
+    let p = |x: &str| d.path().join(x);
+    let c = Connection::open(p("db"))?;
+    c.pragma_update(None, "user_version", 42)?;
+    drop(c);
+    let mut z = zip::ZipWriter::new(File::create(p("test"))?);
+    z.start_file("newpipe.db", zip::write::SimpleFileOptions::default())?;
+    io::copy(&mut File::open(p("db"))?, &mut z)?;
+    z.finish()?;
+    std::fs::write(p("dest"), b"keep")?;
+    let e = np_db::import(&p("test"), &p("dest")).unwrap_err();
+    assert!(matches!(
+        e.downcast_ref(),
+        Some(np_db::BackupError::Version(42))
+    ));
+    assert_eq!(std::fs::read(p("dest"))?, b"keep");
+    Ok(())
+}

@@ -18,3 +18,5 @@ Para modificar los cuerpos de solicitud sin recompilar, copiar extractors/youtub
 El script implementa payload(cmd, arg) y mapResponse(cmd, json). cmd es search, channel o info. arg es la consulta o el ID. Ambas funciones devuelven texto JSON. La primera genera el cuerpo POST y la segunda adapta el texto de respuesta a un objeto con contents (videoRenderer), metadata.channelMetadataRenderer o videoDetails y streamingData según el comando. El límite de ejecución es de 200 ms por llamada.
 
 NP_INSTANCE permite indicar una raíz Invidious opcional, por ejemplo http://localhost:3000. La instancia recibe búsquedas e identificadores. Usar una instancia de confianza. Vacío activa YouTube.
+
+Versión obligatoria globalThis.apiVersion = 1. Se recarga el archivo por llamada. Una excepción de sintaxis, versión distinta, JSON inválido o salida que no sea objeto produce error. El cuerpo requiere context y query, videoId o browseId textual según el comando. mapResponse recibe el JSON serializado y devuelve texto JSON. Sin archivo se usa la copia embebida. Un archivo presente e inválido no se sustituye silenciosamente.

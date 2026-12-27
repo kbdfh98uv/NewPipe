@@ -32,7 +32,7 @@ cd target\package
 .\np-ui.exe
 ```
 
-Los artefactos Windows de CI requieren añadir libmpv-2.dll x64 y las DLL de su distribución manualmente. Ver [empaquetado](packaging/windows/README.md). En Linux se busca libmpv.so.2 del sistema. No se necesita biblioteca de importación ni cabeceras para los bindings declarados en Rust. Sin el feature mpv se puede compilar y usar la biblioteca y el buscador sin reproducción.
+El ZIP Windows de CI incluye libmpv-2.dll x64. Ver [empaquetado](packaging/windows/README.md). En Linux se busca libmpv.so.2 del sistema. No se necesita biblioteca de importación ni cabeceras para los bindings declarados en Rust. Sin el feature mpv se puede compilar y usar la biblioteca y el buscador sin reproducción.
 
 ## Uso
 
@@ -55,7 +55,7 @@ Desde el paquete, sustituir los identificadores por valores reales:
 ./np-cli import-backup copia.zip
 ```
 
-La URL de ejemplo es ilustrativa. Cerrar la UI y conservar una copia antes de importar. La importación reemplaza la base completa después de validar Room v9, integridad y claves externas. Límite descomprimido de 512 MiB. La exportación crea un ZIP nuevo con newpipe.db, sin preferencias Android. No migra otras versiones. El historial se registra al enviar la reproducción a mpv.
+La URL de ejemplo es ilustrativa. Cerrar la UI y conservar una copia antes de importar. La importación reemplaza la base completa después de validar Room v9, integridad y claves externas. Límite descomprimido de 512 MiB. La exportación crea un ZIP nuevo con newpipe.db, sin preferencias Android. Acepta versiones 2 a 9 y migra sobre copia temporal. El historial se registra al enviar la reproducción a mpv.
 
 ## Validación
 
@@ -69,9 +69,9 @@ cargo build --locked --workspace --release --features mpv
 
 [Arquitectura](docs/ARCHITECTURE.md) · [Presupuestos](docs/BUDGETS.md) · [Dependencias](docs/DEPENDENCIES.md)
 
-Solo se procesan enlaces directos y manifiestos compatibles. La disponibilidad depende del proveedor. El selector limita pistas explícitas, mientras que libmpv gestiona la calidad interna de manifiestos adaptativos. El cliente no realiza descifrado de firmas. La detección de AV1 por GPU y la reconexión automática tras fallos de red no están implementadas.
+Solo se procesan enlaces directos y manifiestos compatibles. La disponibilidad depende del proveedor. El selector limita pistas explícitas, mientras que libmpv gestiona la calidad interna de manifiestos adaptativos. El cliente no realiza descifrado de firmas. La detección y los límites de reconexión se describen en docs/ARCHITECTURE.md.
 
-La prueba virtual Linux con Xvfb y Mesa usó una API local sintética, una miniatura, vídeo H.264 320×180 y audio AAC externo con salida nula. NP_TEST_HEADLESS=1 habilita GPU por software y audio nulo únicamente para pruebas. Se observaron 85,1 MiB RSS y 0,01 s de CPU en 60 s de reposo. El objetivo de RSS no se alcanzó en esta configuración. No se ha comprobado la aceleración física, el arranque en frío ni la ejecución Windows.
+Ver docs/BUDGETS.md para mediciones comparables. El RSS de 82 MiB con veinte miniaturas excede el objetivo. NP_TEST_HEADLESS=1 se reserva para pruebas con audio nulo. Falta validar aceleración, audio físico, restauración de respaldos personales, servidores externos y comportamiento de ventanas en Windows.
 
 ## Mediciones en equipos reales
 
@@ -81,3 +81,11 @@ Registrar desde el inicio hasta el primer cuadro, luego dejar 60 s sin interacci
 |---|---:|---:|---:|---:|---:|---|
 | Arch | | | | | | |
 | Windows | | | | | | |
+
+## Uso portátil y proveedores
+
+Descomprimir en una carpeta escribible. El marcador portable junto al binario hace que ambos programas usen su directorio para datos, cachés y rutas relativas. Sin marcador usan el directorio de trabajo. En Linux crear el paquete portátil con NP_PORTABLE=1 bash packaging/linux/build.sh. Los paquetes requieren las bibliotecas gráficas de su plataforma.
+
+En Ajustes o NP_INSTANCE usar una URL Invidious, hasta tres separadas por comas para conmutación, o pt+https://servidor para PeerTube. Cada instancia configurada puede recibir las consultas al fallar la anterior. Usar servidores de confianza. CLI admite search:2 TEXTO, playlist ID y comments ID con Invidious. PeerTube admite search, channel e info. El feed se actualiza desde Suscripciones. La cola dura la sesión. M silencia y S alterna velocidad. La importación reemplaza la biblioteca y requiere confirmación en UI.
+
+La interfaz conserva el último punto de reproducción de forma aproximada. El tiempo exacto de reanudación y la recuperación de red en servidores no buscables no están garantizados. Las pruebas sintéticas no garantizan disponibilidad ni compatibilidad actual con cada instancia.

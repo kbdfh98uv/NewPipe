@@ -27,26 +27,49 @@ jobs:
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libmpv-dev libxkbcommon-dev libgl1-mesa-dev cmake
-      - run: rustup toolchain install stable --profile minimal --component clippy --target ${{ matrix.target }}
-      - run: cargo +stable test --locked --workspace --all-features --target ${{ matrix.target }}
-      - run: cargo +stable clippy --locked --workspace --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
-      - run: cargo +stable build --locked --workspace --release --features mpv --target ${{ matrix.target }}
-      - name: Assemble desktop archive
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-features
+      - name: Real libmpv HTTP recovery
+        if: runner.os == 'Linux'
+        run: NP_TEST_HEADLESS=1 timeout 90 cargo test --locked -p np-player --features mpv --test network -- --ignored
+      - name: Linux portable
+        if: runner.os == 'Linux'
+        run: NP_PORTABLE=1 bash packaging/linux/build.sh
+      - name: Windows portable with verified x64 mpv
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url='https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z'
+          Invoke-WebRequest -Uri $url -OutFile mpv.7z
+          if ((Get-FileHash mpv.7z).Hash -ne '9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5') { throw 'SHA-256 mismatch' }
+          7z x mpv.7z -ompv
+          $dll=Get-ChildItem mpv -Recurse -Filter libmpv-2.dll | Select-Object -First 1
+          ./packaging/windows/package.ps1 -MpvDll $dll.FullName -Portable
+      - name: Smoke and package
         shell: bash
         run: |
-          mkdir -p dist/extractors
-          cp extractors/youtube.js dist/extractors/
-          cp README.md dist/
-          src=target/${{ matrix.target }}/release
+          set -euo pipefail
+          for file in LICENSE THIRD_PARTY.md extractors/youtube.js; do test -s "target/package/$file"; done
+          test -f target/package/portable
+          cp -r target/package target/smoke
+          cp tests/fixtures/room9.zip target/smoke/
+          target/smoke/np-cli --help
+          target/smoke/np-cli import-backup room9.zip
+          target/smoke/np-cli export-backup roundtrip.zip
+          target/smoke/np-cli import-backup roundtrip.zip
           if [[ "$RUNNER_OS" == Windows ]]; then
-            cp "$src/np-cli.exe" "$src/np-ui.exe" dist/
-            echo 'Missing runtime: supply x64 libmpv-2.dll and its dependencies next to the executables.' | tee dist/DLL-STATUS.txt >> "$GITHUB_STEP_SUMMARY"
+            test -s target/package/libmpv-2.dll
+            test -s target/package/np-ui.exe
           else
-            cp "$src/np-cli" "$src/np-ui" dist/
-            tar czf desktop-linux.tar.gz -C dist .
+            test -x target/package/np-ui
+            tar czf desktop-linux.tar.gz -C target/package .
           fi
       - uses: actions/upload-artifact@v4
         with:
           name: newpipe-${{ matrix.target }}
-          path: ${{ runner.os == 'Windows' && 'desktop-rs/dist' || 'desktop-rs/desktop-linux.tar.gz' }}
+          path: ${{ runner.os == 'Windows' && 'desktop-rs/target/package' || 'desktop-rs/desktop-linux.tar.gz' }}
           if-no-files-found: error
