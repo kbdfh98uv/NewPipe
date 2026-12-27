@@ -695,7 +695,9 @@ impl eframe::App for App {
                                 &self.active
                             },
                             self.s.hardware.iter().any(|s| s == "av1"),
-                            thumb::disk() / 1024,
+                            self.cache
+                                .disk_bytes()
+                                .map_or_else(|| "…".into(), |n| (n / 1024).to_string()),
                             peak()
                         ));
                         #[cfg(feature = "mpv")]

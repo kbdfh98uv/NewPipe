@@ -15,6 +15,7 @@ pub struct Cache {
     textures: VecDeque<(String, TextureHandle)>,
     pub bytes: usize,
     cap: usize,
+    disk: Arc<Mutex<u64>>,
 }
 const DIR: &str = "thumbnails";
 fn prune(limit: u64) -> u64 {
@@ -32,6 +33,9 @@ fn prune(limit: u64) -> u64 {
             total += m.len()
         }
     }
+    if total <= limit {
+        return total;
+    }
     files.sort_unstable();
     for (_, n, path) in files {
         if total <= limit {
@@ -43,7 +47,20 @@ fn prune(limit: u64) -> u64 {
     }
     total
 }
-fn load(a: &ureq::Agent, url: &str, lock: &Mutex<()>, max: u64) -> Option<ColorImage> {
+// Even at the smallest setting a full search page fits without evicting
+// its own visible tiles and scheduling another decode on every repaint.
+fn dimensions(mib: u8) -> (u32, u32) {
+    let units = ((f64::from(mib) * 1048576. / (60. * 4. * 16. * 9.)).sqrt() as u32).clamp(1, 20);
+    (units * 16, units * 9)
+}
+
+fn load(
+    a: &ureq::Agent,
+    url: &str,
+    lock: &Mutex<u64>,
+    max: u64,
+    size: (u32, u32),
+) -> Option<ColorImage> {
     let mut h = DefaultHasher::new();
     url.hash(&mut h);
     let path = format!("{DIR}/{:016x}.npthumb", h.finish());
@@ -63,10 +80,20 @@ fn load(a: &ureq::Agent, url: &str, lock: &Mutex<()>, max: u64) -> Option<ColorI
             .limit(2 << 20)
             .read_to_vec()
             .ok()?;
-        let _guard = lock.lock().ok()?;
+        let mut used = lock.lock().ok()?;
         let n = bytes.len() as u64;
-        if n <= max && prune(max - n) <= max - n {
-            let _ = fs::write(path, &bytes);
+        if n <= max {
+            if *used > max - n {
+                // Evict a batch to amortize directory scans at capacity.
+                *used = prune((max - n).min(max * 95 / 100));
+            }
+            if *used <= max - n {
+                if fs::write(path, &bytes).is_ok() {
+                    *used += n;
+                } else {
+                    *used = prune(max);
+                }
+            }
         }
         bytes
     };
@@ -78,7 +105,7 @@ fn load(a: &ureq::Agent, url: &str, lock: &Mutex<()>, max: u64) -> Option<ColorI
     limits.max_image_height = Some(2048);
     limits.max_alloc = Some(16 << 20);
     reader.limits(limits);
-    let img = reader.decode().ok()?.thumbnail(320, 180).into_rgba8();
+    let img = reader.decode().ok()?.thumbnail(size.0, size.1).into_rgba8();
     Some(ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
         &img,
@@ -89,10 +116,10 @@ impl Cache {
         let (tx, q) = mpsc::sync_channel::<String>(12);
         let (out, rx) = mpsc::sync_channel(2);
         let q = Arc::new(Mutex::new(q));
-        let lock = Arc::new(Mutex::new(()));
+        let size = dimensions(s.textures_mib);
         let disk = u64::from(s.disk_mib.min(100)) << 20;
         let _ = fs::create_dir_all(DIR);
-        prune(disk);
+        let lock = Arc::new(Mutex::new(prune(disk)));
         for _ in 0..2 {
             let (ctx, q, out, lock) = (ctx.clone(), q.clone(), out.clone(), lock.clone());
             let _worker = std::thread::Builder::new()
@@ -109,7 +136,7 @@ impl Cache {
                             Err(_) => return,
                         };
                         let Ok(url) = msg else { return };
-                        let img = load(&a, &url, &lock, disk);
+                        let img = load(&a, &url, &lock, disk, size);
                         if out.send((url, img)).is_err() {
                             return;
                         }
@@ -124,8 +151,12 @@ impl Cache {
             pending: Default::default(),
             failed: Default::default(),
             textures: Default::default(),
+            disk: lock,
             cap: usize::from(s.textures_mib.min(24)) << 20,
         }
+    }
+    pub fn disk_bytes(&self) -> Option<u64> {
+        self.disk.try_lock().ok().map(|v| *v)
     }
     pub fn drain(&mut self, ctx: &Context) {
         while let Ok((url, img)) = self.rx.try_recv() {
@@ -160,7 +191,13 @@ impl Cache {
         if let Some(i) = self.textures.iter().position(|p| p.0 == url)
             && let Some(item) = self.textures.remove(i)
         {
+            let ratio = item.1.aspect_ratio() / rect.aspect_ratio();
+            let uv = eframe::egui::Rect::from_center_size(
+                eframe::egui::pos2(0.5, 0.5),
+                eframe::egui::vec2((1. / ratio).min(1.), ratio.min(1.)),
+            );
             eframe::egui::Image::new((item.1.id(), rect.size()))
+                .uv(uv)
                 .corner_radius(11)
                 .paint_at(ui, rect);
             self.textures.push_back(item);
@@ -185,6 +222,7 @@ fn texture_eviction() {
         failed: Default::default(),
         textures: Default::default(),
         cap: 16,
+        disk: Default::default(),
     };
     for key in 0..500 {
         out.send((
@@ -197,12 +235,12 @@ fn texture_eviction() {
     assert_eq!(c.bytes, 16);
     assert_eq!(c.textures[0].0, "499");
 }
-pub fn disk() -> u64 {
-    fs::read_dir(DIR)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.metadata().ok())
-        .map(|m| m.len())
-        .sum()
+#[test]
+fn page_fits_texture_budget() {
+    for mib in 1..=24 {
+        let (w, h) = dimensions(mib);
+        assert!(w <= 320 && h <= 180);
+        assert!(60 * w * h * 4 <= u32::from(mib) << 20);
+    }
+    assert_eq!(dimensions(16), (320, 180));
 }
