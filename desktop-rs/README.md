@@ -71,7 +71,7 @@ cargo build --locked --workspace --release --features mpv
 
 Solo se procesan enlaces directos y manifiestos compatibles. La disponibilidad depende del proveedor. El selector limita pistas explícitas, mientras que libmpv gestiona la calidad interna de manifiestos adaptativos. El cliente no realiza descifrado de firmas. La detección y los límites de reconexión se describen en docs/ARCHITECTURE.md.
 
-Ver docs/BUDGETS.md para mediciones comparables. El RSS de 82 MiB con veinte miniaturas excede el objetivo. NP_TEST_HEADLESS=1 se reserva para pruebas con audio nulo. Falta validar aceleración, audio físico, restauración de respaldos personales, servidores externos y comportamiento de ventanas en Windows.
+Ver docs/BUDGETS.md para mediciones comparables. El RSS de 81,6 MiB con veinte miniaturas excede el objetivo. NP_TEST_HEADLESS=1 se reserva para pruebas con audio nulo. Falta validar aceleración, audio físico, restauración de respaldos personales, servidores externos y comportamiento de ventanas en Windows.
 
 ## Mediciones en equipos reales
 

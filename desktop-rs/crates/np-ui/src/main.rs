@@ -15,6 +15,11 @@ const TABS: [&str; 5] = [
 ];
 type Reply = Result<serde_json::Value, String>;
 struct App {
+    #[cfg(feature = "mpv")]
+    fallback: Option<StreamInfo>,
+    #[cfg(feature = "mpv")]
+    opened_audio: bool,
+    failed: bool,
     queue: Vec<String>,
     cursor: usize,
     #[cfg(feature = "mpv")]
@@ -67,6 +72,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Box::new(move |cc| {
             Ok(Box::new(App {
+                #[cfg(feature = "mpv")]
+                fallback: None,
+                #[cfg(feature = "mpv")]
+                opened_audio: false,
+                failed: false,
                 queue: vec![],
                 cursor: 0,
                 #[cfg(feature = "mpv")]
@@ -108,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 impl App {
     #[cfg(feature = "mpv")]
-    fn events(&mut self, ctx: &Context) {
+    fn events(&mut self, ctx: &Context, frame: &eframe::Frame) {
         if let Some(rx) = &self.probe
             && let Ok(v) = rx.try_recv()
         {
@@ -169,6 +179,17 @@ impl App {
                     self.deadline = Some(std::time::Instant::now() + d);
                     ctx.request_repaint_after(d)
                 } else {
+                    if let Some(item) = self.fallback.take() {
+                        match self.play(frame, item) {
+                            Ok(()) => {
+                                self.fallback = None;
+                                self.status = "Probando pista alternativa".into();
+                                return;
+                            }
+                            Err(e) => self.status = e,
+                        }
+                    }
+                    self.failed = true;
                     self.status = format!("Error de reproducción {code}")
                 }
             }
@@ -192,6 +213,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.last = Some((cmd.into(), arg.clone()));
         self.pending = Some((cmd.into(), rx));
+        self.failed = false;
         self.status = "Cargando…".into();
         let ctx = ctx.clone();
         let instance = self.s.instance.clone();
@@ -274,32 +296,50 @@ impl App {
             }
             self.surface.as_ref().map(|s| s.id)
         };
+        let current = format!("https://www.youtube.com/watch?v={}", item.id);
+        let seconds = self
+            .db
+            .progress(&current, None)
+            .map_err(|e| e.to_string())?
+            .max(0) as f64
+            / 1000.;
         let (url, audio) = np_player::select(&item.tracks, &self.s)?;
         if let Some(p) = &mut self.player
             && audio.is_none()
             && self.reusable
             && !self.s.audio_only
         {
-            p.replace(url)?;
+            p.replace(url, seconds)?;
         } else {
             self.player = None;
-            self.player = Some(np_player::Player::open(&self.s, &item.tracks, wid)?);
+            self.player = Some(np_player::Player::open_at(
+                &self.s,
+                &item.tracks,
+                wid,
+                seconds,
+            )?);
             self.reusable = audio.is_none() && !self.s.audio_only;
         }
         self.retry = Default::default();
         self.deadline = None;
         self.tab = 3;
         self.status = item.title.clone();
-        self.current = format!("https://www.youtube.com/watch?v={}", item.id);
-        let ms = self
-            .db
-            .progress(&self.current, None)
-            .map_err(|e| e.to_string())?;
-        if ms > 0
-            && let Some(p) = &self.player
-        {
-            p.command(&["set", "start", &(ms as f64 / 1000.).to_string()])?;
-        }
+        self.opened_audio = self.s.audio_only;
+        let chosen = url.to_owned();
+        let mut alt = item.tracks;
+        alt.retain(|t| t.url != chosen);
+        self.fallback = if np_player::select(&alt, &self.s).is_ok() {
+            Some(StreamInfo {
+                tracks: alt,
+                id: item.id.clone(),
+                title: item.title.clone(),
+                thumbnail: item.thumbnail,
+            })
+        } else {
+            None
+        };
+        self.current = current;
+        self.retry.position = seconds;
         self.db
             .record(
                 &item.title,
@@ -464,6 +504,9 @@ impl App {
         });
         if self.items.is_empty() && self.pending.is_none() {
             ui.label("Busca un vídeo o actualiza tus suscripciones.");
+            if self.s.instance.is_empty() {
+                ui.label("YouTube directo · Configura Invidious o PeerTube en Ajustes si no hay conexión.");
+            }
         }
         if !self.s.instance.is_empty() {
             ui.horizontal(|ui| {
@@ -512,8 +555,9 @@ impl eframe::App for App {
         ui.add_space(6.);
         self.cache.drain(&ctx);
         #[cfg(feature = "mpv")]
-        self.events(&ctx);
+        self.events(&ctx, frame);
         if let Err(e) = self.receive(frame) {
+            self.failed = true;
             self.status = e
         }
         let focus = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K));
@@ -528,7 +572,8 @@ impl eframe::App for App {
         ui.separator();
         if !self.status.is_empty() {
             ui.label(&self.status);
-            if self.pending.is_none()
+            if self.failed
+                && self.pending.is_none()
                 && let Some((cmd, arg)) = self.last.clone()
                 && ui.button("Reintentar").clicked()
             {
@@ -620,6 +665,13 @@ impl eframe::App for App {
                         if ui.button("Audio · A").clicked() || ui.input(|i| i.key_pressed(Key::A))
                         {
                             self.s.audio_only = !self.s.audio_only;
+                            if !self.s.audio_only
+                                && self.opened_audio
+                                && let Some(id) = self.queue.get(self.cursor)
+                            {
+                                self.request(&ctx, "info", id.clone());
+                                return;
+                            }
                             let _ = p.command(&[
                                 "set",
                                 "vid",
@@ -631,10 +683,12 @@ impl eframe::App for App {
                 #[cfg(feature = "mpv")]
                 if self.player.is_some() && !self.s.audio_only {
                     let r = ui.available_rect_before_wrap();
-                    rect = Some(
-                        [r.left(), r.top(), r.width(), r.height()]
-                            .map(|n| (n * ctx.pixels_per_point()) as i32),
-                    );
+                    if r.width() > 1. && r.height() > 1. {
+                        rect = Some(
+                            [r.left(), r.top(), r.width(), r.height()]
+                                .map(|n| (n * ctx.pixels_per_point()) as i32),
+                        );
+                    }
                 }
             }
             _ => self.settings(ui),

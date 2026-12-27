@@ -34,6 +34,14 @@ fn check(code: i32) -> Result<(), String> {
 }
 impl Player {
     pub fn open(s: &Settings, tracks: &[Track], wid: Option<u64>) -> Result<Self, String> {
+        Self::open_at(s, tracks, wid, 0.)
+    }
+    pub fn open_at(
+        s: &Settings,
+        tracks: &[Track],
+        wid: Option<u64>,
+        seconds: f64,
+    ) -> Result<Self, String> {
         let (url, audio) = select(tracks, s)?;
         let path = if cfg!(windows) {
             std::env::current_exe()
@@ -67,6 +75,9 @@ impl Player {
                 )
                 .map_err(err)?;
             let mut opts = options(s);
+            if seconds > 0. {
+                opts.push(("start", seconds.to_string()));
+            }
             if std::env::var_os("NP_TEST_HEADLESS").is_some() {
                 opts.push(("gpu-sw", "yes".into()));
                 opts.push(("hwdec", "no".into()));
@@ -137,7 +148,9 @@ impl Player {
             Some(v)
         }
     }
-    pub fn replace(&mut self, url: &str) -> Result<(), String> {
+    pub fn replace(&mut self, url: &str, seconds: f64) -> Result<(), String> {
+        self.command(&["set", "start", &seconds.to_string()])?;
+        self.command(&["set", "pause", "no"])?;
         self.url = url.into();
         self.command(&["loadfile", url, "replace"])
     }

@@ -11,13 +11,13 @@ Mismo escritorio virtual de 1024×768, ventana 800×600, procesos nuevos y direc
 
 | Medida | 8336f39 | Fase 12 |
 |---|---:|---:|
-| Ventana visible | 506 ms | 539 ms |
-| Primer cuadro preparado, NP_TIMING=1 | sin instrumentar | 79 ms |
-| RSS con una miniatura | 79,0 MiB | 78,6 MiB |
-| RSS con veinte | 86,5 MiB | 82,0 MiB |
-| Pico observado hasta veinte | 86,5 MiB | 82,0 MiB |
+| Ventana visible | 506 ms | 508 ms |
+| Primer cuadro preparado, NP_TIMING=1 | sin instrumentar | 73 ms |
+| RSS con una miniatura | 79,0 MiB | 78,7 MiB |
+| RSS con veinte | 86,5 MiB | 81,6 MiB |
+| Pico observado hasta veinte | 86,5 MiB | 81,6 MiB |
 | np-cli, bytes | 4 619 272 | 4 690 824 |
-| np-ui, bytes | 9 531 120 | 9 881 456 |
+| np-ui, bytes | 9 531 120 | 9 884 144 |
 
 El tiempo de preparación excluye presentación y espera del compositor. No se midió con caché del SO fría. RSS supera el objetivo. No extrapolar a una GPU física.
 
