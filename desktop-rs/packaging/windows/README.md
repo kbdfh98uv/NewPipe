@@ -1,8 +1,7 @@
-Usar Rust stable x64 MSVC, Windows SDK y Visual Studio Build Tools con C++.
-Desde desktop-rs en PowerShell ejecutar:
+Desde Developer PowerShell x64, ejecutar en desktop-rs con una DLL de confianza:
 
 ```
-.\packaging\windows\package.ps1 -MpvDll C:\mpv\libmpv-2.dll
+.\packaging\windows\package.ps1 -MpvDll (Read-Host "Ruta a libmpv-2.dll") -Portable
 ```
 
-El script copia la DLL x64 de confianza suministrada por el usuario. Si su distribución incluye otras DLL necesarias, copiarlas también a target/package. No hace falta .lib. Comprobar las licencias antes de redistribuir. El artefacto de CI excluye estas DLL.
+El script verifica la carga real. El error 126 señala un módulo ausente, el 193 indica formato incorrecto. Revisar con dumpbin /dependents y comprobar el runtime Visual C++ x64. CI usa el paquete x64 de shinchiro fijado por SHA-256.

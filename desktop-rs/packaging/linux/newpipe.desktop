@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=NewPipe Desktop
+Exec=np-ui
+Icon=newpipe-rust
+Categories=AudioVideo;Player;
+Terminal=false

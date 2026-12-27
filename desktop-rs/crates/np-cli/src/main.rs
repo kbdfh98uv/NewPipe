@@ -1,7 +1,14 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    np_core::portable()?;
     let mut args = std::env::args().skip(1);
     let cmd = args.next().unwrap_or_default();
     let arg = args.collect::<Vec<_>>().join(" ");
+    if cmd == "--help" || cmd == "-h" {
+        println!(
+            "np-cli search[:PÁGINA] TEXTO | info ID | channel ID | playlist ID | comments ID | play URL_O_ID | import-backup ZIP | export-backup ZIP"
+        );
+        return Ok(());
+    }
     if arg.trim().is_empty() {
         return Err("np-cli search TEXTO | info VIDEO_ID | channel UC_ID | play URL_O_ID | import-backup ZIP | export-backup ZIP".into());
     }

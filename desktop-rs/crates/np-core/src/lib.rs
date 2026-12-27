@@ -92,3 +92,12 @@ fn limits() {
     assert_eq!(Settings::load(&p).unwrap().textures_mib, 24);
     fs::remove_file(p).unwrap();
 }
+pub fn portable() -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    if let Some(dir) = exe.parent()
+        && dir.join("portable").is_file()
+    {
+        std::env::set_current_dir(dir)?
+    }
+    Ok(())
+}

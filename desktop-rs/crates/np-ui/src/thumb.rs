@@ -195,3 +195,12 @@ fn texture_eviction() {
     assert_eq!(c.bytes, 16);
     assert_eq!(c.textures[0].0, "499");
 }
+pub fn disk() -> u64 {
+    fs::read_dir(DIR)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}

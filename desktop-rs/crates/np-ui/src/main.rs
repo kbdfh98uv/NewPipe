@@ -15,6 +15,17 @@ const TABS: [&str; 5] = [
 ];
 type Reply = Result<serde_json::Value, String>;
 struct App {
+    queue: Vec<String>,
+    cursor: usize,
+    #[cfg(feature = "mpv")]
+    current: String,
+    last: Option<(String, String)>,
+    page: u32,
+    backup: String,
+    confirm: Option<bool>,
+    active: String,
+    comments: String,
+
     #[cfg(feature = "mpv")]
     retry: np_player::Retry,
     #[cfg(feature = "mpv")]
@@ -44,6 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os("DISPLAY").is_none() {
         return Err("Se necesita X11 o XWayland (DISPLAY)".into());
     }
+    np_core::portable()?;
     let start = std::env::var_os("NP_TIMING").map(|_| std::time::Instant::now());
     let s = Settings::load(Path::new(CONFIG))?;
     let db = Db::open(Path::new("newpipe.db"))?;
@@ -55,6 +67,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Box::new(move |cc| {
             Ok(Box::new(App {
+                queue: vec![],
+                cursor: 0,
+                #[cfg(feature = "mpv")]
+                current: String::new(),
+                last: None,
+                page: 1,
+                backup: "newpipe.zip".into(),
+                confirm: None,
+                active: String::new(),
+                comments: String::new(),
+
                 start,
                 #[cfg(feature = "mpv")]
                 player: None,
@@ -119,7 +142,10 @@ impl App {
                 self.status = e
             }
         }
-        if let Some(pos) = p.property("time-pos").and_then(|s| s.parse().ok()) {
+        if let Some(pos) = p.property("time-pos").and_then(|s| s.parse::<f64>().ok()) {
+            if (self.retry.position - pos).abs() >= 2. && !self.current.is_empty() {
+                let _ = self.db.progress(&self.current, Some((pos * 1000.) as i64));
+            }
             self.retry.position = pos;
             if p.property("pause").as_deref() == Some("no") {
                 ctx.request_repaint_after(std::time::Duration::from_secs(3));
@@ -146,6 +172,14 @@ impl App {
                     self.status = format!("Error de reproducción {code}")
                 }
             }
+            Ok(Some(0)) => {
+                self.status = "Fin de la reproducción".into();
+                let _ = self.db.progress(&self.current, Some(0));
+                if self.cursor + 1 < self.queue.len() {
+                    self.cursor += 1;
+                    self.request(ctx, "info", self.queue[self.cursor].clone())
+                }
+            }
             Err(e) => self.status = e,
             _ => (),
         }
@@ -156,6 +190,7 @@ impl App {
             return;
         }
         let (tx, rx) = mpsc::channel();
+        self.last = Some((cmd.into(), arg.clone()));
         self.pending = Some((cmd.into(), rx));
         self.status = "Cargando…".into();
         let ctx = ctx.clone();
@@ -189,8 +224,32 @@ impl App {
         self.pending = None;
         let mut v = result?;
         self.status.clear();
+        self.active = v
+            .get("instance")
+            .unwrap_or(&serde_json::Value::Null)
+            .as_str()
+            .or_else(|| v.get(0).and_then(|x| x["instance"].as_str()))
+            .unwrap_or(&self.s.instance)
+            .to_string();
+        if cmd == "comments" {
+            self.comments = v["comments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(10)
+                .filter_map(|x| x["content"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.tab = 2;
+            return Ok(());
+        }
         if cmd == "info" {
             let item: StreamInfo = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            self.comments.clear();
+            if self.queue.get(self.cursor) != Some(&item.id) {
+                self.cursor = self.queue.len();
+                self.queue.push(item.id.clone())
+            }
             self.play(frame, item)?
         } else {
             if cmd == "channel" {
@@ -231,6 +290,16 @@ impl App {
         self.deadline = None;
         self.tab = 3;
         self.status = item.title.clone();
+        self.current = format!("https://www.youtube.com/watch?v={}", item.id);
+        let ms = self
+            .db
+            .progress(&self.current, None)
+            .map_err(|e| e.to_string())?;
+        if ms > 0
+            && let Some(p) = &self.player
+        {
+            p.command(&["set", "start", &(ms as f64 / 1000.).to_string()])?;
+        }
         self.db
             .record(
                 &item.title,
@@ -240,6 +309,22 @@ impl App {
             .map_err(|e| e.to_string())
     }
     fn library(&mut self, ui: &mut Ui, subs: bool) {
+        if !subs {
+            if !self.comments.is_empty() {
+                ui.heading("Comentarios");
+                ui.label(&self.comments);
+            }
+            ui.heading("Cola");
+            if self.queue.is_empty() {
+                ui.label("La cola está vacía.");
+            }
+            for i in 0..self.queue.len() {
+                if ui.button(&self.queue[i]).clicked() {
+                    self.cursor = i;
+                    self.request(ui.ctx(), "info", self.queue[i].clone())
+                }
+            }
+        }
         let lists = if subs {
             [("Canales", List::Subscriptions), ("Grupos", List::Groups)]
         } else {
@@ -298,6 +383,36 @@ impl App {
     }
     fn settings(&mut self, ui: &mut Ui) {
         ui.heading("Potato");
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(&mut self.backup);
+            if ui.button("Importar ZIP").clicked() {
+                self.confirm = Some(true)
+            }
+            if ui.button("Exportar ZIP").clicked() {
+                self.confirm = Some(false)
+            }
+        });
+        if let Some(import) = self.confirm {
+            ui.label(if import {
+                "¿Reemplazar toda la biblioteca local?"
+            } else {
+                "¿Crear una copia nueva?"
+            });
+            if ui.button("Confirmar").clicked() {
+                let db = Path::new("newpipe.db");
+                let file = Path::new(&self.backup);
+                self.status = if import {
+                    np_db::import(file, db)
+                } else {
+                    np_db::export(db, file)
+                }
+                .map_or_else(|e| e.to_string(), |_| "Operación completada".into());
+                self.confirm = None
+            }
+            if ui.button("Cancelar").clicked() {
+                self.confirm = None
+            }
+        }
         #[cfg(feature = "mpv")]
         if ui.button("Detectar aceleración").clicked() && self.probe.is_none() {
             let (tx, rx) = mpsc::channel();
@@ -343,9 +458,24 @@ impl App {
             if ui.button("Buscar").clicked()
                 || edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
             {
+                self.page = 1;
                 self.request(ui.ctx(), "search", self.q.clone())
             }
         });
+        if self.items.is_empty() && self.pending.is_none() {
+            ui.label("Busca un vídeo o actualiza tus suscripciones.");
+        }
+        if !self.s.instance.is_empty() {
+            ui.horizontal(|ui| {
+                if ui.button("Página siguiente").clicked() {
+                    self.page += 1;
+                    self.request(ui.ctx(), &format!("search:{}", self.page), self.q.clone())
+                }
+                if ui.button("Abrir playlist por ID").clicked() {
+                    self.request(ui.ctx(), "playlist", self.q.clone())
+                }
+            });
+        }
         egui::ScrollArea::vertical().show_rows(ui, 76., self.items.len(), |ui, range| {
             for i in range {
                 let item = &self.items[i];
@@ -362,6 +492,10 @@ impl App {
                         )
                     {
                         self.status = e.to_string()
+                    }
+                    if ui.button("+ Cola").clicked() {
+                        self.queue.push(id.clone());
+                        self.status = "Añadido a la cola".into()
                     }
                     if ui.button(title).clicked() {
                         self.request(ui.ctx(), "info", id)
@@ -394,8 +528,27 @@ impl eframe::App for App {
         ui.separator();
         if !self.status.is_empty() {
             ui.label(&self.status);
+            if self.pending.is_none()
+                && let Some((cmd, arg)) = self.last.clone()
+                && ui.button("Reintentar").clicked()
+            {
+                self.request(&ctx, &cmd, arg)
+            }
         }
         ui.collapsing("Diagnóstico", |ui| {
+            ui.label(format!(
+                "Instancia {} · AV1 {} · Disco {} KiB · Pico {}",
+                if self.active.is_empty() {
+                    "YouTube"
+                } else {
+                    &self.active
+                },
+                self.s.hardware.iter().any(|s| s == "av1"),
+                thumb::disk() / 1024,
+                peak()
+            ));
+            #[cfg(feature = "mpv")]
+            ui.label(format!("Reintentos {}/3", self.retry.attempt));
             ui.label(format!(
                 "RSS {} · Texturas {} KiB",
                 rss(),
@@ -404,6 +557,7 @@ impl eframe::App for App {
             #[cfg(feature = "mpv")]
             if let Some(p) = &self.player {
                 for k in [
+                    "frame-drop-count",
                     "hwdec-current",
                     "video-codec",
                     "width",
@@ -423,6 +577,23 @@ impl eframe::App for App {
             }
             3 => {
                 ui.horizontal_wrapped(|ui| {
+                    for (name, idx) in [
+                        ("Anterior", self.cursor.checked_sub(1)),
+                        ("Siguiente", Some(self.cursor + 1)),
+                    ] {
+                        if ui.button(name).clicked()
+                            && let Some(i) = idx
+                            && i < self.queue.len()
+                        {
+                            self.cursor = i;
+                            self.request(&ctx, "info", self.queue[i].clone())
+                        }
+                    }
+                    if ui.button("Comentarios").clicked()
+                        && let Some(id) = self.queue.get(self.cursor)
+                    {
+                        self.request(&ctx, "comments", id.clone())
+                    }
                     if ui.button("Pantalla completa · F").clicked()
                         || ui.input(|i| i.key_pressed(Key::F))
                     {
@@ -478,16 +649,16 @@ impl eframe::App for App {
     }
 }
 #[cfg(not(windows))]
-fn rss() -> String {
+fn memory(peak: bool) -> String {
     std::fs::read_to_string("/proc/self/status")
         .unwrap_or_default()
         .lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .find_map(|l| l.strip_prefix(if peak { "VmHWM:" } else { "VmRSS:" }))
         .unwrap_or("—")
         .into()
 }
 #[cfg(windows)]
-fn rss() -> String {
+fn memory(peak: bool) -> String {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn K32GetProcessMemoryInfo(h: isize, p: *mut usize, n: u32) -> i32;
@@ -497,6 +668,12 @@ fn rss() -> String {
     if unsafe { K32GetProcessMemoryInfo(-1, counters.as_mut_ptr(), n) } == 0 {
         "—".into()
     } else {
-        format!("{} KiB", counters[2] / 1024)
+        format!("{} KiB", counters[if peak { 1 } else { 2 }] / 1024)
     }
+}
+fn rss() -> String {
+    memory(false)
+}
+fn peak() -> String {
+    memory(true)
 }

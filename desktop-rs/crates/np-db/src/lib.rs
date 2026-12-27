@@ -212,3 +212,11 @@ pub fn feed_cache(value: Option<&str>) -> Result<String> {
     }
     Ok(c.query_row("SELECT data FROM cached WHERE id=1", [], |r| r.get(0))?)
 }
+impl Db {
+    pub fn progress(&self, url: &str, ms: Option<i64>) -> Result<i64> {
+        if let Some(n) = ms {
+            self.0.execute("INSERT OR REPLACE INTO stream_state(stream_id,progress_time) SELECT uid,?2 FROM streams WHERE service_id=0 AND url=?1",(url,n))?;
+        }
+        Ok(self.0.query_row("SELECT coalesce(max(progress_time),0) FROM stream_state JOIN streams ON uid=stream_id WHERE service_id=0 AND url=?1",[url],|r|r.get(0))?)
+    }
+}
