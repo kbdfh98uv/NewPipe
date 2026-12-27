@@ -42,7 +42,8 @@ impl Player {
         };
         // Symbols follow mpv/client.h API 2. Library outlives the unique client handle.
         unsafe {
-            let lib = Library::new(path).map_err(err)?;
+            let lib = Library::new(&path)
+                .map_err(|e| format!("No se pudo cargar {}: {e}", path.display()))?;
             let destroy = *lib.get::<Destroy>(b"mpv_terminate_destroy").map_err(err)?;
             let h = lib
                 .get::<unsafe extern "C" fn() -> Handle>(b"mpv_create")
@@ -58,18 +59,31 @@ impl Player {
                 )
                 .map_err(err)?;
             let mut opts = options(s);
+            if std::env::var_os("NP_TEST_HEADLESS").is_some() {
+                opts.push(("gpu-sw", "yes".into()));
+                opts.push(("ao", "null".into()));
+            }
+            opts.push(("vo", "gpu".into()));
             if let Some(w) = wid {
                 opts.push(("wid", w.to_string()))
             }
             if let Some(a) = audio {
-                opts.push(("audio-file", a.into()))
+                opts.push((
+                    "audio-files",
+                    if cfg!(windows) {
+                        a.replace(';', "\\;")
+                    } else {
+                        a.replace(':', "\\:")
+                    },
+                ))
             }
             for (k, v) in opts {
                 check(set(
                     h,
                     CString::new(k).map_err(err)?.as_ptr(),
                     CString::new(v).map_err(err)?.as_ptr(),
-                ))?
+                ))
+                .map_err(|e| format!("{k}: {e}"))?
             }
             check(p
                 .lib

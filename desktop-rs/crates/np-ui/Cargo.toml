@@ -4,9 +4,9 @@ version="0.1.0"
 edition="2024"
 license="GPL-3.0-or-later"
 [features]
-mpv=["np-player/mpv"]
+mpv=["dep:np-player","np-player/mpv"]
 [dependencies]
-np-player={path="../np-player"}
+np-player={path="../np-player",optional=true}
 np-extractor={path="../np-extractor"}
 np-db={path="../np-db"}
 np-core={path="../np-core"}

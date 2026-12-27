@@ -1,0 +1,23 @@
+# Local build from a checked-out rust-desktop branch
+pkgname=newpipe-rust-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native NewPipe desktop client'
+arch=('x86_64')
+url='https://github.com/kbdfh98uv/NewPipe'
+license=('GPL-3.0-or-later')
+depends=('mpv' 'libx11' 'libxkbcommon' 'libglvnd' 'libxcursor' 'libxi' 'libxrandr')
+makedepends=('rust' 'cmake')
+options=('!strip')
+build() {
+  cd "$startdir/../.."
+  bash packaging/linux/build.sh "$srcdir/native"
+}
+package() {
+  local cmd
+  install -d "$pkgdir/usr/lib/$pkgname" "$pkgdir/usr/bin"
+  cp -r "$srcdir/native/." "$pkgdir/usr/lib/$pkgname/"
+  for cmd in np-cli np-ui; do
+    ln -s "/usr/lib/$pkgname/$cmd" "$pkgdir/usr/bin/$cmd"
+  done
+}

@@ -220,7 +220,7 @@ impl App {
                 let url = item.thumbnail.clone();
                 ui.horizontal(|ui| {
                     self.cache.show(ui, &url);
-                    if ui.button("＋ Favoritos").clicked()
+                    if ui.button("+ Favoritos").clicked()
                         && let Err(e) = self.db.record(
                             &title,
                             &format!("https://www.youtube.com/watch?v={id}"),
@@ -240,6 +240,8 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        ui.spacing_mut().button_padding = egui::vec2(9., 5.);
+        ui.add_space(6.);
         self.cache.drain(&ctx);
         if let Err(e) = self.receive(frame) {
             self.status = e
@@ -254,7 +256,9 @@ impl eframe::App for App {
             }
         });
         ui.separator();
-        ui.label(&self.status);
+        if !self.status.is_empty() {
+            ui.label(&self.status);
+        }
         ui.collapsing("Diagnóstico", |ui| {
             ui.label(format!(
                 "RSS {} · Texturas {} KiB",
