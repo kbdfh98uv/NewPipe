@@ -163,11 +163,14 @@ impl App {
         let cmd = cmd.to_owned();
         std::thread::spawn(move || {
             let r = (|| {
-                np_extractor::Pool::with_instance(instance)
-                    .map_err(|e| e.to_string())?
-                    .submit(cmd, arg)?
-                    .recv()
-                    .map_err(|e| e.to_string())?
+                let pool =
+                    np_extractor::Pool::with_instance(instance).map_err(|e| e.to_string())?;
+                if cmd == "feed" {
+                    let v = pool.feed(&arg)?;
+                    np_db::feed_cache(Some(&v.to_string())).map_err(|e| e.to_string())?;
+                    return Ok(v);
+                }
+                pool.submit(cmd, arg)?.recv().map_err(|e| e.to_string())?
             })();
             let _ = tx.send(r);
             ctx.request_repaint();
@@ -243,6 +246,25 @@ impl App {
             [("Playlists", List::Playlists), ("Historial", List::History)]
         };
         if subs {
+            if ui.button("Actualizar feed").clicked()
+                && let Ok(rows) = self.db.list(List::Subscriptions)
+            {
+                let ids = rows
+                    .iter()
+                    .filter_map(|(_, s)| s.rsplit('/').next())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.request(ui.ctx(), "feed", ids)
+            }
+            if ui.button("Último feed").clicked() {
+                match np_db::feed_cache(None).and_then(|s| Ok(serde_json::from_str(&s)?)) {
+                    Ok(rows) => {
+                        self.items = rows;
+                        self.tab = 0
+                    }
+                    Err(_) => self.status = "Sin feed guardado".into(),
+                }
+            }
             ui.horizontal(|ui| {
                 ui.label("ID de canal");
                 ui.text_edit_singleline(&mut self.q);
@@ -297,7 +319,7 @@ impl App {
             }
         });
         ui.checkbox(&mut self.s.audio_only, "Solo audio");
-        ui.label("URL de Invidious · vacío para YouTube");
+        ui.label("Invidious (separar con coma) · PeerTube pt+https://… · vacío para YouTube");
         ui.text_edit_singleline(&mut self.s.instance);
         ui.add(egui::Slider::new(&mut self.s.ahead_mib, 16..=24).text("Demux MiB"));
         ui.add(egui::Slider::new(&mut self.s.textures_mib, 1..=24).text("Texturas MiB"));

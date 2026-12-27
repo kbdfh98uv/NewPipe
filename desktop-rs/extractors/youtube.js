@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+globalThis.apiVersion = 1;
 function payload(cmd, arg) {
     const context = {client: {
         clientName: "WEB", clientVersion: "2.20250620.01.00", hl: "es"

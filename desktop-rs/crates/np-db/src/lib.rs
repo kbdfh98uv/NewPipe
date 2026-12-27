@@ -107,16 +107,22 @@ impl Db {
     }
 }
 pub fn import(zip: &Path, path: &Path) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(File::open(zip)?)?;
-    let entry = archive.by_name("newpipe.db")?;
+    if path.exists() && zip.canonicalize()? == path.canonicalize()? {
+        return Err("Destino idéntico al archivo".into());
+    }
+    let mut archive = zip::ZipArchive::new(File::open(zip)?).map_err(|_| BackupError::Corrupt)?;
+    let entry = archive
+        .by_name("newpipe.db")
+        .map_err(|_| BackupError::Corrupt)?;
     let mut tmp = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     let limit = 512 << 20;
     if io::copy(&mut entry.take(limit + 1), &mut tmp)? > limit {
         return Err("DB >512 MiB".into());
     }
-    let src = Connection::open_with_flags(tmp.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut src = Connection::open(tmp.path()).map_err(|_| BackupError::Corrupt)?;
+    migrate(&mut src)?;
     src.execute_batch("PRAGMA trusted_schema=OFF")?;
-    validate(&src)?;
+    validate(&src).map_err(|_| BackupError::Corrupt)?;
     let mut dst = Connection::open(path)?;
     rusqlite::backup::Backup::new(&src, &mut dst)?.run_to_completion(
         256,
@@ -127,7 +133,7 @@ pub fn import(zip: &Path, path: &Path) -> Result<()> {
 }
 pub fn export(path: &Path, out: &Path) -> Result<()> {
     let src = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    validate(&src)?;
+    validate(&src).map_err(|_| BackupError::Corrupt)?;
     let tmp = NamedTempFile::new()?;
     src.backup("main", tmp.path(), None::<fn(rusqlite::backup::Progress)>)?;
     let mut z = zip::ZipWriter::new(File::create_new(out)?);
@@ -159,4 +165,50 @@ fn roundtrip() -> Result<()> {
         assert_eq!(other.list(l)?.len(), 1)
     }
     Ok(())
+}
+
+#[derive(Debug)]
+pub enum BackupError {
+    Version(i32),
+    Corrupt,
+}
+impl std::error::Error for BackupError {}
+impl std::fmt::Display for BackupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Corrupt => f.write_str("Respaldo corrupto o incompleto"),
+            Self::Version(v) => write!(f, "Versión Room {v} no compatible"),
+        }
+    }
+}
+fn migrate(c: &mut Connection) -> Result<()> {
+    let v: i32 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|_| BackupError::Corrupt)?;
+    if !(2..=9).contains(&v) {
+        return Err(BackupError::Version(v).into());
+    }
+    if v == 9 {
+        return Ok(());
+    }
+    c.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=OFF;")?;
+    let t = c.transaction()?;
+    for sql in include_str!("upgrade.sql")
+        .split("-- STEP")
+        .skip((v - 1) as usize)
+    {
+        t.execute_batch(sql)?;
+    }
+    t.execute_batch(include_str!("v9.sql"))?;
+    validate(&t)?;
+    t.commit()?;
+    Ok(())
+}
+pub fn feed_cache(value: Option<&str>) -> Result<String> {
+    let c = Connection::open("feed-cache.sqlite")?;
+    c.execute_batch("CREATE TABLE IF NOT EXISTS cached(id INTEGER PRIMARY KEY,data TEXT)")?;
+    if let Some(s) = value {
+        c.execute("INSERT OR REPLACE INTO cached VALUES(1,?1)", [s])?;
+    }
+    Ok(c.query_row("SELECT data FROM cached WHERE id=1", [], |r| r.get(0))?)
 }

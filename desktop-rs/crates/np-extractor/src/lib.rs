@@ -160,11 +160,25 @@ pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Resul
     let data = context
         .with(|ctx| -> rquickjs::Result<String> {
             ctx.eval::<(), _>(source)?;
+            ctx.eval::<(), _>("if(globalThis.apiVersion!==1)throw Error('apiVersion')")?;
             let f: Function = ctx.globals().get(name)?;
             f.call((cmd, arg))
         })
         .map_err(|e| format!("youtube.js: {e}"))?;
-    serde_json::from_str(&data).map_err(|e| e.to_string())
+    let v: V = serde_json::from_str(&data).map_err(|e| format!("JSON de script inválido: {e}"))?;
+    if !v.is_object()
+        || name == "payload"
+            && (!v["context"].is_object()
+                || !v[match cmd {
+                    "search" => "query",
+                    "info" => "videoId",
+                    _ => "browseId",
+                }]
+                .is_string())
+    {
+        return Err("Esquema de script incompatible".into());
+    }
+    Ok(v)
 }
 
 #[test]
@@ -173,7 +187,7 @@ fn reload() -> Result<(), String> {
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("youtube.js");
     assert_eq!(script("payload", &path, "search", "test")?["query"], "test");
-    std::fs::write(&path, "function payload(){return JSON.stringify({rev:2})}").unwrap();
+    std::fs::write(&path, "globalThis.apiVersion=1;function payload(){return JSON.stringify({rev:2,context:{},query:'test'})}").unwrap();
     assert_eq!(script("payload", &path, "search", "test")?["rev"], 2);
     std::fs::write(&path, "throw Error()").unwrap();
     assert!(script("payload", &path, "search", "test").is_err());
@@ -226,7 +240,7 @@ impl Pool {
         let (tx, rx) = mpsc::sync_channel::<Job>(8);
         let rx = Arc::new(Mutex::new(rx));
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(12)))
+            .timeout_global(Some(Duration::from_secs(6)))
             .build()
             .into();
         for _ in 0..2 {
@@ -245,7 +259,7 @@ impl Pool {
                         let _ = reply.send(if base.is_empty() {
                             request(&agent, &cmd, &arg)
                         } else {
-                            invidious(&agent, &base, &cmd, &arg)
+                            providers(&agent, &base, &cmd, &arg)
                         });
                     }
                 })?;
@@ -258,7 +272,7 @@ impl Pool {
         Ok(rx)
     }
 }
-fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str) -> Reply {
+fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Reply {
     let root = format!("{}/api/v1", base.trim_end_matches('/'));
     let id = arg
         .bytes()
@@ -267,7 +281,12 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str) -> Reply {
         "search" => a
             .get(format!("{root}/search"))
             .query("type", "video")
-            .query("q", arg),
+            .query("q", arg)
+            .query("page", page.to_string()),
+        "playlist" if id => a
+            .get(format!("{root}/playlists/{arg}"))
+            .query("page", page.to_string()),
+        "comments" if id => a.get(format!("{root}/comments/{arg}")),
         "channel" if id => a.get(format!("{root}/channels/{arg}")),
         "info" if id => a.get(format!("{root}/videos/{arg}")),
         _ => return Err("Comando o ID no válido".into()),
@@ -280,6 +299,12 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str) -> Reply {
         .limit(8 << 20)
         .read_json()
         .map_err(|e| e.to_string())?;
+    if cmd == "comments" {
+        return Ok(v);
+    }
+    if cmd == "playlist" {
+        return map_api("search", arg, &v["videos"]);
+    }
     map_api(cmd, arg, &v)
 }
 fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
@@ -294,16 +319,18 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
         ] {
             data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"height":t["resolution"].as_str().unwrap_or("").trim_end_matches('p').parse::<u32>().ok(),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
         }
-        return Ok(json!(
+        let mut item = json!(
             info(&json!({"videoDetails":v,"streamingData":data})).map_err(|e| e.to_string())?
-        ));
+        );
+        item["metadata"] = v.clone();
+        return Ok(item);
     }
     let list = if cmd == "channel" {
         &v["latestVideos"]
     } else {
         v
     };
-    let items:Vec<_>=list.as_array().ok_or("Lista ausente")?.iter().filter(|x|x["videoId"].is_string()).take(60).map(|x|json!({"id":x["videoId"],"title":x["title"],"thumbnail":string(&x["videoThumbnails"][1]["url"]),"tracks":[]})).collect();
+    let items:Vec<_>=list.as_array().ok_or("Lista ausente")?.iter().filter(|x|x["videoId"].is_string()).take(60).map(|x|json!({"id":x["videoId"],"published":x["published"],"title":x["title"],"thumbnail":string(&x["videoThumbnails"][1]["url"]),"tracks":[]})).collect();
     Ok(if cmd == "channel" {
         json!({"name":v["author"],"id":arg,"videos":items})
     } else {
@@ -320,4 +347,110 @@ fn media_sources() {
     )
     .unwrap();
     assert_eq!(m["tracks"].as_array().unwrap().len(), 2);
+}
+fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str) -> Reply {
+    let (cmd, p) = cmd.split_once(':').unwrap_or((cmd, "1"));
+    let page = p.parse::<u32>().unwrap_or(1).clamp(1, 1000);
+    let mut error = "Sin instancia".to_owned();
+    for base in bases.split(',').map(str::trim).take(3) {
+        let (peer, url) = base
+            .strip_prefix("pt+")
+            .map_or((false, base), |s| (true, s));
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err("URL de instancia no válida".into());
+        }
+        match if peer {
+            peertube(a, url, cmd, arg, page)
+        } else {
+            invidious(a, url, cmd, arg, page)
+        } {
+            Ok(mut v) => {
+                if v.is_object() {
+                    v["instance"] = json!(url)
+                } else if let Some(row) = v.get_mut(0) {
+                    row["instance"] = json!(url)
+                }
+                return Ok(v);
+            }
+            Err(e) => error = e,
+        }
+    }
+    Err(error)
+}
+fn peertube(a: &ureq::Agent, url: &str, cmd: &str, arg: &str, page: u32) -> Reply {
+    let base = url.trim_end_matches('/');
+    let root = format!("{base}/api/v1");
+    if cmd != "search" && (arg.contains("..") || arg.contains(['/', '?', '#'])) {
+        return Err("ID no válido".into());
+    }
+    let req = match cmd {
+        "info" => a.get(format!("{root}/videos/{arg}")),
+        "channel" => a.get(format!("{root}/video-channels/{arg}/videos")),
+        "search" => a.get(format!("{root}/search/videos")).query("search", arg),
+        _ => return Err("Acción no disponible en PeerTube".into()),
+    };
+    let v: V = req
+        .query("start", ((page - 1) * 20).to_string())
+        .query("count", "20")
+        .call()
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .with_config()
+        .limit(8 << 20)
+        .read_json()
+        .map_err(|e| e.to_string())?;
+    if cmd == "info" {
+        let mut tracks = vec![];
+        for file in v["files"].as_array().into_iter().flatten().chain(
+            v["streamingPlaylists"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|p| p["files"].as_array().into_iter().flatten()),
+        ) {
+            tracks.push(json!({"url":file["fileUrl"],"height":file["resolution"]["id"],"mimeType":"video/mp4"}))
+        }
+        let mut item=json!(info(&json!({"videoDetails":{"videoId":arg,"title":v["name"]},"streamingData":{"formats":tracks,"hlsManifestUrl":v["streamingPlaylists"][0]["playlistUrl"]}})).map_err(|e|e.to_string())?);
+        item["metadata"] = v;
+        return Ok(item);
+    }
+    let rows:Vec<_>=v["data"].as_array().ok_or("Lista PeerTube inválida")?.iter().filter(|x|x["uuid"].is_string()).map(|x|json!({"id":x["uuid"],"title":x["name"],"published":x["publishedAt"],"thumbnail":format!("{base}{}",string(&x["thumbnailPath"])),"tracks":[]})).collect();
+    Ok(if cmd == "channel" {
+        json!({"name":arg,"videos":rows,"id":arg})
+    } else {
+        json!(rows)
+    })
+}
+impl Pool {
+    pub fn feed(&self, ids: &str) -> Reply {
+        let mut items = Vec::new();
+        let ids: Vec<_> = ids.lines().filter(|s| !s.is_empty()).take(32).collect();
+        for pair in ids.chunks(2) {
+            let jobs: Vec<_> = pair
+                .iter()
+                .filter_map(|s| self.submit("channel".into(), s.to_string()).ok())
+                .collect();
+            for job in jobs {
+                if let Ok(Ok(v)) = job.recv()
+                    && let Some(rows) = v["videos"].as_array()
+                {
+                    items.extend(rows.iter().take(10).cloned())
+                }
+            }
+        }
+        if items.is_empty() {
+            return Err("Feed vacío o no disponible".into());
+        }
+        items.sort_by_cached_key(|v| {
+            std::cmp::Reverse(
+                v["published"]
+                    .as_u64()
+                    .map(|n| format!("{n:020}"))
+                    .unwrap_or_else(|| string(&v["published"])),
+            )
+        });
+        let mut seen = std::collections::HashSet::new();
+        items.retain(|v| seen.insert(string(&v["id"])));
+        Ok(V::Array(items))
+    }
 }
