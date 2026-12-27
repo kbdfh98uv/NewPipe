@@ -1,5 +1,11 @@
 fn fetch(s: &np_core::Settings, cmd: &str, arg: &str) -> Result<serde_json::Value, String> {
-    let base = std::env::var("NP_INSTANCE").unwrap_or_else(|_| np_extractor::route(s, cmd, ""));
+    if let Ok(base) = std::env::var("NP_INSTANCE") {
+        return np_extractor::fetch(&base, cmd, arg);
+    }
+    let base = np_extractor::route(s, cmd, "");
+    if cmd == "info" && s.instance.trim().is_empty() && !s.direct_experimental {
+        return np_extractor::automatic_video(&base, arg);
+    }
     np_extractor::fetch(&base, cmd, arg)
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {

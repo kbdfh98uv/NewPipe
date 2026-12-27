@@ -268,19 +268,25 @@ impl App {
         self.status = "Cargando…".into();
         let ctx = ctx.clone();
 
-        let alternate = self.s.instance.is_empty() && !instance.is_empty();
+        let alternate = self.s.instance.trim().is_empty() && !instance.is_empty();
+        let automatic =
+            self.s.instance.trim().is_empty() && !self.s.direct_experimental && cmd == "info";
         let cmd = cmd.to_owned();
         let worker = std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(move || {
                 let r = (|| {
                     if cmd != "feed" {
-                        let mut v = np_extractor::fetch(&instance, &cmd, &arg)?;
+                        let mut v = if automatic {
+                            np_extractor::automatic_video(&instance, &arg)?
+                        } else {
+                            np_extractor::fetch(&instance, &cmd, &arg)?
+                        };
                         if cmd == "info"
                             && let Some(obj) = v.as_object_mut()
                         {
                             obj.remove("metadata");
-                            if alternate
+                            if automatic
                                 && let Some(server) = obj.get("instance").and_then(|s| s.as_str())
                                 && let Some(rest) = remaining(&instance, server)
                             {
@@ -296,8 +302,8 @@ impl App {
                     Ok(v)
                 })();
                 let _ = tx.send(r.map_err(|e| {
-                    if alternate {
-                        format!("No se pudo obtener el contenido. Reintentá en unos minutos. {e}")
+                    if alternate && !automatic {
+                        format!("Invidious · {e}")
                     } else {
                         e
                     }
@@ -582,7 +588,9 @@ impl App {
             if self.s.direct_experimental {
                 ui.label("Algunos videos pueden no estar disponibles.");
             } else {
-                ui.label("Automática · Búsquedas en YouTube y reproducción con Invidious.");
+                ui.label(
+                    "Automática · Primero Invidious. Si no ofrece pistas, se consulta YouTube.",
+                );
                 ui.small("Al reproducir, los servidores públicos consultados reciben tu IP y el ID del video.");
             }
         } else {
@@ -854,12 +862,13 @@ fn remaining(order: &str, current: &str) -> Option<String> {
     if !hosts.any(|s| s == current) {
         return None;
     }
-    let rest = hosts.collect::<Vec<_>>().join(",");
-    (!rest.is_empty()).then_some(rest)
+    // An empty route makes one final direct request. It cannot produce
+    // a public server candidate, so it cannot restart this chain.
+    Some(hosts.collect::<Vec<_>>().join(","))
 }
 #[test]
 fn never_repeat_failed_servers() {
     assert_eq!(remaining("a,b,c", "b").as_deref(), Some("c"));
-    assert_eq!(remaining("a,b,c", "c"), None);
+    assert_eq!(remaining("a,b,c", "c").as_deref(), Some(""));
     assert_eq!(remaining("a,b,c", "unknown"), None);
 }

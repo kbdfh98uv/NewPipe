@@ -241,6 +241,57 @@ fn reload() -> Result<(), String> {
     std::fs::remove_dir(dir).unwrap();
     Ok(())
 }
+fn script_path() -> Result<std::path::PathBuf, String> {
+    Ok(std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("extractors")
+        .join("youtube.js"))
+}
+
+// Only deserialize the public JSON object. Never evaluate page scripts.
+fn watch_data(html: &str, id: &str) -> Reply {
+    let data = html
+        .split_once("var ytInitialPlayerResponse")
+        .and_then(|(_, rest)| rest.trim_start().strip_prefix('='))
+        .ok_or("La página no contiene datos públicos de reproducción.")?;
+    let v = serde_json::Deserializer::from_str(data)
+        .into_iter::<V>()
+        .next()
+        .ok_or("Faltan los datos del video.")?
+        .map_err(|_| "Formato de página no compatible.")?;
+    let v = script("mapResponse", &script_path()?, "info", &v.to_string())?;
+    let item = info(&v).map_err(|e| e.to_string())?;
+    if item.id != id {
+        return Err("El video recibido no coincide con el solicitado.".into());
+    }
+    Ok(json!(item))
+}
+
+fn watch(id: &str) -> Reply {
+    let html = agent()
+        .get("https://www.youtube.com/watch")
+        .query("v", id)
+        .call()
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .with_config()
+        .limit(4 << 20)
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    watch_data(&html, id)
+}
+#[test]
+fn watch_only_public_matches() {
+    let page = r#"<script>var ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc","title":"};"},"streamingData":{"hlsManifestUrl":"https://example.org/sample.m3u8"}}; throw Error();</script>"#;
+    assert_eq!(
+        watch_data(page, "abc").unwrap()["tracks"][0]["url"],
+        "https://example.org/sample.m3u8"
+    );
+    assert!(watch_data(page, "xyz").is_err());
+    assert!(watch_data("consent", "abc").is_err());
+    assert!(watch_data(r#"var ytInitialPlayerResponse={"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"signatureCipher":"x"}]}};"#,"abc").is_err());
+}
+
 fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
     let endpoint = match cmd {
         "search" => "search",
@@ -248,10 +299,7 @@ fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
         "channel" => "browse",
         _ => return Err("Comando desconocido".into()),
     };
-    let path = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("extractors")
-        .join("youtube.js");
+    let path = script_path()?;
     let body = script("payload", &path, cmd, arg)?;
     let mut response = agent
         .post(format!(
@@ -331,7 +379,10 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Re
     };
     let v: V = req
         .call()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(code) => format!("HTTP {code}"),
+            other => other.to_string(),
+        })?
         .body_mut()
         .with_config()
         .limit(8 << 20)
@@ -414,7 +465,7 @@ fn media_sources() {
 fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str) -> Reply {
     let (cmd, p) = cmd.split_once(':').unwrap_or((cmd, "1"));
     let page = p.parse::<u32>().unwrap_or(1).clamp(1, 1000);
-    let mut error = "Sin instancia".to_owned();
+    let mut errors = Vec::with_capacity(3);
     for base in bases.split(',').map(str::trim).take(3) {
         let (peer, url) = base
             .strip_prefix("pt+")
@@ -435,10 +486,17 @@ fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str) -> Reply {
                 }
                 return Ok(v);
             }
-            Err(e) => error = e,
+            Err(e) => {
+                let label = if PUBLIC.contains(&url) {
+                    url.trim_start_matches("https://").to_owned()
+                } else {
+                    format!("Servidor {}", errors.len() + 1)
+                };
+                errors.push(format!("{label} ({e})"));
+            }
         }
     }
-    Err(error)
+    Err(errors.join(" · "))
 }
 fn peertube(a: &ureq::Agent, url: &str, cmd: &str, arg: &str, page: u32) -> Reply {
     let base = url.trim_end_matches('/');
@@ -567,6 +625,71 @@ pub fn fetch(base: &str, cmd: &str, arg: &str) -> Reply {
         providers(agent(), base, cmd, arg)
     }
 }
+/// Only for the built-in automatic playback route. Explicit instances
+/// and manual retries must never send their IDs to another provider.
+pub fn automatic_video(bases: &str, id: &str) -> Reply {
+    if (!bases.is_empty() && !bases.split(',').all(|url| PUBLIC.contains(&url)))
+        || id.is_empty()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+    {
+        return Err("Servidor o identificador de video inválido".into());
+    }
+    if bases.is_empty() {
+        return watch(id).map_err(|e| format!("YouTube directo · {e}"));
+    }
+    resolve_video(bases, id, || watch(id))
+}
+
+fn resolve_video(bases: &str, id: &str, direct: impl FnOnce() -> Reply) -> Reply {
+    providers(agent(), bases, "info", id).or_else(|errors| {
+        direct().map_err(|reason| {
+            format!(
+                "No se pudo reproducir el video. Invidious · {errors}\nYouTube directo · {}",
+                reason.trim_start_matches("YouTube · ")
+            )
+        })
+    })
+}
+
+#[test]
+fn after_public_servers_fail() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        for code in [503, 403, 403, 403, 200] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut headers = Vec::new();
+            let mut buf = [0; 1024];
+            while !headers.ends_with(b"\r\n\r\n") {
+                let n = socket.read(&mut buf).unwrap();
+                assert!(n > 0);
+                headers.extend_from_slice(&buf[..n]);
+            }
+            let body = r#"{"videoId":"abc","hlsUrl":"/live.m3u8"}"#;
+            write!(
+                socket,
+                "HTTP/1.1 {code} Response\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let first = resolve_video(&format!("{url},{url},{url}"), "abc", || {
+        watch_data(r#"var ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"url":"https://example.org/test.mp4"}]}};"#,"abc")
+    })
+    .unwrap();
+    assert_eq!(first["tracks"][0]["url"], "https://example.org/test.mp4");
+    let err = resolve_video(&url, "abc", || Err("UNPLAYABLE".into())).unwrap_err();
+    assert!(err.contains("HTTP 403") && err.contains("UNPLAYABLE"));
+    let good = resolve_video(&url, "abc", || panic!("unnecessary direct request")).unwrap();
+    assert_eq!(good["instance"], url);
+    worker.join().unwrap();
+    assert!(automatic_video(&url, "abc").is_err());
+}
+
 #[test]
 fn hybrid_routes() {
     let mut s: np_core::Settings = serde_json::from_str(r#"{"instance":""}"#).unwrap();
