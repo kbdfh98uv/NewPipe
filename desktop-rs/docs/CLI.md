@@ -14,3 +14,7 @@ cargo run --locked --release -p np-cli -- info VIDEO_ID
 Sustituir VIDEO_ID por un identificador devuelto por search. Se necesita acceso HTTPS a YouTube. La CLI devuelve JSON y solo recoge pistas con URL directa y manifiestos. Una lista vacía puede indicar un formato incompatible. No compartir URLs firmadas.
 
 Para modificar los cuerpos de solicitud sin recompilar, copiar extractors/youtube.js a target/release/extractors/youtube.js. El cliente lo vuelve a leer en cada solicitud. Usar únicamente scripts locales de confianza. El análisis de respuestas permanece en Rust.
+
+El script implementa payload(cmd, arg) y mapResponse(cmd, json). cmd es search, channel o info. arg es la consulta o el ID. Ambas funciones devuelven texto JSON. La primera genera el cuerpo POST y la segunda adapta el texto de respuesta a un objeto con contents (videoRenderer), metadata.channelMetadataRenderer o videoDetails y streamingData según el comando. El límite de ejecución es de 200 ms por llamada.
+
+NP_INSTANCE permite indicar una raíz Invidious opcional, por ejemplo http://localhost:3000. La instancia recibe búsquedas e identificadores. Usar una instancia de confianza. Vacío activa YouTube.

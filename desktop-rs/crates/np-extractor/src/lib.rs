@@ -64,7 +64,26 @@ pub fn videos(v: &V) -> Vec<StreamInfo> {
     visit(v, &mut out);
     out
 }
-pub fn info(v: &V) -> Result<StreamInfo, String> {
+#[derive(Debug, PartialEq)]
+pub enum MediaError {
+    Unavailable(String),
+    Unsupported,
+}
+impl std::fmt::Display for MediaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(s) => f.write_str(s),
+            Self::Unsupported => f.write_str("Solo formatos protegidos o no compatibles"),
+        }
+    }
+}
+impl std::error::Error for MediaError {}
+impl From<String> for MediaError {
+    fn from(s: String) -> Self {
+        Self::Unavailable(s)
+    }
+}
+pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
     let d = &v["videoDetails"];
     let id = d["videoId"]
         .as_str()
@@ -73,7 +92,10 @@ pub fn info(v: &V) -> Result<StreamInfo, String> {
     let mut tracks = vec![];
     for k in ["formats", "adaptiveFormats"] {
         for t in data[k].as_array().into_iter().flatten() {
-            if let Some(url) = t["url"].as_str().filter(|s| s.starts_with("https://")) {
+            if let Some(url) = t["url"]
+                .as_str()
+                .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+            {
                 tracks.push(Track {
                     url: url.into(),
                     mime: string(&t["mimeType"]),
@@ -90,7 +112,10 @@ pub fn info(v: &V) -> Result<StreamInfo, String> {
         ("hlsManifestUrl", "application/vnd.apple.mpegurl"),
         ("dashManifestUrl", "application/dash+xml"),
     ] {
-        if let Some(url) = data[key].as_str().filter(|s| s.starts_with("https://")) {
+        if let Some(url) = data[key]
+            .as_str()
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        {
             tracks.push(Track {
                 url: url.into(),
                 mime: mime.into(),
@@ -98,6 +123,9 @@ pub fn info(v: &V) -> Result<StreamInfo, String> {
                 bitrate: 0,
             })
         }
+    }
+    if tracks.is_empty() {
+        return Err(MediaError::Unsupported);
     }
     Ok(StreamInfo {
         id: id.into(),
@@ -113,7 +141,7 @@ pub fn channel(id: &str, v: &V) -> ChannelInfo {
         videos: videos(&v["contents"]),
     }
 }
-fn payload(path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
+fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
     use rquickjs::{Context, Function, Runtime};
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
@@ -123,7 +151,7 @@ fn payload(path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
         Err(e) => return Err(e.to_string()),
     };
     let rt = Runtime::new().map_err(|e| e.to_string())?;
-    rt.set_memory_limit(4 * 1024 * 1024);
+    rt.set_memory_limit(32 * 1024 * 1024);
     let start = std::time::Instant::now();
     rt.set_interrupt_handler(Some(Box::new(move || {
         start.elapsed() > Duration::from_millis(200)
@@ -132,7 +160,7 @@ fn payload(path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
     let data = context
         .with(|ctx| -> rquickjs::Result<String> {
             ctx.eval::<(), _>(source)?;
-            let f: Function = ctx.globals().get("payload")?;
+            let f: Function = ctx.globals().get(name)?;
             f.call((cmd, arg))
         })
         .map_err(|e| format!("youtube.js: {e}"))?;
@@ -144,11 +172,11 @@ fn reload() -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("np-js-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("youtube.js");
-    assert_eq!(payload(&path, "search", "test")?["query"], "test");
+    assert_eq!(script("payload", &path, "search", "test")?["query"], "test");
     std::fs::write(&path, "function payload(){return JSON.stringify({rev:2})}").unwrap();
-    assert_eq!(payload(&path, "search", "test")?["rev"], 2);
+    assert_eq!(script("payload", &path, "search", "test")?["rev"], 2);
     std::fs::write(&path, "throw Error()").unwrap();
-    assert!(payload(&path, "search", "test").is_err());
+    assert!(script("payload", &path, "search", "test").is_err());
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
     Ok(())
@@ -164,7 +192,7 @@ fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
         .map_err(|e| e.to_string())?
         .with_file_name("extractors")
         .join("youtube.js");
-    let body = payload(&path, cmd, arg)?;
+    let body = script("payload", &path, cmd, arg)?;
     let mut response = agent
         .post(format!(
             "https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"
@@ -177,11 +205,12 @@ fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
         .limit(8 * 1024 * 1024)
         .read_json()
         .map_err(|e| e.to_string())?;
+    let v = script("mapResponse", &path, cmd, &v.to_string())?;
     if cmd != "info" && v["contents"].is_null() {
         return Err("Respuesta sin contenido compatible".into());
     }
     Ok(match cmd {
-        "info" => json!(info(&v)?),
+        "info" => json!(info(&v).map_err(|e| e.to_string())?),
         "search" => json!(videos(&v["contents"])),
         _ => json!(channel(arg, &v)),
     })
@@ -191,6 +220,9 @@ type Job = (String, String, mpsc::Sender<Reply>);
 pub struct Pool(mpsc::SyncSender<Job>);
 impl Pool {
     pub fn new() -> std::io::Result<Self> {
+        Self::with_instance(std::env::var("NP_INSTANCE").unwrap_or_default())
+    }
+    pub fn with_instance(instance: String) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel::<Job>(8);
         let rx = Arc::new(Mutex::new(rx));
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -200,6 +232,7 @@ impl Pool {
         for _ in 0..2 {
             let rx = rx.clone();
             let agent = agent.clone();
+            let base = instance.clone();
             thread::Builder::new().spawn(move || {
                 loop {
                     let job = match rx.lock() {
@@ -207,7 +240,11 @@ impl Pool {
                         Err(_) => break,
                     };
                     let Ok((cmd, arg, reply)) = job else { break };
-                    let _ = reply.send(request(&agent, &cmd, &arg));
+                    let _ = reply.send(if base.is_empty() {
+                        request(&agent, &cmd, &arg)
+                    } else {
+                        invidious(&agent, &base, &cmd, &arg)
+                    });
                 }
             })?;
         }
@@ -218,4 +255,67 @@ impl Pool {
         self.0.try_send((cmd, arg, tx)).map_err(|e| e.to_string())?;
         Ok(rx)
     }
+}
+fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str) -> Reply {
+    let root = format!("{}/api/v1", base.trim_end_matches('/'));
+    let id = arg
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c));
+    let req = match cmd {
+        "search" => a
+            .get(format!("{root}/search"))
+            .query("type", "video")
+            .query("q", arg),
+        "channel" if id => a.get(format!("{root}/channels/{arg}")),
+        "info" if id => a.get(format!("{root}/videos/{arg}")),
+        _ => return Err("Comando o ID no válido".into()),
+    };
+    let v: V = req
+        .call()
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .with_config()
+        .limit(8 << 20)
+        .read_json()
+        .map_err(|e| e.to_string())?;
+    map_api(cmd, arg, &v)
+}
+fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
+    if let Some(e) = v["error"].as_str() {
+        return Err(e.into());
+    }
+    if cmd == "info" {
+        let mut data = json!({"hlsManifestUrl":v["hlsUrl"],"dashManifestUrl":v["dashUrl"]});
+        for (src, dst) in [
+            ("formatStreams", "formats"),
+            ("adaptiveFormats", "adaptiveFormats"),
+        ] {
+            data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"height":t["resolution"].as_str().unwrap_or("").trim_end_matches('p').parse::<u32>().ok(),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
+        }
+        return Ok(json!(
+            info(&json!({"videoDetails":v,"streamingData":data})).map_err(|e| e.to_string())?
+        ));
+    }
+    let list = if cmd == "channel" {
+        &v["latestVideos"]
+    } else {
+        v
+    };
+    let items:Vec<_>=list.as_array().ok_or("Lista ausente")?.iter().filter(|x|x["videoId"].is_string()).take(60).map(|x|json!({"id":x["videoId"],"title":x["title"],"thumbnail":string(&x["videoThumbnails"][1]["url"]),"tracks":[]})).collect();
+    Ok(if cmd == "channel" {
+        json!({"name":v["author"],"id":arg,"videos":items})
+    } else {
+        json!(items)
+    })
+}
+#[test]
+fn media_sources() {
+    assert_eq!(info(&json!({"videoDetails":{"videoId":"a"},"streamingData":{"formats":[{"signatureCipher":"x"}]}})).unwrap_err(),MediaError::Unsupported);
+    let m = map_api(
+        "info",
+        "a",
+        &json!({"videoId":"a","hlsUrl":"https://example.org/a","dashUrl":"https://example.org/b"}),
+    )
+    .unwrap();
+    assert_eq!(m["tracks"].as_array().unwrap().len(), 2);
 }

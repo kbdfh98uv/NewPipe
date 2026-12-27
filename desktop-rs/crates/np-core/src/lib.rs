@@ -33,6 +33,7 @@ pub struct Comment {
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    pub instance: String,
     pub profile: String,
     pub height: u32,
     pub codec: String,
@@ -45,6 +46,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            instance: String::new(),
             profile: "potato".into(),
             height: 720,
             codec: "h264".into(),

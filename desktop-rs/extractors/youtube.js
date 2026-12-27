@@ -10,3 +10,4 @@ function payload(cmd, arg) {
     }
     throw Error("Unknown command");
 }
+function mapResponse(cmd, json) { return json; }
