@@ -5,6 +5,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if arg.trim().is_empty() {
         return Err("np-cli search TEXTO | info VIDEO_ID | channel UC_ID".into());
     }
+    if cmd == "play" {
+        #[cfg(not(feature = "mpv"))]
+        return Err("Compilar con --features mpv".into());
+        #[cfg(feature = "mpv")]
+        {
+            let s = np_core::Settings::load(std::path::Path::new("settings.json"))?;
+            let tracks = if arg.starts_with("https://") || arg.starts_with("http://") {
+                vec![np_core::Track {
+                    mime: "application/direct".into(),
+                    url: arg,
+                    height: 0,
+                    bitrate: 0,
+                }]
+            } else {
+                serde_json::from_value::<np_core::StreamInfo>(
+                    np_extractor::Pool::new()?
+                        .submit("info".into(), arg)?
+                        .recv()??,
+                )?
+                .tracks
+            };
+            return Ok(np_player::Player::open(&s, &tracks, None)?.wait()?);
+        }
+    }
     let result = np_extractor::Pool::new()?.submit(cmd, arg)?.recv()??;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())

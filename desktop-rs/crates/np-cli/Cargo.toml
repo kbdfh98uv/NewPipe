@@ -7,3 +7,7 @@ license="GPL-3.0-or-later"
 [dependencies]
 np-extractor = { version = "0.1.0", path = "../np-extractor" }
 serde_json = "1.0.157"
+np-core={path="../np-core"}
+np-player={path="../np-player"}
+[features]
+mpv=["np-player/mpv"]

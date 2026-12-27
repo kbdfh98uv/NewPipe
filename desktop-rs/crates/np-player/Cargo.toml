@@ -3,3 +3,8 @@ name="np-player"
 version="0.1.0"
 edition="2024"
 license="GPL-3.0-or-later"
+[features]
+mpv=["dep:libloading"]
+[dependencies]
+np-core={path="../np-core"}
+libloading={version="0.9.1",optional=true}

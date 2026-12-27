@@ -53,7 +53,7 @@ impl Default for Settings {
             audio_only: false,
             textures_mib: 16,
             disk_mib: 100,
-            ahead_mib: 16,
+            ahead_mib: 20,
             back_mib: 8,
         }
     }
