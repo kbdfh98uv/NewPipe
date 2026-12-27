@@ -1,1 +1,162 @@
-
+// SPDX-License-Identifier: GPL-3.0-or-later
+use rusqlite::{Connection, OpenFlags};
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
+use tempfile::NamedTempFile;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub enum List {
+    Subscriptions,
+    Groups,
+    Playlists,
+    History,
+}
+pub struct Db(Connection);
+fn validate(c: &Connection) -> Result<()> {
+    let id: String = c.query_row(
+        "SELECT identity_hash FROM room_master_table WHERE id=42",
+        [],
+        |r| r.get(0),
+    )?;
+    let version: i32 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version != 9 || id != "7591e8039faa74d8c0517dc867af9d3e" {
+        return Err("Se requiere Room v9".into());
+    }
+    if c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
+        || c.prepare("PRAGMA foreign_key_check")?.exists([])?
+    {
+        return Err("Base dañada".into());
+    }
+    for l in [
+        List::Subscriptions,
+        List::Groups,
+        List::Playlists,
+        List::History,
+    ] {
+        c.prepare(query(l))?;
+    }
+    Ok(())
+}
+fn query(l: List) -> &'static str {
+    match l {
+        List::Subscriptions => {
+            "SELECT name,url FROM subscriptions WHERE service_id=0 ORDER BY name"
+        }
+        List::Groups => {
+            "SELECT g.name,s.url FROM feed_group g LEFT JOIN feed_group_subscription_join j ON j.group_id=g.uid LEFT JOIN subscriptions s ON s.uid=j.subscription_id ORDER BY g.sort_order"
+        }
+        List::Playlists => {
+            "SELECT p.name||' / '||coalesce(s.title,''),s.url FROM playlists p LEFT JOIN playlist_stream_join j ON j.playlist_id=p.uid LEFT JOIN streams s ON s.uid=j.stream_id ORDER BY p.display_index,j.join_index"
+        }
+        List::History => {
+            "SELECT s.title,s.url FROM stream_history h JOIN streams s ON s.uid=h.stream_id ORDER BY h.access_date DESC LIMIT 500"
+        }
+    }
+}
+impl Db {
+    pub fn open(path: &Path) -> Result<Self> {
+        let new = !path.exists();
+        let c = Connection::open(path)?;
+        if new {
+            c.execute_batch(include_str!("v9.sql"))?
+        }
+        c.execute_batch("PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
+        validate(&c)?;
+        Ok(Self(c))
+    }
+    pub fn list(&self, l: List) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .0
+            .prepare(query(l))?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn subscribe(&mut self, name: &str, url: &str, group: &str) -> Result<()> {
+        let t = self.0.transaction()?;
+        t.execute("INSERT OR IGNORE INTO subscriptions(service_id,name,url,notification_mode) VALUES(0,?1,?2,0)",(name,url))?;
+        if !group.is_empty() {
+            t.execute("INSERT INTO feed_group(name,icon_id,sort_order) SELECT ?1,0,0 WHERE NOT EXISTS(SELECT 1 FROM feed_group WHERE name=?1)",[group])?;
+            t.execute("INSERT OR IGNORE INTO feed_group_subscription_join SELECT g.uid,s.uid FROM feed_group g,subscriptions s WHERE g.name=?1 AND s.url=?2 AND s.service_id=0",(group,url))?;
+        }
+        t.commit()?;
+        Ok(())
+    }
+    pub fn record(&mut self, title: &str, url: &str, playlist: Option<&str>) -> Result<()> {
+        let t = self.0.transaction()?;
+        t.execute("INSERT OR IGNORE INTO streams(service_id,url,title,stream_type,duration,uploader) VALUES(0,?1,?2,'VIDEO_STREAM',-1,'')",(url,title))?;
+        let id: i64 = t.query_row(
+            "SELECT uid FROM streams WHERE service_id=0 AND url=?1",
+            [url],
+            |r| r.get(0),
+        )?;
+        if let Some(name) = playlist {
+            t.execute("INSERT INTO playlists(name,is_thumbnail_permanent,thumbnail_stream_id,display_index) SELECT ?1,0,?2,0 WHERE NOT EXISTS(SELECT 1 FROM playlists WHERE name=?1)",(name,id))?;
+            t.execute("INSERT INTO playlist_stream_join SELECT uid,?2,(SELECT coalesce(max(join_index)+1,0) FROM playlist_stream_join WHERE playlist_id=p.uid) FROM playlists p WHERE name=?1 LIMIT 1",(name,id))?;
+        } else {
+            t.execute("INSERT INTO stream_history VALUES(?1,CAST(strftime('%s','now') AS INTEGER)*1000,1) ON CONFLICT(stream_id,access_date) DO UPDATE SET repeat_count=repeat_count+1",[id])?;
+        }
+        t.commit()?;
+        Ok(())
+    }
+}
+pub fn import(zip: &Path, path: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(File::open(zip)?)?;
+    let entry = archive.by_name("newpipe.db")?;
+    let mut tmp = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    let limit = 512 << 20;
+    if io::copy(&mut entry.take(limit + 1), &mut tmp)? > limit {
+        return Err("DB >512 MiB".into());
+    }
+    let src = Connection::open_with_flags(tmp.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    src.execute_batch("PRAGMA trusted_schema=OFF")?;
+    validate(&src)?;
+    let mut dst = Connection::open(path)?;
+    rusqlite::backup::Backup::new(&src, &mut dst)?.run_to_completion(
+        256,
+        std::time::Duration::from_millis(10),
+        None,
+    )?;
+    Ok(())
+}
+pub fn export(path: &Path, out: &Path) -> Result<()> {
+    let src = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    validate(&src)?;
+    let tmp = NamedTempFile::new()?;
+    src.backup("main", tmp.path(), None::<fn(rusqlite::backup::Progress)>)?;
+    let mut z = zip::ZipWriter::new(File::create_new(out)?);
+    z.start_file("newpipe.db", zip::write::SimpleFileOptions::default())?;
+    io::copy(&mut File::open(tmp.path())?, &mut z)?;
+    z.finish()?;
+    Ok(())
+}
+#[test]
+fn roundtrip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let p = dir.path().join("a");
+    let q = dir.path().join("b");
+    let z = dir.path().join("a.zip");
+    let mut db = Db::open(&p)?;
+    db.subscribe("Rust", "channel", "Group")?;
+    db.record("One", "watch", Some("List"))?;
+    db.record("One", "watch", None)?;
+    export(&p, &z)?;
+    import(&z, &q)?;
+    assert!(import(&p, &q).is_err());
+    let other = Db::open(&q)?;
+    for l in [
+        List::Subscriptions,
+        List::Groups,
+        List::Playlists,
+        List::History,
+    ] {
+        assert_eq!(other.list(l)?.len(), 1)
+    }
+    Ok(())
+}

@@ -29,6 +29,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(np_player::Player::open(&s, &tracks, None)?.wait()?);
         }
     }
+    if cmd == "import-backup" || cmd == "export-backup" {
+        let db = std::path::Path::new("newpipe.db");
+        if cmd == "import-backup" {
+            np_db::import(arg.as_ref(), db)?
+        } else {
+            np_db::export(db, arg.as_ref())?
+        }
+        return Ok(());
+    }
     let result = np_extractor::Pool::new()?.submit(cmd, arg)?.recv()??;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())

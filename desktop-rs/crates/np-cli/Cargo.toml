@@ -5,6 +5,7 @@ edition="2024"
 license="GPL-3.0-or-later"
 
 [dependencies]
+np-db={path="../np-db"}
 np-extractor = { version = "0.1.0", path = "../np-extractor" }
 serde_json = "1.0.157"
 np-core={path="../np-core"}
