@@ -1,0 +1,83 @@
+# NewPipe para escritorio · Rust
+
+Prototipo nativo GPL-3.0-or-later. egui/eframe con glow y libmpv API 2 por carga dinámica. El perfil potato limita el demuxer a 20 MiB delante y 8 detrás, las texturas a 16 MiB y el disco a 100 MiB. La resolución inicial es 720p.
+
+## Arch Linux x86_64
+
+Usar una sesión X11 o XWayland. Instalar también el controlador VA-API adecuado para la GPU.
+
+```bash
+sudo pacman -S --needed base-devel git rust cmake mpv libxkbcommon libglvnd libx11 libxcursor libxi libxrandr libva-utils
+git clone --single-branch -b rust-desktop https://github.com/kbdfh98uv/NewPipe.git
+cd NewPipe/desktop-rs
+bash packaging/linux/build.sh
+vainfo
+cd target/package
+./np-ui
+```
+
+Para crear un paquete local ejecutar desde desktop-rs
+`(cd packaging/linux && makepkg -si)`. Ejecutar los programas desde un directorio de datos privado y escribible.
+
+## Windows x64 MSVC
+
+Instalar Git, Rust estable con rustup, CMake y Visual Studio Build Tools con C++ y Windows SDK. En Developer PowerShell:
+
+```powershell
+git clone --single-branch -b rust-desktop https://github.com/kbdfh98uv/NewPipe.git
+cd NewPipe/desktop-rs
+rustup default stable-x86_64-pc-windows-msvc
+.\packaging\windows\package.ps1 -MpvDll C:\mpv\libmpv-2.dll
+cd target\package
+.\np-ui.exe
+```
+
+Los artefactos Windows de CI requieren añadir libmpv-2.dll x64 y las DLL de su distribución manualmente. Ver [empaquetado](packaging/windows/README.md). En Linux se busca libmpv.so.2 del sistema. No se necesita biblioteca de importación ni cabeceras para los bindings declarados en Rust. Sin el feature mpv se puede compilar y usar la biblioteca y el buscador sin reproducción.
+
+## Uso
+
+Los datos locales son settings.json, newpipe.db y thumbnails/ en el directorio de trabajo. En Ajustes introducir la raíz de una instancia Invidious de confianza o dejar vacío para YouTube. La CLI toma la URL de NP_INSTANCE (Bash `export NP_INSTANCE=http://localhost:3000`, PowerShell `$env:NP_INSTANCE='http://localhost:3000'`). La instancia recibe consultas e identificadores. Consultar el [contrato de scripts](docs/CLI.md).
+
+- Ctrl+K activa la búsqueda. Pulsar un resultado para reproducirlo o añadirlo a Favoritos.
+- Suscripciones acepta un ID de canal y un grupo. Pulsar un canal consulta sus vídeos bajo demanda. Biblioteca muestra playlists locales e historial.
+- Espacio pausa, izquierda/derecha saltan cinco segundos, arriba/abajo ajustan volumen, F alterna pantalla completa y A cambia el vídeo. Si se abrió una pista exclusivamente de audio, volver a abrir el vídeo con solo audio desactivado.
+- Abrir Diagnóstico para consultar RSS, texturas y propiedades de mpv. La vista se actualiza con eventos.
+
+Desde el paquete, sustituir los identificadores por valores reales:
+
+```bash
+./np-cli search Rust
+./np-cli info VIDEO_ID
+./np-cli channel CHANNEL_ID
+./np-cli play VIDEO_ID
+./np-cli play https://example.org/video.mp4
+./np-cli export-backup copia.zip
+./np-cli import-backup copia.zip
+```
+
+La URL de ejemplo es ilustrativa. Cerrar la UI y conservar una copia antes de importar. La importación reemplaza la base completa después de validar Room v9, integridad y claves externas. Límite descomprimido de 512 MiB. La exportación crea un ZIP nuevo con newpipe.db, sin preferencias Android. No migra otras versiones. El historial se registra al enviar la reproducción a mpv.
+
+## Validación
+
+Desde desktop-rs:
+
+```bash
+cargo test --locked --workspace --all-features
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo build --locked --workspace --release --features mpv
+```
+
+[Arquitectura](docs/ARCHITECTURE.md) · [Presupuestos](docs/BUDGETS.md) · [Dependencias](docs/DEPENDENCIES.md)
+
+Solo se procesan enlaces directos y manifiestos compatibles. La disponibilidad depende del proveedor. El selector limita pistas explícitas, mientras que libmpv gestiona la calidad interna de manifiestos adaptativos. El cliente no realiza descifrado de firmas. La detección de AV1 por GPU y la reconexión automática tras fallos de red no están implementadas.
+
+La prueba virtual Linux con Xvfb y Mesa usó una API local sintética, una miniatura, vídeo H.264 320×180 y audio AAC externo con salida nula. NP_TEST_HEADLESS=1 habilita GPU por software y audio nulo únicamente para pruebas. Se observaron 85,1 MiB RSS y 0,01 s de CPU en 60 s de reposo. El objetivo de RSS no se alcanzó en esta configuración. No se ha comprobado la aceleración física, el arranque en frío ni la ejecución Windows.
+
+## Mediciones en equipos reales
+
+Registrar desde el inicio hasta el primer cuadro, luego dejar 60 s sin interacción con miniaturas cargadas. Medir RSS o working set, tiempo de CPU dividido por el intervalo y tamaños de release. En 1080p confirmar hwdec-current y uso del motor de vídeo del sistema.
+
+| Equipo / SO | RSS MiB | CPU % | Inicio ms | CLI MiB | UI MiB | hwdec 1080p |
+|---|---:|---:|---:|---:|---:|---|
+| Arch | | | | | | |
+| Windows | | | | | | |
