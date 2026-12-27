@@ -36,7 +36,7 @@ El ZIP Windows de CI incluye libmpv-2.dll x64. Ver [empaquetado](packaging/windo
 
 ## Uso
 
-Los datos locales son settings.json, newpipe.db y thumbnails/ en el directorio de trabajo. En Ajustes introducir la raíz de una instancia Invidious de confianza o dejar vacío para YouTube. La CLI toma la URL de NP_INSTANCE (Bash `export NP_INSTANCE=http://localhost:3000`, PowerShell `$env:NP_INSTANCE='http://localhost:3000'`). La instancia recibe consultas e identificadores. Consultar el [contrato de scripts](docs/CLI.md).
+Los datos locales son settings.json, newpipe.db y thumbnails/ en el directorio de trabajo. El modo automático funciona con el campo de servidor vacío. La CLI comparte los ajustes salvo que se defina NP_INSTANCE (Bash `export NP_INSTANCE=http://localhost:3000`, PowerShell `$env:NP_INSTANCE='http://localhost:3000'`). La instancia recibe consultas e identificadores. Consultar el [contrato de scripts](docs/CLI.md).
 
 - Ctrl+K activa la búsqueda. Pulsar un resultado para reproducirlo o añadirlo a Favoritos.
 - Suscripciones acepta un ID de canal y un grupo. Pulsar un canal consulta sus vídeos bajo demanda. Biblioteca muestra playlists locales e historial.
@@ -90,6 +90,10 @@ En Ajustes o NP_INSTANCE usar una URL Invidious, hasta tres separadas por comas 
 
 La interfaz conserva el último punto de reproducción de forma aproximada. El tiempo exacto de reanudación y la recuperación de red en servidores no buscables no están garantizados. Las pruebas sintéticas no garantizan disponibilidad ni compatibilidad actual con cada instancia.
 
-### Si YouTube devuelve un video sin pistas
+### Reproducción automática
 
-El mensaje aparece antes de cargar libmpv. Cambiar H.264 por VP9 no crea enlaces de reproducción. Si falla la reproducción directa, «Probar con Invidious» solicita el mismo ID, solo para ese intento, a un máximo de tres servidores públicos de la [lista oficial](https://github.com/iv-org/documentation/blob/master/docs/instances.md). Cada servidor consultado recibe la IP y el identificador. La búsqueda y los ajustes no se modifican. La disponibilidad de esos servidores varía. «Copiar enlace de YouTube» permite conservar la URL original. No se descifran firmas ni se garantiza la reproducción de formatos protegidos.
+Con la configuración inicial, YouTube proporciona los resultados y las miniaturas. Al elegir un video, la app solicita las pistas directamente a Invidious. Los comentarios y las playlists externas también usan Invidious. No hay consultas de disponibilidad en reposo. Los servidores públicos consultados reciben la IP y el identificador solicitado. Se usan invidious.nerdvpn.de, yt.chocolatemoo53.com e invidious.tiekoetter.com, de la [lista oficial](https://github.com/iv-org/documentation/blob/master/docs/instances.md). Su disponibilidad puede variar.
+
+La interfaz recuerda en playback-server.txt el servidor que permitió iniciar la reproducción y lo prioriza la próxima vez. Si falla la consulta, prueba los demás en orden, sin peticiones en paralelo. Una URL de reproducción con error de red antes de avanzar también permite pasar al siguiente servidor. No se descifran firmas.
+
+En Ajustes se puede activar **YouTube directo (experimental)** y guardar. Si falla, se puede probar Invidious manualmente. Una instancia personalizada tiene prioridad sobre ambos modos. Si ya usabas una, vaciá el campo en Servidores y privacidad para recuperar el modo automático.

@@ -34,6 +34,7 @@ pub struct Comment {
 #[serde(default)]
 pub struct Settings {
     pub instance: String,
+    pub direct_experimental: bool,
     pub hardware: Vec<String>,
     pub profile: String,
     pub height: u32,
@@ -48,6 +49,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             instance: String::new(),
+            direct_experimental: false,
             hardware: vec![],
             profile: "potato".into(),
             height: 720,

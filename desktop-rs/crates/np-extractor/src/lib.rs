@@ -260,13 +260,9 @@ impl Pool {
     pub fn with_instance(instance: String) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel::<Job>(8);
         let rx = Arc::new(Mutex::new(rx));
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(6)))
-            .build()
-            .into();
         for _ in 0..2 {
             let rx = rx.clone();
-            let agent = agent.clone();
+
             let base = instance.clone();
             thread::Builder::new()
                 .stack_size(1024 * 1024)
@@ -277,11 +273,7 @@ impl Pool {
                             Err(_) => break,
                         };
                         let Ok((cmd, arg, reply)) = job else { break };
-                        let _ = reply.send(if base.is_empty() {
-                            request(&agent, &cmd, &arg)
-                        } else {
-                            providers(&agent, &base, &cmd, &arg)
-                        });
+                        let _ = reply.send(fetch(&base, &cmd, &arg));
                     }
                 })?;
         }
@@ -498,5 +490,76 @@ impl Pool {
         let mut seen = std::collections::HashSet::new();
         items.retain(|v| seen.insert(string(&v["id"])));
         Ok(V::Array(items))
+    }
+}
+
+// Keep the public list identical to the previous manual playback action.
+pub const PUBLIC: [&str; 3] = [
+    "https://invidious.nerdvpn.de",
+    "https://yt.chocolatemoo53.com",
+    "https://invidious.tiekoetter.com",
+];
+
+pub fn route(s: &np_core::Settings, cmd: &str, preferred: &str) -> String {
+    if !s.instance.trim().is_empty() {
+        return s.instance.trim().to_owned();
+    }
+    if s.direct_experimental
+        || !matches!(
+            cmd.split(':').next(),
+            Some("info" | "comments" | "playlist")
+        )
+    {
+        return String::new();
+    }
+    public_order(preferred)
+}
+
+pub fn public_order(preferred: &str) -> String {
+    let mut servers = PUBLIC;
+    if let Some(i) = servers.iter().position(|s| *s == preferred) {
+        servers[..=i].rotate_right(1)
+    }
+    servers.join(",")
+}
+
+// One blocking call on the caller's worker. Clones of Agent share idle connections.
+fn agent() -> &'static ureq::Agent {
+    static HTTP: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(6)))
+            .max_idle_connections(3)
+            .max_idle_connections_per_host(1)
+            .build()
+            .into()
+    });
+    &HTTP
+}
+pub fn fetch(base: &str, cmd: &str, arg: &str) -> Reply {
+    if base.is_empty() {
+        request(agent(), cmd, arg)
+    } else {
+        providers(agent(), base, cmd, arg)
+    }
+}
+#[test]
+fn hybrid_routes() {
+    let mut s: np_core::Settings = serde_json::from_str(r#"{"instance":""}"#).unwrap();
+    for cmd in ["search", "feed", "channel"] {
+        assert!(route(&s, cmd, "").is_empty());
+    }
+    assert_eq!(
+        route(&s, "info", PUBLIC[2]),
+        [PUBLIC[2], PUBLIC[0], PUBLIC[1]].join(",")
+    );
+    assert_eq!(
+        route(&s, "info", "https://untrusted.invalid"),
+        PUBLIC.join(",")
+    );
+    s.direct_experimental = true;
+    assert!(route(&s, "info", "").is_empty());
+    s.instance = "pt+https://example.org".into();
+    for cmd in ["search", "info", "channel"] {
+        assert_eq!(route(&s, cmd, ""), s.instance)
     }
 }

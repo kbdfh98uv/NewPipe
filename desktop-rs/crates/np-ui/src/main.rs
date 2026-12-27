@@ -14,7 +14,14 @@ const TABS: [&str; 5] = [
     "Ajustes",
 ];
 type Reply = Result<serde_json::Value, String>;
+const LAST_SERVER: &str = "playback-server.txt";
 struct App {
+    preferred: String,
+    #[cfg(feature = "mpv")]
+    candidate: Option<String>,
+    #[cfg(feature = "mpv")]
+    next_servers: Option<(String, String)>,
+
     #[cfg(feature = "mpv")]
     fallback: Option<StreamInfo>,
     #[cfg(feature = "mpv")]
@@ -72,6 +79,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Box::new(move |cc| {
             Ok(Box::new(App {
+                preferred: std::fs::read_to_string(LAST_SERVER).unwrap_or_default(),
+                #[cfg(feature = "mpv")]
+                candidate: None,
+                #[cfg(feature = "mpv")]
+                next_servers: None,
                 #[cfg(feature = "mpv")]
                 fallback: None,
                 #[cfg(feature = "mpv")]
@@ -153,6 +165,13 @@ impl App {
             }
         }
         if let Some(pos) = p.property("time-pos").and_then(|s| s.parse::<f64>().ok()) {
+            if pos > 0.
+                && let Some(server) = self.candidate.take()
+                && server != self.preferred
+            {
+                let _ = std::fs::write(LAST_SERVER, &server);
+                self.preferred = server;
+            }
             if (self.retry.position - pos).abs() >= 2. && !self.current.is_empty() {
                 let _ = self.db.progress(&self.current, Some((pos * 1000.) as i64));
             }
@@ -174,6 +193,17 @@ impl App {
         }
         match p.event(0.) {
             Ok(Some(code)) if code < 0 => {
+                // If a fresh URL never started, prefer an untried server to retrying that URL.
+                if self.candidate.is_some()
+                    && self.pending.is_none()
+                    && !self.s.direct_experimental
+                    && self.s.instance.is_empty()
+                    && matches!(code, -13 | -18 | -20)
+                    && let Some((id, bases)) = self.next_servers.take()
+                {
+                    self.request_from(ctx, "info", id, bases);
+                    return;
+                }
                 if let Some(d) = self.retry.delay(code) {
                     self.status = format!("Reconectando {}/3", self.retry.attempt);
                     self.deadline = Some(std::time::Instant::now() + d);
@@ -207,11 +237,18 @@ impl App {
     }
 
     fn request(&mut self, ctx: &Context, cmd: &str, arg: String) {
-        self.request_from(ctx, cmd, arg, self.s.instance.clone())
+        let base = np_extractor::route(&self.s, cmd, &self.preferred);
+        self.request_from(ctx, cmd, arg, base)
     }
     fn request_from(&mut self, ctx: &Context, cmd: &str, arg: String, instance: String) {
         if self.pending.is_some() {
             return;
+        }
+        #[cfg(feature = "mpv")]
+        if cmd == "info" {
+            self.deadline = None;
+            self.candidate = None;
+            self.next_servers = None;
         }
         let (tx, rx) = mpsc::channel();
         self.last = Some((cmd.into(), arg.clone()));
@@ -222,26 +259,45 @@ impl App {
 
         let alternate = self.s.instance.is_empty() && !instance.is_empty();
         let cmd = cmd.to_owned();
-        std::thread::spawn(move || {
-            let r = (|| {
-                let pool =
-                    np_extractor::Pool::with_instance(instance).map_err(|e| e.to_string())?;
-                if cmd == "feed" {
+        let worker = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                let r = (|| {
+                    if cmd != "feed" {
+                        let mut v = np_extractor::fetch(&instance, &cmd, &arg)?;
+                        if cmd == "info"
+                            && let Some(obj) = v.as_object_mut()
+                        {
+                            obj.remove("metadata");
+                            if alternate
+                                && let Some(server) = obj.get("instance").and_then(|s| s.as_str())
+                                && let Some(rest) = remaining(&instance, server)
+                            {
+                                obj.insert("_remaining".into(), serde_json::Value::String(rest));
+                            }
+                        }
+                        return Ok(v);
+                    }
+                    let pool =
+                        np_extractor::Pool::with_instance(instance).map_err(|e| e.to_string())?;
                     let v = pool.feed(&arg)?;
                     np_db::feed_cache(Some(&v.to_string())).map_err(|e| e.to_string())?;
-                    return Ok(v);
-                }
-                pool.submit(cmd, arg)?.recv().map_err(|e| e.to_string())?
-            })();
-            let _ = tx.send(r.map_err(|e| {
-                if alternate {
-                    format!("Invidious no pudo reproducir el video. {e}")
-                } else {
-                    e
-                }
-            }));
-            ctx.request_repaint();
-        });
+                    Ok(v)
+                })();
+                let _ = tx.send(r.map_err(|e| {
+                    if alternate {
+                        format!("No se pudo obtener el contenido. Reintentá en unos minutos. {e}")
+                    } else {
+                        e
+                    }
+                }));
+                ctx.request_repaint();
+            });
+        if let Err(e) = worker {
+            self.pending = None;
+            self.failed = true;
+            self.status = e.to_string()
+        }
     }
     fn receive(&mut self, frame: &eframe::Frame) -> Result<(), String> {
         let Some((cmd, r)) = &self.pending else {
@@ -276,13 +332,25 @@ impl App {
             return Ok(());
         }
         if cmd == "info" {
+            #[cfg(feature = "mpv")]
+            let rest = v["_remaining"].as_str().map(str::to_owned);
             let item: StreamInfo = serde_json::from_value(v).map_err(|e| e.to_string())?;
             self.comments.clear();
             if self.queue.get(self.cursor) != Some(&item.id) {
                 self.cursor = self.queue.len();
                 self.queue.push(item.id.clone())
             }
-            self.play(frame, item)?
+            #[cfg(feature = "mpv")]
+            {
+                self.next_servers = rest.map(|servers| (item.id.clone(), servers));
+            }
+            self.play(frame, item)?;
+            #[cfg(feature = "mpv")]
+            {
+                self.candidate = np_extractor::PUBLIC
+                    .contains(&self.active.as_str())
+                    .then(|| self.active.clone());
+            }
         } else {
             if cmd == "channel" {
                 v = v["videos"].take()
@@ -484,8 +552,29 @@ impl App {
             }
         });
         ui.checkbox(&mut self.s.audio_only, "Solo audio");
-        ui.label("Invidious (separar con coma) · PeerTube pt+https://… · vacío para YouTube");
-        ui.text_edit_singleline(&mut self.s.instance);
+        ui.separator();
+        ui.heading("Reproducción");
+        if self.s.instance.trim().is_empty() {
+            ui.checkbox(
+                &mut self.s.direct_experimental,
+                "YouTube directo (experimental)",
+            );
+            if self.s.direct_experimental {
+                ui.label("Algunos videos pueden no estar disponibles.");
+            } else {
+                ui.label("Automática · Búsquedas en YouTube y reproducción con Invidious.");
+                ui.small("Al reproducir, los servidores públicos consultados reciben tu IP y el ID del video.");
+            }
+        } else {
+            ui.label("Proveedor personalizado activo.");
+        }
+        ui.collapsing("Servidores y privacidad", |ui| {
+            ui.label("Dejá vacío para el modo automático. Podés usar Invidious o pt+https://… para PeerTube.");
+            ui.text_edit_singleline(&mut self.s.instance);
+            for server in np_extractor::PUBLIC {
+                ui.small(server);
+            }
+        });
         ui.add(egui::Slider::new(&mut self.s.ahead_mib, 16..=24).text("Demux MiB"));
         ui.add(egui::Slider::new(&mut self.s.textures_mib, 1..=24).text("Texturas MiB"));
         ui.add(egui::Slider::new(&mut self.s.disk_mib, 0..=100).text("Disco MiB"));
@@ -514,9 +603,6 @@ impl App {
         });
         if self.items.is_empty() && self.pending.is_none() {
             ui.label("Busca un vídeo o actualiza tus suscripciones.");
-            if self.s.instance.is_empty() {
-                ui.label("YouTube directo · Configura Invidious o PeerTube en Ajustes si no hay conexión.");
-            }
         }
         if !self.s.instance.is_empty() {
             ui.horizontal(|ui| {
@@ -596,16 +682,17 @@ impl eframe::App for App {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
                 {
-                    ui.label("Podés probar este video sin cambiar Ajustes. Estos servidores públicos de Invidious recibirán tu IP y el ID del video al consultarlos.");
-                    ui.small(
-                        "invidious.nerdvpn.de · yt.chocolatemoo53.com · invidious.tiekoetter.com",
-                    );
-                    ui.horizontal_wrapped(|ui|{
-if ui.button("Probar con Invidious").clicked(){
-self.request_from(&ctx,"info",arg.clone(),"https://invidious.nerdvpn.de,https://yt.chocolatemoo53.com,https://invidious.tiekoetter.com".into());
-}
-if ui.button("Copiar enlace de YouTube").clicked(){ctx.copy_text(format!("https://www.youtube.com/watch?v={arg}"))}
-});
+                    if self.s.direct_experimental && ui.button("Probar con Invidious").clicked() {
+                        self.request_from(
+                            &ctx,
+                            "info",
+                            arg.clone(),
+                            np_extractor::public_order(&self.preferred),
+                        );
+                    }
+                    if ui.button("Copiar enlace de YouTube").clicked() {
+                        ctx.copy_text(format!("https://www.youtube.com/watch?v={arg}"))
+                    }
                 }
             }
         }
@@ -720,7 +807,9 @@ if ui.button("Copiar enlace de YouTube").clicked(){ctx.copy_text(format!("https:
                     }
                 }
             }
-            _ => self.settings(ui),
+            _ => {
+                egui::ScrollArea::vertical().show(ui, |ui| self.settings(ui));
+            }
         }
         #[cfg(feature = "mpv")]
         if let Some(s) = &self.surface {
@@ -759,4 +848,19 @@ fn rss() -> String {
 }
 fn peak() -> String {
     memory(true)
+}
+
+fn remaining(order: &str, current: &str) -> Option<String> {
+    let mut hosts = order.split(',');
+    if !hosts.any(|s| s == current) {
+        return None;
+    }
+    let rest = hosts.collect::<Vec<_>>().join(",");
+    (!rest.is_empty()).then_some(rest)
+}
+#[test]
+fn never_repeat_failed_servers() {
+    assert_eq!(remaining("a,b,c", "b").as_deref(), Some("c"));
+    assert_eq!(remaining("a,b,c", "c"), None);
+    assert_eq!(remaining("a,b,c", "unknown"), None);
 }

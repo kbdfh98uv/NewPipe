@@ -1,3 +1,7 @@
+fn fetch(s: &np_core::Settings, cmd: &str, arg: &str) -> Result<serde_json::Value, String> {
+    let base = std::env::var("NP_INSTANCE").unwrap_or_else(|_| np_extractor::route(s, cmd, ""));
+    np_extractor::fetch(&base, cmd, arg)
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     np_core::portable()?;
     let mut args = std::env::args().skip(1);
@@ -26,12 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     bitrate: 0,
                 }]
             } else {
-                serde_json::from_value::<np_core::StreamInfo>(
-                    np_extractor::Pool::new()?
-                        .submit("info".into(), arg)?
-                        .recv()??,
-                )?
-                .tracks
+                serde_json::from_value::<np_core::StreamInfo>(fetch(&s, "info", &arg)?)?.tracks
             };
             return Ok(np_player::Player::open(&s, &tracks, None)?.wait()?);
         }
@@ -45,7 +44,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    let result = np_extractor::Pool::new()?.submit(cmd, arg)?.recv()??;
+    let s = np_core::Settings::load("settings.json".as_ref())?;
+    let result = fetch(&s, &cmd, &arg)?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }
