@@ -15,8 +15,11 @@ const TABS: [&str; 5] = [
 ];
 type Reply = Result<serde_json::Value, String>;
 struct App {
+    start: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
     player: Option<np_player::Player>,
+    #[cfg(feature = "mpv")]
+    reusable: bool,
     #[cfg(feature = "mpv")]
     surface: Option<surface::Surface>,
     db: Db,
@@ -31,6 +34,7 @@ struct App {
     full: bool,
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let start = std::env::var_os("NP_TIMING").map(|_| std::time::Instant::now());
     let s = Settings::load(Path::new(CONFIG))?;
     let db = Db::open(Path::new("newpipe.db"))?;
     eframe::run_native(
@@ -41,8 +45,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Box::new(move |cc| {
             Ok(Box::new(App {
+                start,
                 #[cfg(feature = "mpv")]
                 player: None,
+                #[cfg(feature = "mpv")]
+                reusable: false,
                 #[cfg(feature = "mpv")]
                 surface: None,
                 cache: thumb::Cache::new(cc.egui_ctx.clone(), &s),
@@ -114,7 +121,6 @@ impl App {
     }
     #[cfg(feature = "mpv")]
     fn play(&mut self, frame: &eframe::Frame, item: StreamInfo) -> Result<(), String> {
-        self.player = None;
         let wid = if self.s.audio_only {
             None
         } else {
@@ -123,7 +129,18 @@ impl App {
             }
             self.surface.as_ref().map(|s| s.id)
         };
-        self.player = Some(np_player::Player::open(&self.s, &item.tracks, wid)?);
+        let (url, audio) = np_player::select(&item.tracks, &self.s)?;
+        if let Some(p) = &self.player
+            && audio.is_none()
+            && self.reusable
+            && !self.s.audio_only
+        {
+            p.command(&["loadfile", url, "replace"])?;
+        } else {
+            self.player = None;
+            self.player = Some(np_player::Player::open(&self.s, &item.tracks, wid)?);
+            self.reusable = audio.is_none() && !self.s.audio_only;
+        }
         self.tab = 3;
         self.status = item.title.clone();
         self.db
@@ -333,6 +350,9 @@ impl eframe::App for App {
         #[cfg(feature = "mpv")]
         if let Some(s) = &self.surface {
             s.place(rect)
+        }
+        if let Some(start) = self.start.take() {
+            eprintln!("Primer cuadro UI listo {:?}", start.elapsed());
         }
     }
 }

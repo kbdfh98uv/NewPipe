@@ -141,7 +141,7 @@ pub fn channel(id: &str, v: &V) -> ChannelInfo {
         videos: videos(&v["contents"]),
     }
 }
-fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
+pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
     use rquickjs::{Context, Function, Runtime};
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
@@ -151,7 +151,7 @@ fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Result<V,
         Err(e) => return Err(e.to_string()),
     };
     let rt = Runtime::new().map_err(|e| e.to_string())?;
-    rt.set_memory_limit(32 * 1024 * 1024);
+    rt.set_memory_limit(24 * 1024 * 1024);
     let start = std::time::Instant::now();
     rt.set_interrupt_handler(Some(Box::new(move || {
         start.elapsed() > Duration::from_millis(200)
@@ -233,20 +233,22 @@ impl Pool {
             let rx = rx.clone();
             let agent = agent.clone();
             let base = instance.clone();
-            thread::Builder::new().spawn(move || {
-                loop {
-                    let job = match rx.lock() {
-                        Ok(q) => q.recv(),
-                        Err(_) => break,
-                    };
-                    let Ok((cmd, arg, reply)) = job else { break };
-                    let _ = reply.send(if base.is_empty() {
-                        request(&agent, &cmd, &arg)
-                    } else {
-                        invidious(&agent, &base, &cmd, &arg)
-                    });
-                }
-            })?;
+            thread::Builder::new()
+                .stack_size(1024 * 1024)
+                .spawn(move || {
+                    loop {
+                        let job = match rx.lock() {
+                            Ok(q) => q.recv(),
+                            Err(_) => break,
+                        };
+                        let Ok((cmd, arg, reply)) = job else { break };
+                        let _ = reply.send(if base.is_empty() {
+                            request(&agent, &cmd, &arg)
+                        } else {
+                            invidious(&agent, &base, &cmd, &arg)
+                        });
+                    }
+                })?;
         }
         Ok(Self(tx))
     }

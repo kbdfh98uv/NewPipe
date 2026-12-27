@@ -61,6 +61,7 @@ impl Player {
             let mut opts = options(s);
             if std::env::var_os("NP_TEST_HEADLESS").is_some() {
                 opts.push(("gpu-sw", "yes".into()));
+                opts.push(("hwdec", "no".into()));
                 opts.push(("ao", "null".into()));
             }
             opts.push(("vo", "gpu".into()));

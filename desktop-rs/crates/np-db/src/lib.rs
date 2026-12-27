@@ -62,7 +62,7 @@ impl Db {
         if new {
             c.execute_batch(include_str!("v9.sql"))?
         }
-        c.execute_batch("PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
+        c.execute_batch("PRAGMA cache_size=-512;PRAGMA mmap_size=0;PRAGMA temp_store=FILE;PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
         validate(&c)?;
         Ok(Self(c))
     }

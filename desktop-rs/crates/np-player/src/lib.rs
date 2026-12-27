@@ -43,6 +43,11 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
     vec![
         ("hwdec", "auto-safe".into()),
         ("cache", "yes".into()),
+        ("idle", "yes".into()),
+        (
+            "force-window",
+            if s.audio_only { "no" } else { "yes" }.into(),
+        ),
         (
             "demuxer-max-bytes",
             format!("{}MiB", s.ahead_mib.clamp(16, 24)),

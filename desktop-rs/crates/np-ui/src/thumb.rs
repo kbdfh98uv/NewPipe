@@ -78,7 +78,7 @@ fn load(a: &ureq::Agent, url: &str, lock: &Mutex<()>, max: u64) -> Option<ColorI
     limits.max_image_height = Some(2048);
     limits.max_alloc = Some(16 << 20);
     reader.limits(limits);
-    let img = reader.decode().ok()?.thumbnail(320, 180).into_rgba8();
+    let img = reader.decode().ok()?.thumbnail(160, 90).into_rgba8();
     Some(ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
         &img,
@@ -95,25 +95,27 @@ impl Cache {
         prune(disk);
         for _ in 0..2 {
             let (ctx, q, out, lock) = (ctx.clone(), q.clone(), out.clone(), lock.clone());
-            std::thread::spawn(move || {
-                let a = ureq::Agent::new_with_config(
-                    ureq::Agent::config_builder()
-                        .timeout_global(Some(Duration::from_secs(5)))
-                        .build(),
-                );
-                loop {
-                    let msg = match q.lock() {
-                        Ok(r) => r.recv(),
-                        Err(_) => return,
-                    };
-                    let Ok(url) = msg else { return };
-                    let img = load(&a, &url, &lock, disk);
-                    if out.send((url, img)).is_err() {
-                        return;
+            let _worker = std::thread::Builder::new()
+                .stack_size(768 * 1024)
+                .spawn(move || {
+                    let a = ureq::Agent::new_with_config(
+                        ureq::Agent::config_builder()
+                            .timeout_global(Some(Duration::from_secs(5)))
+                            .build(),
+                    );
+                    loop {
+                        let msg = match q.lock() {
+                            Ok(r) => r.recv(),
+                            Err(_) => return,
+                        };
+                        let Ok(url) = msg else { return };
+                        let img = load(&a, &url, &lock, disk);
+                        if out.send((url, img)).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
-                }
-            });
+                });
         }
         Self {
             tx,
@@ -182,14 +184,14 @@ fn texture_eviction() {
         textures: Default::default(),
         cap: 16,
     };
-    for key in ["a", "b"] {
+    for key in 0..500 {
         out.send((
-            key.into(),
+            key.to_string(),
             Some(ColorImage::filled([2, 2], eframe::egui::Color32::BLACK)),
         ))
         .unwrap();
         c.drain(&ctx)
     }
     assert_eq!(c.bytes, 16);
-    assert_eq!(c.textures[0].0, "b");
+    assert_eq!(c.textures[0].0, "499");
 }
