@@ -34,6 +34,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if p.property("width").is_none() {
             return Err("sin vídeo".into());
         }
+        for cmd in [
+            ["set", "pause", "yes"],
+            ["set", "pause", "no"],
+            ["seek", "1", "absolute"],
+            ["set", "speed", "1.5"],
+            ["set", "mute", "yes"],
+            ["set", "volume", "25"],
+            ["set", "vid", "no"],
+            ["set", "vid", "auto"],
+        ] {
+            p.command(&cmd)?;
+        }
         p.command(&["stop"])?;
         println!(
             "{i} {:?}",

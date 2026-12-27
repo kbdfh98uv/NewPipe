@@ -15,9 +15,13 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
         .filter(|x| x.height > 0 && x.height <= s.height)
         .max_by_key(|x| {
             let m = &x.mime;
+            let av = m.contains("av01") || m.contains("av1");
+            let has = |c: &str| s.hardware.iter().any(|x| x == c);
             let h = m.contains("avc") || m.contains("h264");
             let vp = m.contains("vp9") || m.contains("vp09");
             (
+                av && has("av1"),
+                h && has("h264") || vp && has("vp9"),
                 h || vp,
                 if s.codec == "vp9" { vp } else { h },
                 x.height,
@@ -60,6 +64,10 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ("ytdl", "no".into()),
         ("load-scripts", "no".into()),
         ("network-timeout", "10".into()),
+        (
+            "stream-lavf-o",
+            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3".into(),
+        ),
         ("input-default-bindings", "yes".into()),
         ("input-vo-keyboard", "yes".into()),
     ]
@@ -88,4 +96,66 @@ fn preferences() {
     assert_eq!(select(&t, &s).unwrap().0, "audio/mp4");
     assert!(options(&s).contains(&("demuxer-max-bytes", "20MiB".into())));
     assert!(options(&s).contains(&("vid", "no".into())));
+}
+pub fn detect() -> Vec<String> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut found = vec![];
+        #[cfg(target_os = "linux")]
+        if let Ok(out) = std::process::Command::new("vainfo").output() {
+            for line in String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|l| l.contains("VAEntrypointVLD"))
+            {
+                for (profile, name) in [
+                    ("VAProfileAV1", "av1"),
+                    ("VAProfileVP9", "vp9"),
+                    ("VAProfileH264", "h264"),
+                ] {
+                    if line.contains(profile) {
+                        found.push(name.to_owned())
+                    }
+                }
+            }
+        }
+        found.sort();
+        found.dedup();
+        found
+    }
+}
+#[derive(Default)]
+pub struct Retry {
+    pub attempt: u8,
+    pub position: f64,
+}
+impl Retry {
+    pub fn delay(&mut self, code: i32) -> Option<std::time::Duration> {
+        if self.attempt >= 3 || !matches!(code, -13 | -18 | -20) {
+            return None;
+        }
+        let d = 1 << self.attempt;
+        self.attempt += 1;
+        Some(std::time::Duration::from_secs(d))
+    }
+}
+#[test]
+fn caps() {
+    let mut s = Settings::default();
+    let t = ["av01", "vp9"].map(|m| Track {
+        mime: m.into(),
+        url: m.into(),
+        height: 720,
+        bitrate: 1,
+    });
+    assert_eq!(select(&t, &s).unwrap().0, "vp9");
+    s.hardware.push("av1".into());
+    assert_eq!(select(&t, &s).unwrap().0, "av01");
+    s.height = 480;
+    assert!(select(&t, &s).is_err());
+    let mut r = Retry::default();
+    assert_eq!((0..5).filter_map(|_| r.delay(-13)).count(), 3);
 }

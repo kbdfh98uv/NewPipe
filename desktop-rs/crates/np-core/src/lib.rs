@@ -34,6 +34,7 @@ pub struct Comment {
 #[serde(default)]
 pub struct Settings {
     pub instance: String,
+    pub hardware: Vec<String>,
     pub profile: String,
     pub height: u32,
     pub codec: String,
@@ -47,6 +48,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             instance: String::new(),
+            hardware: vec![],
             profile: "potato".into(),
             height: 720,
             codec: "h264".into(),

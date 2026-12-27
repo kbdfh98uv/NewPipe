@@ -14,6 +14,8 @@ pub struct Player {
     lib: Library,
     h: Handle,
     destroy: Destroy,
+    url: String,
+    wake: Option<Box<Box<dyn Fn() + Send + Sync>>>,
 }
 impl Drop for Player {
     fn drop(&mut self) {
@@ -51,7 +53,13 @@ impl Player {
             if h.is_null() {
                 return Err("mpv_create".into());
             }
-            let p = Self { lib, h, destroy };
+            let p = Self {
+                lib,
+                h,
+                destroy,
+                url: url.into(),
+                wake: None,
+            };
             let set = p
                 .lib
                 .get::<unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> i32>(
@@ -129,23 +137,73 @@ impl Player {
             Some(v)
         }
     }
-    pub fn wait(&self) -> Result<(), String> {
+    pub fn replace(&mut self, url: &str) -> Result<(), String> {
+        self.url = url.into();
+        self.command(&["loadfile", url, "replace"])
+    }
+    pub fn resume(&self, pos: f64) -> Result<(), String> {
+        self.command(&["set", "start", &pos.to_string()])?;
+        self.command(&["loadfile", &self.url, "replace"])
+    }
+    pub fn wake(&mut self, f: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
+        unsafe extern "C" fn notify(data: Handle) {
+            unsafe { (&*data.cast::<Box<dyn Fn() + Send + Sync>>())() }
+        }
+        if self.wake.is_some() {
+            return Ok(());
+        }
+        let mut cb: Box<Box<dyn Fn() + Send + Sync>> = Box::new(Box::new(f));
+        // Stable callback storage remains alive through terminate_destroy.
+        unsafe {
+            self.lib
+                .get::<unsafe extern "C" fn(Handle, unsafe extern "C" fn(Handle), Handle)>(
+                    b"mpv_set_wakeup_callback",
+                )
+                .map_err(err)?(
+                self.h,
+                notify,
+                (&mut *cb as *mut Box<dyn Fn() + Send + Sync>).cast(),
+            )
+        }
+        self.wake = Some(cb);
+        Ok(())
+    }
+    pub fn event(&self, timeout: f64) -> Result<Option<i32>, String> {
         unsafe {
             let wait = self
                 .lib
                 .get::<unsafe extern "C" fn(Handle, f64) -> *const Event>(b"mpv_wait_event")
                 .map_err(err)?;
+            let mut delay = timeout;
             loop {
-                let e = &*wait(self.h, -1.0);
+                let e = &*wait(self.h, delay);
+                delay = 0.;
                 match e.id {
-                    1 => return Ok(()),
-                    7 => {
-                        if !e.data.is_null() {
-                            return check(*e.data.cast::<i32>().add(1));
+                    0 => return Ok(None),
+                    1 => return Ok(Some(0)),
+                    7 if !e.data.is_null() => {
+                        let d = e.data.cast::<i32>();
+                        if *d != 2 {
+                            return Ok(Some(*d.add(1)));
                         }
-                        return check(e.error);
                     }
                     _ => (),
+                }
+            }
+        }
+    }
+    pub fn wait(&self) -> Result<(), String> {
+        let mut retry = Retry::default();
+        loop {
+            if let Some(pos) = self.property("time-pos").and_then(|s| s.parse().ok()) {
+                retry.position = pos
+            }
+            if let Some(code) = self.event(1.)? {
+                if let Some(delay) = retry.delay(code) {
+                    std::thread::sleep(delay);
+                    self.resume(retry.position)?
+                } else {
+                    return check(code);
                 }
             }
         }

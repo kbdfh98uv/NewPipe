@@ -15,6 +15,12 @@ const TABS: [&str; 5] = [
 ];
 type Reply = Result<serde_json::Value, String>;
 struct App {
+    #[cfg(feature = "mpv")]
+    retry: np_player::Retry,
+    #[cfg(feature = "mpv")]
+    deadline: Option<std::time::Instant>,
+    #[cfg(feature = "mpv")]
+    probe: Option<mpsc::Receiver<Vec<String>>>,
     start: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
     player: Option<np_player::Player>,
@@ -34,6 +40,10 @@ struct App {
     full: bool,
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_none() {
+        return Err("Se necesita X11 o XWayland (DISPLAY)".into());
+    }
     let start = std::env::var_os("NP_TIMING").map(|_| std::time::Instant::now());
     let s = Settings::load(Path::new(CONFIG))?;
     let db = Db::open(Path::new("newpipe.db"))?;
@@ -48,6 +58,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 start,
                 #[cfg(feature = "mpv")]
                 player: None,
+                #[cfg(feature = "mpv")]
+                retry: Default::default(),
+                #[cfg(feature = "mpv")]
+                deadline: None,
+                #[cfg(feature = "mpv")]
+                probe: None,
                 #[cfg(feature = "mpv")]
                 reusable: false,
                 #[cfg(feature = "mpv")]
@@ -68,6 +84,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 impl App {
+    #[cfg(feature = "mpv")]
+    fn events(&mut self, ctx: &Context) {
+        if let Some(rx) = &self.probe
+            && let Ok(v) = rx.try_recv()
+        {
+            self.s.hardware = v;
+            self.probe = None;
+            self.status = if self.s.hardware.is_empty() {
+                "Sin perfiles confirmados. Se comprobará el decodificador durante la reproducción."
+                    .into()
+            } else {
+                format!("Perfiles {:?}", self.s.hardware)
+            };
+            if let Err(e) = self.s.save(CONFIG.as_ref()) {
+                self.status = e.to_string()
+            }
+        }
+        let Some(p) = &mut self.player else { return };
+        let c = ctx.clone();
+        if let Err(e) = p.wake(move || c.request_repaint()) {
+            self.status = e;
+            return;
+        }
+        if let Some(deadline) = self.deadline {
+            if deadline > std::time::Instant::now() {
+                ctx.request_repaint_after(
+                    deadline.saturating_duration_since(std::time::Instant::now()),
+                );
+                return;
+            }
+            self.deadline = None;
+            if let Err(e) = p.resume(self.retry.position) {
+                self.status = e
+            }
+        }
+        if let Some(pos) = p.property("time-pos").and_then(|s| s.parse().ok()) {
+            self.retry.position = pos;
+            if p.property("pause").as_deref() == Some("no") {
+                ctx.request_repaint_after(std::time::Duration::from_secs(3));
+            }
+            if let Some(hw) = p.property("hwdec-current")
+                && matches!(
+                    hw.as_str(),
+                    "d3d11va" | "vaapi" | "d3d11va-copy" | "vaapi-copy"
+                )
+                && let Some(codec) = p.property("video-format")
+                && !self.s.hardware.contains(&codec)
+            {
+                self.s.hardware.push(codec);
+                let _ = self.s.save(CONFIG.as_ref());
+            }
+        }
+        match p.event(0.) {
+            Ok(Some(code)) if code < 0 => {
+                if let Some(d) = self.retry.delay(code) {
+                    self.status = format!("Reconectando {}/3", self.retry.attempt);
+                    self.deadline = Some(std::time::Instant::now() + d);
+                    ctx.request_repaint_after(d)
+                } else {
+                    self.status = format!("Error de reproducción {code}")
+                }
+            }
+            Err(e) => self.status = e,
+            _ => (),
+        }
+    }
+
     fn request(&mut self, ctx: &Context, cmd: &str, arg: String) {
         if self.pending.is_some() {
             return;
@@ -130,17 +213,19 @@ impl App {
             self.surface.as_ref().map(|s| s.id)
         };
         let (url, audio) = np_player::select(&item.tracks, &self.s)?;
-        if let Some(p) = &self.player
+        if let Some(p) = &mut self.player
             && audio.is_none()
             && self.reusable
             && !self.s.audio_only
         {
-            p.command(&["loadfile", url, "replace"])?;
+            p.replace(url)?;
         } else {
             self.player = None;
             self.player = Some(np_player::Player::open(&self.s, &item.tracks, wid)?);
             self.reusable = audio.is_none() && !self.s.audio_only;
         }
+        self.retry = Default::default();
+        self.deadline = None;
         self.tab = 3;
         self.status = item.title.clone();
         self.db
@@ -191,6 +276,16 @@ impl App {
     }
     fn settings(&mut self, ui: &mut Ui) {
         ui.heading("Potato");
+        #[cfg(feature = "mpv")]
+        if ui.button("Detectar aceleración").clicked() && self.probe.is_none() {
+            let (tx, rx) = mpsc::channel();
+            self.probe = Some(rx);
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(np_player::detect());
+                ctx.request_repaint();
+            });
+        }
         ui.horizontal(|ui| {
             for h in [360, 480, 720, 1080] {
                 ui.selectable_value(&mut self.s.height, h, format!("{h}p"));
@@ -260,6 +355,8 @@ impl eframe::App for App {
         ui.spacing_mut().button_padding = egui::vec2(9., 5.);
         ui.add_space(6.);
         self.cache.drain(&ctx);
+        #[cfg(feature = "mpv")]
+        self.events(&ctx);
         if let Err(e) = self.receive(frame) {
             self.status = e
         }
@@ -303,7 +400,7 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().show(ui, |ui| self.library(ui, self.tab == 1));
             }
             3 => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Pantalla completa · F").clicked()
                         || ui.input(|i| i.key_pressed(Key::F))
                     {
@@ -313,6 +410,8 @@ impl eframe::App for App {
                     #[cfg(feature = "mpv")]
                     if let Some(p) = &self.player {
                         for (label, key, args) in [
+                            ("Silencio", Key::M, &["cycle", "mute"][..]),
+                            ("1,5×", Key::S, &["cycle-values", "speed", "1.5", "1"]),
                             ("Pausa", Key::Space, &["cycle", "pause"][..]),
                             ("−5s", Key::ArrowLeft, &["seek", "-5"]),
                             ("+5s", Key::ArrowRight, &["seek", "5"]),
