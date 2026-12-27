@@ -2,20 +2,17 @@ use eframe::egui::{self, Context, Key, Ui};
 use np_core::{Settings, StreamInfo};
 use np_db::{Db, List};
 use std::{path::Path, sync::mpsc};
+mod browse;
 #[cfg(feature = "mpv")]
 mod surface;
 mod thumb;
 const CONFIG: &str = "settings.json";
-const TABS: [&str; 5] = [
-    "Buscar",
-    "Suscripciones",
-    "Biblioteca",
-    "Reproductor",
-    "Ajustes",
-];
 type Reply = Result<serde_json::Value, String>;
 const LAST_SERVER: &str = "playback-server.txt";
 struct App {
+    video_title: String,
+    topic: Option<usize>,
+    generation: u64,
     preferred: String,
     #[cfg(feature = "mpv")]
     candidate: Option<String>,
@@ -55,6 +52,8 @@ struct App {
     s: Settings,
     cache: thumb::Cache,
     tab: usize,
+    channel: String,
+    submitted: Option<String>,
     q: String,
     group: String,
     status: String,
@@ -75,10 +74,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "NewPipe · Escritorio",
         eframe::NativeOptions {
             renderer: eframe::Renderer::Glow,
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1152., 780.])
+                .with_min_inner_size([390., 420.]),
             ..Default::default()
         },
         Box::new(move |cc| {
+            browse::theme(&cc.egui_ctx);
             Ok(Box::new(App {
+                video_title: String::new(),
+                topic: None,
+                generation: 0,
                 preferred: std::fs::read_to_string(LAST_SERVER).unwrap_or_default(),
                 #[cfg(feature = "mpv")]
                 candidate: None,
@@ -117,6 +123,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 db,
                 s,
                 tab: 0,
+                channel: String::new(),
+                submitted: None,
                 q: String::new(),
                 group: String::new(),
                 status: String::new(),
@@ -251,6 +259,9 @@ impl App {
             self.next_servers = None;
         }
         let (tx, rx) = mpsc::channel();
+        if cmd.starts_with("search") {
+            self.submitted = Some(arg.clone());
+        }
         self.last = Some((cmd.into(), arg.clone()));
         self.pending = Some((cmd.into(), rx));
         self.failed = false;
@@ -355,7 +366,11 @@ impl App {
             if cmd == "channel" {
                 v = v["videos"].take()
             }
+            self.generation = self.generation.wrapping_add(1);
             self.items = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            if !cmd.starts_with("search") {
+                self.clear_query();
+            }
             self.tab = 0;
         }
         Ok(())
@@ -401,6 +416,7 @@ impl App {
         self.retry = Default::default();
         self.deadline = None;
         self.tab = 3;
+        self.video_title = item.title.clone();
         self.status = item.title.clone();
         self.opened_audio = self.s.audio_only;
         let chosen = url.to_owned();
@@ -412,6 +428,7 @@ impl App {
                 id: item.id.clone(),
                 title: item.title.clone(),
                 thumbnail: item.thumbnail,
+                ..Default::default()
             })
         } else {
             None
@@ -462,21 +479,24 @@ impl App {
             if ui.button("Último feed").clicked() {
                 match np_db::feed_cache(None).and_then(|s| Ok(serde_json::from_str(&s)?)) {
                     Ok(rows) => {
+                        self.clear_query();
+                        self.generation = self.generation.wrapping_add(1);
                         self.items = rows;
                         self.tab = 0
                     }
                     Err(_) => self.status = "Sin feed guardado".into(),
                 }
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("ID de canal");
-                ui.text_edit_singleline(&mut self.q);
+                ui.text_edit_singleline(&mut self.channel);
                 ui.label("Grupo");
                 ui.text_edit_singleline(&mut self.group);
                 if ui.button("Añadir").clicked()
+                    && !self.channel.trim().is_empty()
                     && let Err(e) = self.db.subscribe(
-                        &self.q,
-                        &format!("https://www.youtube.com/channel/{}", self.q),
+                        &self.channel,
+                        &format!("https://www.youtube.com/channel/{}", self.channel),
                         &self.group,
                     )
                 {
@@ -501,7 +521,7 @@ impl App {
     }
     fn settings(&mut self, ui: &mut Ui) {
         ui.heading("Potato");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.text_edit_singleline(&mut self.backup);
             if ui.button("Importar ZIP").clicked() {
                 self.confirm = Some(true)
@@ -588,67 +608,11 @@ impl App {
                 .map_or_else(|e| e.to_string(), |_| "Guardado".into())
         }
     }
-    fn search(&mut self, ui: &mut Ui, focus: bool) {
-        ui.horizontal(|ui| {
-            let edit = ui.text_edit_singleline(&mut self.q);
-            if focus {
-                edit.request_focus()
-            }
-            if ui.button("Buscar").clicked()
-                || edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-            {
-                self.page = 1;
-                self.request(ui.ctx(), "search", self.q.clone())
-            }
-        });
-        if self.items.is_empty() && self.pending.is_none() {
-            ui.label("Busca un vídeo o actualiza tus suscripciones.");
-        }
-        if !self.s.instance.is_empty() {
-            ui.horizontal(|ui| {
-                if ui.button("Página siguiente").clicked() {
-                    self.page += 1;
-                    self.request(ui.ctx(), &format!("search:{}", self.page), self.q.clone())
-                }
-                if ui.button("Abrir playlist por ID").clicked() {
-                    self.request(ui.ctx(), "playlist", self.q.clone())
-                }
-            });
-        }
-        egui::ScrollArea::vertical().show_rows(ui, 76., self.items.len(), |ui, range| {
-            for i in range {
-                let item = &self.items[i];
-                let id = item.id.clone();
-                let title = item.title.clone();
-                let url = item.thumbnail.clone();
-                ui.horizontal(|ui| {
-                    self.cache.show(ui, &url);
-                    if ui.button("+ Favoritos").clicked()
-                        && let Err(e) = self.db.record(
-                            &title,
-                            &format!("https://www.youtube.com/watch?v={id}"),
-                            Some("Favoritos"),
-                        )
-                    {
-                        self.status = e.to_string()
-                    }
-                    if ui.button("+ Cola").clicked() {
-                        self.queue.push(id.clone());
-                        self.status = "Añadido a la cola".into()
-                    }
-                    if ui.button(title).clicked() {
-                        self.request(ui.ctx(), "info", id)
-                    }
-                });
-            }
-        });
-    }
 }
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        ui.spacing_mut().button_padding = egui::vec2(9., 5.);
-        ui.add_space(6.);
+
         self.cache.drain(&ctx);
         #[cfg(feature = "mpv")]
         self.events(&ctx, frame);
@@ -660,161 +624,194 @@ impl eframe::App for App {
         if focus {
             self.tab = 0
         }
-        ui.horizontal_wrapped(|ui| {
-            for (i, t) in TABS.iter().enumerate() {
-                ui.selectable_value(&mut self.tab, i, *t);
-            }
-        });
-        ui.separator();
-        if !self.status.is_empty() {
-            ui.label(&self.status);
-            if self.failed
-                && self.pending.is_none()
-                && let Some((cmd, arg)) = self.last.clone()
-            {
-                if ui.button("Reintentar").clicked() {
-                    self.request(&ctx, &cmd, arg.clone())
+        egui::Panel::bottom("navigation")
+            .exact_size(62.)
+            .resizable(false)
+            .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(19, 19, 22)))
+            .show(ui, |ui| self.nav(ui));
+        let margin = if ui.available_width() < 720. { 12 } else { 24 };
+        egui::Frame::NONE
+            .fill(egui::Color32::from_rgb(15, 15, 17))
+            .inner_margin(egui::Margin::symmetric(margin, 0))
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                self.header(ui, focus);
+                ui.add_space(14.);
+                if self.tab != 0 {
+                    ui.heading(
+                        [
+                            "Inicio",
+                            "Suscripciones",
+                            "Biblioteca",
+                            "Reproductor",
+                            "Ajustes",
+                        ][self.tab],
+                    );
                 }
-                if cmd == "info"
-                    && self.s.instance.is_empty()
-                    && !arg.is_empty()
-                    && arg
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                if !self.status.is_empty()
+                    && (self.tab == 3
+                        || self.failed
+                        || self.pending.is_some()
+                        || self.status != self.video_title)
                 {
-                    if self.s.direct_experimental && ui.button("Probar con Invidious").clicked() {
-                        self.request_from(
-                            &ctx,
-                            "info",
-                            arg.clone(),
-                            np_extractor::public_order(&self.preferred),
-                        );
-                    }
-                    if ui.button("Copiar enlace de YouTube").clicked() {
-                        ctx.copy_text(format!("https://www.youtube.com/watch?v={arg}"))
-                    }
-                }
-            }
-        }
-        ui.collapsing("Diagnóstico", |ui| {
-            ui.label(format!(
-                "Instancia {} · AV1 {} · Disco {} KiB · Pico {}",
-                if self.active.is_empty() {
-                    "YouTube"
-                } else {
-                    &self.active
-                },
-                self.s.hardware.iter().any(|s| s == "av1"),
-                thumb::disk() / 1024,
-                peak()
-            ));
-            #[cfg(feature = "mpv")]
-            ui.label(format!("Reintentos {}/3", self.retry.attempt));
-            ui.label(format!(
-                "RSS {} · Texturas {} KiB",
-                rss(),
-                self.cache.bytes / 1024
-            ));
-            #[cfg(feature = "mpv")]
-            if let Some(p) = &self.player {
-                for k in [
-                    "frame-drop-count",
-                    "hwdec-current",
-                    "video-codec",
-                    "width",
-                    "height",
-                    "demuxer-cache-duration",
-                ] {
-                    ui.label(format!("{k}   {}", p.property(k).unwrap_or_default()));
-                }
-            }
-        });
-        #[cfg(feature = "mpv")]
-        let mut rect = None;
-        match self.tab {
-            0 => self.search(ui, focus),
-            1 | 2 => {
-                egui::ScrollArea::vertical().show(ui, |ui| self.library(ui, self.tab == 1));
-            }
-            3 => {
-                ui.horizontal_wrapped(|ui| {
-                    for (name, idx) in [
-                        ("Anterior", self.cursor.checked_sub(1)),
-                        ("Siguiente", Some(self.cursor + 1)),
-                    ] {
-                        if ui.button(name).clicked()
-                            && let Some(i) = idx
-                            && i < self.queue.len()
-                        {
-                            self.cursor = i;
-                            self.request(&ctx, "info", self.queue[i].clone())
+                    ui.label(&self.status);
+                    if self.failed
+                        && self.pending.is_none()
+                        && let Some((cmd, arg)) = self.last.clone()
+                    {
+                        if ui.button("Reintentar").clicked() {
+                            self.request(&ctx, &cmd, arg.clone())
                         }
-                    }
-                    if ui.button("Comentarios").clicked()
-                        && let Some(id) = self.queue.get(self.cursor)
-                    {
-                        self.request(&ctx, "comments", id.clone())
-                    }
-                    if ui.button("Pantalla completa · F").clicked()
-                        || ui.input(|i| i.key_pressed(Key::F))
-                    {
-                        self.full = !self.full;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.full))
-                    }
-                    #[cfg(feature = "mpv")]
-                    if let Some(p) = &self.player {
-                        for (label, key, args) in [
-                            ("Silencio", Key::M, &["cycle", "mute"][..]),
-                            ("1,5×", Key::S, &["cycle-values", "speed", "1.5", "1"]),
-                            ("Pausa", Key::Space, &["cycle", "pause"][..]),
-                            ("−5s", Key::ArrowLeft, &["seek", "-5"]),
-                            ("+5s", Key::ArrowRight, &["seek", "5"]),
-                            ("Vol−", Key::ArrowDown, &["add", "volume", "-5"]),
-                            ("Vol+", Key::ArrowUp, &["add", "volume", "5"]),
-                        ] {
-                            if (ui.button(label).clicked() || ui.input(|i| i.key_pressed(key)))
-                                && let Err(e) = p.command(args)
+                        if cmd == "info"
+                            && self.s.instance.is_empty()
+                            && !arg.is_empty()
+                            && arg
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                        {
+                            if self.s.direct_experimental
+                                && ui.button("Probar con Invidious").clicked()
                             {
-                                self.status = e
+                                self.request_from(
+                                    &ctx,
+                                    "info",
+                                    arg.clone(),
+                                    np_extractor::public_order(&self.preferred),
+                                );
+                            }
+                            if ui.button("Copiar enlace de YouTube").clicked() {
+                                ctx.copy_text(format!("https://www.youtube.com/watch?v={arg}"))
                             }
                         }
-                        if ui.button("Audio · A").clicked() || ui.input(|i| i.key_pressed(Key::A))
-                        {
-                            self.s.audio_only = !self.s.audio_only;
-                            if !self.s.audio_only
-                                && self.opened_audio
+                    }
+                }
+                if matches!(self.tab, 3 | 4) {
+                    ui.collapsing("Diagnóstico", |ui| {
+                        ui.label(format!(
+                            "Instancia {} · AV1 {} · Disco {} KiB · Pico {}",
+                            if self.active.is_empty() {
+                                "YouTube"
+                            } else {
+                                &self.active
+                            },
+                            self.s.hardware.iter().any(|s| s == "av1"),
+                            thumb::disk() / 1024,
+                            peak()
+                        ));
+                        #[cfg(feature = "mpv")]
+                        ui.label(format!("Reintentos {}/3", self.retry.attempt));
+                        ui.label(format!(
+                            "RSS {} · Texturas {} KiB",
+                            rss(),
+                            self.cache.bytes / 1024
+                        ));
+                        #[cfg(feature = "mpv")]
+                        if let Some(p) = &self.player {
+                            for k in [
+                                "frame-drop-count",
+                                "hwdec-current",
+                                "video-codec",
+                                "width",
+                                "height",
+                                "demuxer-cache-duration",
+                            ] {
+                                ui.label(format!("{k}   {}", p.property(k).unwrap_or_default()));
+                            }
+                        }
+                    });
+                }
+                #[cfg(feature = "mpv")]
+                let mut rect = None;
+                match self.tab {
+                    0 => self.browse(ui),
+                    1 | 2 => {
+                        egui::ScrollArea::vertical().show(ui, |ui| self.library(ui, self.tab == 1));
+                    }
+                    3 => {
+                        ui.horizontal_wrapped(|ui| {
+                            for (name, idx) in [
+                                ("Anterior", self.cursor.checked_sub(1)),
+                                ("Siguiente", Some(self.cursor + 1)),
+                            ] {
+                                if ui.button(name).clicked()
+                                    && let Some(i) = idx
+                                    && i < self.queue.len()
+                                {
+                                    self.cursor = i;
+                                    self.request(&ctx, "info", self.queue[i].clone())
+                                }
+                            }
+                            if ui.button("Comentarios").clicked()
                                 && let Some(id) = self.queue.get(self.cursor)
                             {
-                                self.request(&ctx, "info", id.clone());
-                                return;
+                                self.request(&ctx, "comments", id.clone())
                             }
-                            let _ = p.command(&[
-                                "set",
-                                "vid",
-                                if self.s.audio_only { "no" } else { "auto" },
-                            ]);
+                            if ui.button("Pantalla completa · F").clicked()
+                                || !ctx.egui_wants_keyboard_input()
+                                    && ui.input(|i| i.key_pressed(Key::F))
+                            {
+                                self.full = !self.full;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.full))
+                            }
+                            #[cfg(feature = "mpv")]
+                            if let Some(p) = &self.player {
+                                for (label, key, args) in [
+                                    ("Silencio", Key::M, &["cycle", "mute"][..]),
+                                    ("1,5×", Key::S, &["cycle-values", "speed", "1.5", "1"]),
+                                    ("Pausa", Key::Space, &["cycle", "pause"][..]),
+                                    ("−5s", Key::ArrowLeft, &["seek", "-5"]),
+                                    ("+5s", Key::ArrowRight, &["seek", "5"]),
+                                    ("Vol−", Key::ArrowDown, &["add", "volume", "-5"]),
+                                    ("Vol+", Key::ArrowUp, &["add", "volume", "5"]),
+                                ] {
+                                    if (ui.button(label).clicked()
+                                        || !ctx.egui_wants_keyboard_input()
+                                            && ui.input(|i| i.key_pressed(key)))
+                                        && let Err(e) = p.command(args)
+                                    {
+                                        self.status = e
+                                    }
+                                }
+                                if ui.button("Audio · A").clicked()
+                                    || !ctx.egui_wants_keyboard_input()
+                                        && ui.input(|i| i.key_pressed(Key::A))
+                                {
+                                    self.s.audio_only = !self.s.audio_only;
+                                    if !self.s.audio_only
+                                        && self.opened_audio
+                                        && let Some(id) = self.queue.get(self.cursor)
+                                    {
+                                        self.request(&ctx, "info", id.clone());
+                                        return;
+                                    }
+                                    let _ = p.command(&[
+                                        "set",
+                                        "vid",
+                                        if self.s.audio_only { "no" } else { "auto" },
+                                    ]);
+                                }
+                            }
+                        });
+                        #[cfg(feature = "mpv")]
+                        if self.player.is_some() && !self.s.audio_only {
+                            let r = ui.available_rect_before_wrap();
+                            if r.width() > 1. && r.height() > 1. {
+                                rect = Some(
+                                    [r.left(), r.top(), r.width(), r.height()]
+                                        .map(|n| (n * ctx.pixels_per_point()) as i32),
+                                );
+                            }
                         }
                     }
-                });
-                #[cfg(feature = "mpv")]
-                if self.player.is_some() && !self.s.audio_only {
-                    let r = ui.available_rect_before_wrap();
-                    if r.width() > 1. && r.height() > 1. {
-                        rect = Some(
-                            [r.left(), r.top(), r.width(), r.height()]
-                                .map(|n| (n * ctx.pixels_per_point()) as i32),
-                        );
+                    _ => {
+                        egui::ScrollArea::vertical().show(ui, |ui| self.settings(ui));
                     }
                 }
-            }
-            _ => {
-                egui::ScrollArea::vertical().show(ui, |ui| self.settings(ui));
-            }
-        }
-        #[cfg(feature = "mpv")]
-        if let Some(s) = &self.surface {
-            s.place(rect)
-        }
+                #[cfg(feature = "mpv")]
+                if let Some(s) = &self.surface {
+                    s.place(rect)
+                }
+            });
         if let Some(start) = self.start.take() {
             eprintln!("Primer cuadro UI listo {:?}", start.elapsed());
         }

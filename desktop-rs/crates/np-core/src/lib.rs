@@ -5,6 +5,12 @@ pub struct StreamInfo {
     pub id: String,
     pub title: String,
     pub thumbnail: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub duration: String,
+    #[serde(default)]
+    pub detail: String,
     pub tracks: Vec<Track>,
 }
 #[derive(Serialize, Deserialize, Debug)]

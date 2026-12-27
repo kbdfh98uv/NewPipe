@@ -78,7 +78,7 @@ fn load(a: &ureq::Agent, url: &str, lock: &Mutex<()>, max: u64) -> Option<ColorI
     limits.max_image_height = Some(2048);
     limits.max_alloc = Some(16 << 20);
     reader.limits(limits);
-    let img = reader.decode().ok()?.thumbnail(160, 90).into_rgba8();
+    let img = reader.decode().ok()?.thumbnail(320, 180).into_rgba8();
     Some(ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
         &img,
@@ -153,14 +153,16 @@ impl Cache {
             }
         }
     }
-    pub fn show(&mut self, ui: &mut Ui, url: &str) {
+    pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) {
         if self.cap == 0 || !url.starts_with("http") {
             return;
         }
         if let Some(i) = self.textures.iter().position(|p| p.0 == url)
             && let Some(item) = self.textures.remove(i)
         {
-            ui.image((item.1.id(), eframe::egui::vec2(128., 72.)));
+            eframe::egui::Image::new((item.1.id(), rect.size()))
+                .corner_radius(11)
+                .paint_at(ui, rect);
             self.textures.push_back(item);
         } else if !self.pending.contains(url)
             && !self.failed.iter().any(|x| x == url)

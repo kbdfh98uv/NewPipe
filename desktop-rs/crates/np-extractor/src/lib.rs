@@ -27,6 +27,16 @@ fn thumb(v: &V) -> String {
         .map(|t| string(&t["url"]))
         .unwrap_or_default()
 }
+fn duration(v: &V) -> String {
+    let Some(n) = v.as_u64().filter(|n| *n > 0) else {
+        return String::new();
+    };
+    if n >= 3600 {
+        format!("{}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
+    } else {
+        format!("{}:{:02}", n / 60, n % 60)
+    }
+}
 pub fn videos(v: &V) -> Vec<StreamInfo> {
     fn visit(v: &V, out: &mut Vec<StreamInfo>) {
         if out.len() >= 60 {
@@ -48,6 +58,20 @@ pub fn videos(v: &V) -> Vec<StreamInfo> {
                             id: id.into(),
                             title: title(&r["title"]),
                             thumbnail: thumb(r),
+                            author: ["ownerText", "longBylineText", "shortBylineText"]
+                                .iter()
+                                .map(|k| title(&r[k]))
+                                .find(|s| !s.is_empty())
+                                .unwrap_or_default(),
+                            duration: title(&r["lengthText"]),
+                            detail: [
+                                title(&r["shortViewCountText"]),
+                                title(&r["publishedTimeText"]),
+                            ]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · "),
                             tracks: vec![],
                         })
                     }
@@ -153,6 +177,7 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
         title: string(&d["title"]),
         thumbnail: thumb(d),
         tracks,
+        ..Default::default()
     })
 }
 pub fn channel(id: &str, v: &V) -> ChannelInfo {
@@ -368,7 +393,7 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
     } else {
         v
     };
-    let items:Vec<_>=list.as_array().ok_or("Lista ausente")?.iter().filter(|x|x["videoId"].is_string()).take(60).map(|x|json!({"id":x["videoId"],"published":x["published"],"title":x["title"],"thumbnail":string(&x["videoThumbnails"][1]["url"]),"tracks":[]})).collect();
+    let items:Vec<_>=list.as_array().ok_or("Lista ausente")?.iter().filter(|x|x["videoId"].is_string()).take(60).map(|x|json!({"id":x["videoId"],"author":string(&x["author"]),"duration":duration(&x["lengthSeconds"]),"detail":string(&x["publishedText"]),"published":x["published"],"title":x["title"],"thumbnail":string(&x["videoThumbnails"][1]["url"]),"tracks":[]})).collect();
     Ok(if cmd == "channel" {
         json!({"name":v["author"],"id":arg,"videos":items})
     } else {
@@ -452,7 +477,7 @@ fn peertube(a: &ureq::Agent, url: &str, cmd: &str, arg: &str, page: u32) -> Repl
         item["metadata"] = v;
         return Ok(item);
     }
-    let rows:Vec<_>=v["data"].as_array().ok_or("Lista PeerTube inválida")?.iter().filter(|x|x["uuid"].is_string()).map(|x|json!({"id":x["uuid"],"title":x["name"],"published":x["publishedAt"],"thumbnail":format!("{base}{}",string(&x["thumbnailPath"])),"tracks":[]})).collect();
+    let rows:Vec<_>=v["data"].as_array().ok_or("Lista PeerTube inválida")?.iter().filter(|x|x["uuid"].is_string()).map(|x|json!({"id":x["uuid"],"title":x["name"],"author":string(&x["channel"]["displayName"]),"duration":duration(&x["duration"]),"published":x["publishedAt"],"thumbnail":format!("{base}{}",string(&x["thumbnailPath"])),"tracks":[]})).collect();
     Ok(if cmd == "channel" {
         json!({"name":arg,"videos":rows,"id":arg})
     } else {
@@ -562,4 +587,19 @@ fn hybrid_routes() {
     for cmd in ["search", "info", "channel"] {
         assert_eq!(route(&s, cmd, ""), s.instance)
     }
+}
+
+#[test]
+fn card_metadata() {
+    let items = videos(&json!({"videoRenderer":{
+        "videoId":"one","shortBylineText":{"runs":[{"text":"Canal"}]},
+        "lengthText":{"simpleText":"1:02"},
+        "shortViewCountText":{"simpleText":"40 vistas"},
+        "publishedTimeText":{"simpleText":"ayer"}
+    }}));
+    assert_eq!(items[0].author, "Canal");
+    assert_eq!(items[0].duration, duration(&json!(62)));
+    assert_eq!(items[0].detail, "40 vistas · ayer");
+    assert_eq!(duration(&json!(3661)), "1:01:01");
+    assert!(duration(&V::Null).is_empty());
 }

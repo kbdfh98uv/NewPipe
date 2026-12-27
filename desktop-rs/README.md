@@ -97,3 +97,7 @@ Con la configuración inicial, YouTube proporciona los resultados y las miniatur
 La interfaz recuerda en playback-server.txt el servidor que permitió iniciar la reproducción y lo prioriza la próxima vez. Si falla la consulta, prueba los demás en orden, sin peticiones en paralelo. Una URL de reproducción con error de red antes de avanzar también permite pasar al siguiente servidor. No se descifran firmas.
 
 En Ajustes se puede activar **YouTube directo (experimental)** y guardar. Si falla, se puede probar Invidious manualmente. Una instancia personalizada tiene prioridad sobre ambos modos. Si ya usabas una, vaciá el campo en Servidores y privacidad para recuperar el modo automático.
+
+### Navegación
+
+Elegí un tema en Inicio o buscá con Ctrl+K y Enter. La portada se dibuja localmente y las consultas empiezan al elegir un tema o enviar una búsqueda. Abrí el video con su miniatura o título. El menú de tres puntos permite guardarlo en Favoritos o añadirlo a la cola. El logotipo vuelve a la portada. Ajustes está a la derecha del buscador.
