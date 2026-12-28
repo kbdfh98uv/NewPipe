@@ -322,7 +322,8 @@ fn innertube_api_key(html: &str) -> Option<String> {
 }
 #[test]
 fn reads_visitor_data_and_api_key() {
-    let page = r#"ytcfg.set({"VISITOR_DATA":"abc\u003d","INNERTUBE_API_KEY":"AIza\u002dexample","x":1});"#;
+    let page =
+        r#"ytcfg.set({"VISITOR_DATA":"abc\u003d","INNERTUBE_API_KEY":"AIza\u002dexample","x":1});"#;
     assert_eq!(visitor_data(page).as_deref(), Some("abc="));
     assert_eq!(innertube_api_key(page).as_deref(), Some("AIza-example"));
     assert_eq!(visitor_data("consent"), None);
@@ -393,10 +394,15 @@ fn watch_only_public_matches() {
     // If InnerTube configuration is unavailable, keep the public page fallback.
     let public_page = r#"var ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"url":"https://example.org/video.mp4","mimeType":"video/mp4","height":360}]}};"#;
     let fallback = watch_reply(public_page, "abc").unwrap();
-    assert_eq!(fallback["tracks"][0]["url"], "https://example.org/video.mp4");
-    assert!(watch_reply("consent", "abc")
-        .unwrap_err()
-        .contains("VISITOR_DATA"));
+    assert_eq!(
+        fallback["tracks"][0]["url"],
+        "https://example.org/video.mp4"
+    );
+    assert!(
+        watch_reply("consent", "abc")
+            .unwrap_err()
+            .contains("VISITOR_DATA")
+    );
     assert!(watch_data(r#"var ytInitialPlayerResponse={"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"signatureCipher":"x"}]}};"#,"abc").is_err());
 }
 

@@ -117,18 +117,22 @@ pub fn progress_due(saved: f64, position: f64) -> bool {
 }
 #[test]
 fn youtube_cdn_headers_are_scoped() {
-    let headers = stream_network_options(
-        "https://rr1---sn-a5mekn6l.googlevideo.com/videoplayback",
-    );
+    let headers = stream_network_options("https://rr1---sn-a5mekn6l.googlevideo.com/videoplayback");
     assert_eq!(headers.len(), 3);
-    assert!(headers.iter().any(|(key, value)| {
-        *key == "user-agent" && value.contains("Safari/605.1.15")
-    }));
-    assert!(headers.iter().any(|(key, value)| {
-        *key == "referrer" && value == "https://www.youtube.com/"
-    }));
+    assert!(
+        headers
+            .iter()
+            .any(|(key, value)| { *key == "user-agent" && value.contains("Safari/605.1.15") })
+    );
+    assert!(
+        headers
+            .iter()
+            .any(|(key, value)| { *key == "referrer" && value == "https://www.youtube.com/" })
+    );
     assert!(stream_network_options("https://invidious.example/api/v1/videos/abc").is_empty());
-    assert!(!is_youtube_cdn("https://googlevideo.com.attacker.example/video"));
+    assert!(!is_youtube_cdn(
+        "https://googlevideo.com.attacker.example/video"
+    ));
     assert!(!is_youtube_cdn("file:///tmp/video.mp4"));
 }
 #[test]
