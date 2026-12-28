@@ -134,6 +134,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ["set", "vid", "auto"],
         ] {
             p.command(&cmd)?;
+            let valid = match cmd {
+                ["set", "pause", state] => p.flag(c"pause") == Some(state == "yes"),
+                ["set", "mute", "yes"] => p.flag(c"mute") == Some(true),
+                ["set", "volume", "25"] => p.number(c"volume") == Some(25.),
+                ["set", "speed", "1.5"] => p.number(c"speed") == Some(1.5),
+                _ => true,
+            };
+            if !valid {
+                return Err(format!("No se aplicó {cmd:?}").into());
+            }
         }
         p.command(&["stop"])?;
         if !reuse {

@@ -57,32 +57,17 @@ pub(super) struct State {
     pub(super) muted: bool,
 }
 
-fn parse_number(value: Option<String>) -> Option<f64> {
-    value
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| value.is_finite())
-}
-
 impl State {
     #[cfg(feature = "mpv")]
     pub(super) fn read(player: &np_player::Player) -> Self {
-        let number = |name| parse_number(player.property(name));
         Self {
             position: player.position(),
-            duration: number("duration").unwrap_or_default().max(0.),
-            volume: number("volume").unwrap_or(100.).clamp(0., 130.),
-            paused: player.property("pause").as_deref() == Some("yes"),
-            muted: player.property("mute").as_deref() == Some("yes"),
+            duration: player.number(c"duration").unwrap_or_default().max(0.),
+            volume: player.number(c"volume").unwrap_or(100.).clamp(0., 130.),
+            paused: player.flag(c"pause") == Some(true),
+            muted: player.flag(c"mute") == Some(true),
         }
     }
-}
-
-#[test]
-fn player_numbers_ignore_non_finite_values() {
-    assert_eq!(parse_number(Some("12.5".into())), Some(12.5));
-    assert_eq!(parse_number(Some("NaN".into())), None);
-    assert_eq!(parse_number(Some("inf".into())), None);
-    assert_eq!(parse_number(None), None);
 }
 
 fn clock(seconds: f64) -> String {

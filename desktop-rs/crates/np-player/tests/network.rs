@@ -116,6 +116,12 @@ fn position_appears_once_loaded() {
         p.event(0.).unwrap();
         p.take_controls_changed();
         p.command(&["set", property, value]).unwrap();
+        let name = if property == "pause" {
+            c"pause"
+        } else {
+            c"mute"
+        };
+        assert_eq!(p.flag(name), Some(value == "yes"));
         let until = std::time::Instant::now() + Duration::from_secs(3);
         loop {
             rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
@@ -139,6 +145,9 @@ fn position_appears_once_loaded() {
     ] {
         p.command(&["set", key, value])
             .unwrap_or_else(|e| panic!("{key} {e}"));
+        if key == "speed" {
+            assert_eq!(p.number(c"speed"), value.parse::<f64>().ok());
+        }
     }
     p.command(&["af", "set", "lavfi=[dynaudnorm=f=150:g=5]"])
         .unwrap();

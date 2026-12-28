@@ -92,13 +92,19 @@ impl Settings {
     /// Invoke once at startup, before graphics, network or decoder workers.
     pub fn configure_allocator(&self) {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        if self.nano() && std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        if self.nano() {
             unsafe extern "C" {
                 fn mallopt(param: i32, value: i32) -> i32;
             }
             // glibc M_ARENA_MAX. Limit fragmentation across short-lived decoder threads.
             unsafe {
-                mallopt(-8, 2);
+                if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+                    mallopt(-8, 1);
+                }
+                // Keep big, short-lived image and decoder buffers out of the heap.
+                if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+                    mallopt(-3, 128 * 1024);
+                }
             }
         }
     }

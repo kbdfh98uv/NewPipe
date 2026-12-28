@@ -125,6 +125,9 @@ fn player_reuse_requires_matching_network_policy() {
 }
 
 pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
+    // Audio playback in Nano keeps over a minute of typical 128 kbit/s
+    // audio available within a 2 MiB ceiling. Leave other profiles unchanged.
+    let lean_audio = s.nano() && s.audio_only;
     let mut opts = vec![
         ("hwdec", "auto-safe".into()),
         ("cache", "yes".into()),
@@ -143,11 +146,18 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ),
         (
             "demuxer-max-bytes",
-            format!("{}MiB", s.ahead_mib.clamp(s.min_ahead(), 24)),
+            format!(
+                "{}MiB",
+                if lean_audio {
+                    2
+                } else {
+                    s.ahead_mib.clamp(s.min_ahead(), 24)
+                }
+            ),
         ),
         (
             "demuxer-max-back-bytes",
-            format!("{}MiB", s.back_mib.min(8)),
+            format!("{}MiB", s.back_mib.min(if lean_audio { 1 } else { 8 })),
         ),
         ("vid", if s.audio_only { "no" } else { "auto" }.into()),
         ("ytdl", "no".into()),
@@ -244,21 +254,37 @@ fn quit_is_not_end_of_file() {
 }
 /// A position counts only when it belongs to the requested file. While mpv
 /// loads there is none, which is not the same as zero.
-pub fn position_of(path: Option<&str>, url: &str, time_pos: Option<&str>) -> Option<f64> {
+pub fn position_of(path: Option<&str>, url: &str, time_pos: Option<f64>) -> Option<f64> {
     if path != Some(url) {
         return None;
     }
-    time_pos?
-        .parse::<f64>()
-        .ok()
-        .filter(|t| t.is_finite() && *t >= 0.)
+    time_pos.filter(|v| v.is_finite() && *v >= 0.)
+}
+#[test]
+fn nano_audio_limits() {
+    let mut s = Settings::default();
+    s.preset("nano");
+    s.audio_only = true;
+    let opts = options(&s);
+    for (key, value) in [
+        ("demuxer-max-bytes", "2MiB"),
+        ("demuxer-max-back-bytes", "1MiB"),
+        ("vid", "no"),
+        ("force-window", "no"),
+    ] {
+        assert!(opts.contains(&(key, value.into())));
+    }
+    assert!(!opts.iter().any(|(k, _)| *k == "vd-lavc-threads"));
 }
 #[test]
 fn loading_has_no_position() {
-    assert_eq!(position_of(Some("a"), "a", Some("12.5")), Some(12.5));
+    for invalid in [f64::NAN, f64::INFINITY, -1.] {
+        assert_eq!(position_of(Some("a"), "a", Some(invalid)), None);
+    }
+    assert_eq!(position_of(Some("a"), "a", Some(12.5)), Some(12.5));
     assert_eq!(position_of(Some("a"), "a", None), None);
-    assert_eq!(position_of(None, "a", Some("12.5")), None);
-    assert_eq!(position_of(Some("old"), "a", Some("12.5")), None);
+    assert_eq!(position_of(None, "a", Some(12.5)), None);
+    assert_eq!(position_of(Some("old"), "a", Some(12.5)), None);
 }
 #[cfg(feature = "mpv")]
 mod native;

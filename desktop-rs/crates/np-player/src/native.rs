@@ -1,5 +1,36 @@
 use super::*;
 use libloading::Library;
+use std::sync::Arc;
+
+// Keep only the loader reference across repeated Linux opens. Each playback
+// still owns a fresh client. Single-play sessions release the entire module.
+fn load_mpv(path: &std::path::Path) -> Result<Arc<Library>, String> {
+    let open = || {
+        // SAFETY: only called with the system libmpv soname or the bundled DLL.
+        unsafe { Library::new(path) }
+            .map(Arc::new)
+            .map_err(|e| format!("No se pudo cargar {}: {e}", path.display()))
+    };
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::{
+            OnceLock,
+            atomic::{AtomicBool, Ordering},
+        };
+        static LOADED: OnceLock<Arc<Library>> = OnceLock::new();
+        static PREVIOUS: AtomicBool = AtomicBool::new(false);
+        if let Some(lib) = LOADED.get() {
+            return Ok(lib.clone());
+        }
+        let lib = open()?;
+        if PREVIOUS.swap(true, Ordering::Relaxed) {
+            return Ok(LOADED.get_or_init(|| lib).clone());
+        }
+        Ok(lib)
+    }
+    #[cfg(not(target_os = "linux"))]
+    open()
+}
 use std::ffi::{CStr, CString, c_char, c_void};
 type Handle = *mut c_void;
 type Destroy = unsafe extern "C" fn(Handle);
@@ -7,6 +38,7 @@ type SetOptionString = unsafe extern "C" fn(Handle, *const c_char, *const c_char
 type Initialize = unsafe extern "C" fn(Handle) -> i32;
 type AsyncCommand = unsafe extern "C" fn(Handle, u64, *const *const c_char) -> i32;
 type Command = unsafe extern "C" fn(Handle, *const *const c_char) -> i32;
+type GetProperty = unsafe extern "C" fn(Handle, *const c_char, i32, *mut c_void) -> i32;
 type GetPropertyString = unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char;
 type MpvFree = unsafe extern "C" fn(Handle);
 type WakeupCallback = unsafe extern "C" fn(Handle);
@@ -29,6 +61,7 @@ pub struct Player {
     loaded: std::cell::Cell<bool>,
     subtitle_result: std::cell::Cell<Option<bool>>,
     get_property_string: GetPropertyString,
+    get_property: GetProperty,
     free: MpvFree,
     set_wakeup_callback: SetWakeupCallback,
     wait_event: WaitEvent,
@@ -39,11 +72,19 @@ pub struct Player {
     url: String,
     wake: Option<Box<Box<dyn Fn() + Send + Sync>>>,
     // Keep the DLL loaded until every player field has been dropped.
-    _lib: Library,
+    _lib: Arc<Library>,
+    _trim: TrimAfterUnload,
 }
 impl Drop for Player {
     fn drop(&mut self) {
         unsafe { (self.destroy)(self.h) }
+    }
+}
+// Rust drops fields in declaration order, including the dynamic library.
+// Reclaim free pages after dlclose and library finalizers, not before.
+struct TrimAfterUnload;
+impl Drop for TrimAfterUnload {
+    fn drop(&mut self) {
         // On glibc the decoder and graphics threads can leave large unused
         // arenas. Return free pages only on teardown, never while decoding.
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -105,8 +146,7 @@ impl Player {
         };
         // Symbols follow mpv/client.h API 2. Library outlives the unique client handle.
         unsafe {
-            let lib = Library::new(&path)
-                .map_err(|e| format!("No se pudo cargar {}: {e}", path.display()))?;
+            let lib = load_mpv(&path)?;
             let destroy = *lib.get::<Destroy>(b"mpv_terminate_destroy").map_err(err)?;
             let create = *lib
                 .get::<unsafe extern "C" fn() -> Handle>(b"mpv_create")
@@ -117,6 +157,7 @@ impl Player {
             let initialize = *lib.get::<Initialize>(b"mpv_initialize").map_err(err)?;
             let async_command = *lib.get::<AsyncCommand>(b"mpv_command_async").map_err(err)?;
             let command_fn = *lib.get::<Command>(b"mpv_command").map_err(err)?;
+            let get_property = *lib.get::<GetProperty>(b"mpv_get_property").map_err(err)?;
             let get_property_string = *lib
                 .get::<GetPropertyString>(b"mpv_get_property_string")
                 .map_err(err)?;
@@ -139,6 +180,7 @@ impl Player {
                 loaded: Default::default(),
                 subtitle_result: Default::default(),
                 get_property_string,
+                get_property,
                 free,
                 set_wakeup_callback,
                 wait_event,
@@ -155,8 +197,26 @@ impl Player {
                 url: url.into(),
                 wake: None,
                 _lib: lib,
+                _trim: TrimAfterUnload,
             };
             let mut opts = options(s);
+            #[cfg(target_os = "linux")]
+            if !s.audio_only
+                && s.nano()
+                && std::env::var_os("DISPLAY").is_some()
+                && std::env::var_os("NP_MPV_AUTO_GPU").is_none()
+            {
+                // Keep the EGL dispatcher loaded for the lifetime of the X11 UI.
+                // Repeated dlclose/dlopen lost video after ten cycles on Mesa.
+                // No mpv handle, drawable, texture or decoder is cached here.
+                static EGL: std::sync::OnceLock<Option<Library>> = std::sync::OnceLock::new();
+                if EGL
+                    .get_or_init(|| Library::new("libEGL.so.1").ok())
+                    .is_some()
+                {
+                    opts.push(("gpu-api", "opengl".into()));
+                }
+            }
             opts.extend(stream_network_options(url));
             if seconds > 0. {
                 opts.push(("start", seconds.to_string()));
@@ -276,13 +336,32 @@ impl Player {
             Some(result)
         }
     }
-    /// Seconds into the current file, or `None` while it is not loaded.
+    /// MPV_FORMAT_DOUBLE writes one C double, without allocating a string.
+    pub fn number(&self, name: &CStr) -> Option<f64> {
+        let mut value = 0.0_f64;
+        // SAFETY: mpv_get_property is synchronous. Format 5 requires double*.
+        let code =
+            unsafe { (self.get_property)(self.h, name.as_ptr(), 5, (&raw mut value).cast()) };
+        (code >= 0 && value.is_finite()).then_some(value)
+    }
+    pub fn flag(&self, name: &CStr) -> Option<bool> {
+        let mut value = 0_i32;
+        // SAFETY: MPV_FORMAT_FLAG (3) writes a C int, not a Rust bool.
+        let code =
+            unsafe { (self.get_property)(self.h, name.as_ptr(), 3, (&raw mut value).cast()) };
+        (code >= 0).then_some(value != 0)
+    }
     pub fn position(&self) -> Option<f64> {
-        position_of(
-            self.property("path").as_deref(),
-            &self.url,
-            self.property("time-pos").as_deref(),
-        )
+        // A stale time-pos must never be saved against a newly requested URL.
+        let path = unsafe { (self.get_property_string)(self.h, c"path".as_ptr()) };
+        if path.is_null() {
+            return None;
+        }
+        // SAFETY: libmpv owns the returned NUL-terminated string until mpv_free.
+        let current = unsafe { CStr::from_ptr(path) }.to_str().ok();
+        let position = position_of(current, &self.url, self.number(c"time-pos"));
+        unsafe { (self.free)(path.cast()) };
+        position
     }
     /// Reuse only an equivalent output and HTTP policy. A rejected command
     /// invalidates the client; the caller then opens a clean one.
@@ -395,7 +474,7 @@ impl Player {
     pub fn wait(&self) -> Result<(), String> {
         let mut retry = Retry::default();
         loop {
-            if let Some(pos) = self.property("time-pos").and_then(|s| s.parse().ok()) {
+            if let Some(pos) = self.position() {
                 retry.position = pos
             }
             match self.event(1.)? {
