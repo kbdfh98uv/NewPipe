@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -113,17 +113,37 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn load(path: &Path) -> io::Result<Self> {
-        let raw = match fs::read(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            r => r?,
+        const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error),
         };
+        let mut raw = Vec::new();
+        file.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut raw)?;
+        if raw.len() as u64 > MAX_SETTINGS_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "settings.json supera el límite de 64 KiB",
+            ));
+        }
+
         let mut s: Self = serde_json::from_slice(&raw)?;
         s.textures_mib = s.textures_mib.min(24);
         s.disk_mib = s.disk_mib.min(100);
         s.ahead_mib = s.ahead_mib.clamp(16, 24);
         s.back_mib = s.back_mib.min(8);
+        s.hardware.retain(|codec| matches!(codec.as_str(), "av1" | "h264" | "vp9"));
+        s.hardware.sort_unstable();
+        s.hardware.dedup();
+        if !matches!(s.codec.as_str(), "h264" | "vp9") {
+            s.codec = "h264".into();
+        }
         if !matches!(s.height, 360 | 480 | 720 | 1080) {
-            s.height = 720
+            s.height = 720;
         }
         Ok(s)
     }
@@ -187,6 +207,33 @@ fn settings_save_replaces_existing_file() {
     let replacement = Settings::default();
     replacement.save(&path).unwrap();
     assert_eq!(Settings::load(&path).unwrap(), replacement);
+
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn settings_reject_oversized_files() {
+    let path = std::env::temp_dir().join(format!("np-large-settings-{}.json", std::process::id()));
+    fs::write(&path, vec![b' '; 64 * 1024 + 1]).unwrap();
+
+    let error = Settings::load(&path).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn settings_normalize_codec_preferences() {
+    let path = std::env::temp_dir().join(format!("np-codecs-{}.json", std::process::id()));
+    fs::write(
+        &path,
+        br#"{"hardware":["av1","vp9","h264","vp9","unknown"],"codec":"invalid"}"#,
+    )
+    .unwrap();
+
+    let settings = Settings::load(&path).unwrap();
+    assert_eq!(settings.hardware, ["av1", "h264", "vp9"]);
+    assert_eq!(settings.codec, "h264");
 
     fs::remove_file(path).unwrap();
 }
