@@ -1,6 +1,7 @@
 use np_core::{ChannelInfo, StreamInfo, Track};
 use serde_json::{Value as V, json};
 use std::{
+    io::Read,
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
@@ -189,8 +190,24 @@ pub fn channel(id: &str, v: &V) -> ChannelInfo {
 }
 pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
     use rquickjs::{Context, Function, Runtime};
-    let source = match std::fs::read_to_string(path) {
-        Ok(s) => s,
+
+    const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
+    const MAX_ARGUMENT_BYTES: usize = 8 * 1024 * 1024;
+    if arg.len() > MAX_ARGUMENT_BYTES {
+        return Err("Entrada del extractor supera el límite de 8 MiB".into());
+    }
+
+    let source = match std::fs::File::open(path) {
+        Ok(file) => {
+            let mut source = String::new();
+            file.take(MAX_SCRIPT_BYTES + 1)
+                .read_to_string(&mut source)
+                .map_err(|e| format!("No se pudo leer youtube.js: {e}"))?;
+            if source.len() as u64 > MAX_SCRIPT_BYTES {
+                return Err("youtube.js supera el límite de 1 MiB".into());
+            }
+            source
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             include_str!("../../../extractors/youtube.js").to_owned()
         }
@@ -225,6 +242,33 @@ pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Resul
         return Err("Esquema de script incompatible".into());
     }
     Ok(v)
+}
+
+#[test]
+fn oversized_external_extractor_is_rejected() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("np-js-large-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("youtube.js");
+    std::fs::write(&path, vec![b' '; 1024 * 1024 + 1]).map_err(|e| e.to_string())?;
+
+    let error = script("payload", &path, "search", "test").unwrap_err();
+    assert!(error.contains("1 MiB"));
+
+    std::fs::remove_file(path).map_err(|e| e.to_string())?;
+    std::fs::remove_dir(dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[test]
+fn oversized_extractor_argument_is_rejected() {
+    let error = script(
+        "payload",
+        std::path::Path::new("missing-youtube.js"),
+        "search",
+        &"x".repeat(8 * 1024 * 1024 + 1),
+    )
+    .unwrap_err();
+    assert!(error.contains("8 MiB"));
 }
 
 #[test]
