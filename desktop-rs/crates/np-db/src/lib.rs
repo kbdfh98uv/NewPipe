@@ -51,16 +51,16 @@ fn validate(c: &Connection) -> Result<()> {
 fn query(l: List) -> &'static str {
     match l {
         List::Subscriptions => {
-            "SELECT name,url FROM subscriptions WHERE service_id=0 ORDER BY name"
+            "SELECT name,url FROM subscriptions WHERE service_id=0 ORDER BY name,uid"
         }
         List::Groups => {
-            "SELECT g.name,s.url FROM feed_group g LEFT JOIN feed_group_subscription_join j ON j.group_id=g.uid LEFT JOIN subscriptions s ON s.uid=j.subscription_id WHERE s.uid IS NULL OR s.service_id=0 ORDER BY g.sort_order"
+            "SELECT g.name,s.url FROM feed_group g LEFT JOIN feed_group_subscription_join j ON j.group_id=g.uid LEFT JOIN subscriptions s ON s.uid=j.subscription_id WHERE s.uid IS NULL OR s.service_id=0 ORDER BY g.sort_order,g.uid,s.uid"
         }
         List::Playlists => {
-            "SELECT p.name||' / '||coalesce(s.title,''),s.url FROM playlists p LEFT JOIN playlist_stream_join j ON j.playlist_id=p.uid LEFT JOIN streams s ON s.uid=j.stream_id WHERE s.uid IS NULL OR s.service_id=0 ORDER BY p.display_index,j.join_index"
+            "SELECT p.name||' / '||coalesce(s.title,''),s.url FROM playlists p LEFT JOIN playlist_stream_join j ON j.playlist_id=p.uid LEFT JOIN streams s ON s.uid=j.stream_id WHERE s.uid IS NULL OR s.service_id=0 ORDER BY p.display_index,p.uid,j.join_index"
         }
         List::History => {
-            "SELECT s.title,s.url FROM stream_history h JOIN streams s ON s.uid=h.stream_id WHERE s.service_id=0 ORDER BY h.access_date DESC LIMIT 500"
+            "SELECT s.title,s.url FROM stream_history h JOIN streams s ON s.uid=h.stream_id WHERE s.service_id=0 ORDER BY h.access_date DESC,s.uid LIMIT 500"
         }
     }
 }
@@ -77,10 +77,14 @@ impl Db {
         Ok(Self(c))
     }
     pub fn list(&self, l: List) -> Result<Vec<(String, String)>> {
+        self.page(l, 0, i64::MAX as usize)
+    }
+    pub fn page(&self, l: List, offset: usize, limit: usize) -> Result<Vec<(String, String)>> {
+        let sql = format!("SELECT * FROM ({}) LIMIT ?1 OFFSET ?2", query(l));
         Ok(self
             .0
-            .prepare(query(l))?
-            .query_map([], |r| {
+            .prepare_cached(&sql)?
+            .query_map([i64::try_from(limit)?, i64::try_from(offset)?], |r| {
                 Ok((
                     r.get::<_, Option<String>>(0)?.unwrap_or_default(),
                     r.get::<_, Option<String>>(1)?.unwrap_or_default(),
@@ -294,4 +298,16 @@ impl Db {
         }
         Ok(self.0.query_row("SELECT coalesce(max(progress_time),0) FROM stream_state JOIN streams ON uid=stream_id WHERE service_id=0 AND url=?1",[url],|r|r.get(0))?)
     }
+}
+#[test]
+fn bounded_subscription_pages() -> Result<()> {
+    let mut db = Db::open(":memory:".as_ref())?;
+    for i in 0..40 {
+        db.subscribe("same", &format!("channel{i}"), "")?;
+    }
+    let first = db.page(List::Subscriptions, 0, 32)?;
+    let last = db.page(List::Subscriptions, 32, 32)?;
+    assert_eq!((first.len(), last.len()), (32, 8));
+    assert_eq!([first, last].concat(), db.list(List::Subscriptions)?);
+    Ok(())
 }

@@ -249,7 +249,11 @@ pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Resul
         Err(e) => return Err(e.to_string()),
     };
     let rt = Runtime::new().map_err(|e| e.to_string())?;
-    rt.set_memory_limit(24 * 1024 * 1024);
+    rt.set_memory_limit(if arg.len() <= 1024 * 1024 {
+        12 << 20
+    } else {
+        24 << 20
+    });
     let start = std::time::Instant::now();
     rt.set_interrupt_handler(Some(Box::new(move || {
         start.elapsed() > Duration::from_millis(200)
@@ -263,6 +267,8 @@ pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Resul
             f.call((cmd, arg))
         })
         .map_err(|e| format!("youtube.js: {e}"))?;
+    drop(context);
+    drop(rt);
     let v: V = serde_json::from_str(&data).map_err(|e| format!("JSON de script inválido: {e}"))?;
     if !v.is_object()
         || name == "payload"
@@ -338,11 +344,11 @@ fn watch_data(html: &str, id: &str) -> Reply {
         .next()
         .ok_or("Faltan los datos del video.")?
         .map_err(|_| "Formato de página no compatible.")?;
-    player_reply(&v, id)
+    player_reply(&v.to_string(), id)
 }
 
-fn player_reply(v: &V, id: &str) -> Reply {
-    let v = script("mapResponse", &script_path()?, "info", &v.to_string())?;
+fn player_reply(raw: &str, id: &str) -> Reply {
+    let v = script("mapResponse", &script_path()?, "info", raw)?;
     let item = info(&v).map_err(|e| e.to_string())?;
     if item.id != id {
         return Err("El video recibido no coincide con el solicitado.".into());
@@ -489,15 +495,15 @@ fn player_request(id: &str, body: &V, api_key: &str) -> Reply {
     if let Some(visitor) = visitor {
         request = request.header("X-Goog-Visitor-Id", visitor);
     }
-    let v: V = request
+    let raw = request
         .send_json(body)
         .map_err(|e| youtube_http_error("player", e))?
         .body_mut()
         .with_config()
         .limit(8 << 20)
-        .read_json()
+        .read_to_string()
         .map_err(|e| e.to_string())?;
-    player_reply(&v, id)
+    player_reply(&raw, id)
 }
 #[test]
 fn watch_only_public_matches() {
@@ -576,13 +582,13 @@ fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
         ))
         .send_json(body)
         .map_err(|e| e.to_string())?;
-    let v: V = response
+    let raw = response
         .body_mut()
         .with_config()
         .limit(8 * 1024 * 1024)
-        .read_json()
+        .read_to_string()
         .map_err(|e| e.to_string())?;
-    let v = script("mapResponse", &path, cmd, &v.to_string())?;
+    let v = script("mapResponse", &path, cmd, &raw)?;
     if v["contents"].is_null() {
         return Err("Respuesta sin contenido compatible".into());
     }
@@ -599,9 +605,13 @@ impl Pool {
         Self::with_instance(std::env::var("NP_INSTANCE").unwrap_or_default())
     }
     pub fn with_instance(instance: String) -> std::io::Result<Self> {
+        Self::for_profile(instance, false)
+    }
+    pub fn for_profile(instance: String, nano: bool) -> std::io::Result<Self> {
+        let workers = if nano { 1 } else { 2 };
         let (tx, rx) = mpsc::sync_channel::<Job>(8);
         let rx = Arc::new(Mutex::new(rx));
-        for _ in 0..2 {
+        for _ in 0..workers {
             let rx = rx.clone();
 
             let base = instance.clone();
@@ -709,7 +719,9 @@ fn normalize_api(base: &str, cmd: &str, arg: &str, v: V) -> Reply {
                 }
             }
         }
-        return map_api(cmd, arg, &normalized);
+        let mut item = map_api(cmd, arg, &normalized)?;
+        item["metadata"] = normalized;
+        return Ok(item);
     }
     map_api(cmd, arg, &v)
 }
@@ -733,10 +745,11 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
         ] {
             data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"audioTrack":t["audioTrack"],"xtags":t["xtags"],"height":t["height"].as_u64().or_else(||["resolution","qualityLabel","size"].iter().find_map(|k|{let label=t[k].as_str()?.rsplit('x').next()?;label.split('p').next()?.parse::<u64>().ok()})),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
         }
-        let mut item = json!(
-            info(&json!({"videoDetails":v,"streamingData":data,"captions":v["captions"],"cards":v["cards"]})).map_err(|e| e.to_string())?
+        let details = json!({"videoId":v["videoId"],"author":v["author"],"title":v["title"],"authorId":v["authorId"],"channelId":v["channelId"],"thumbnail":v["thumbnail"]});
+        let item = json!(
+            info(&json!({"videoDetails":details,"streamingData":data,"captions":v["captions"],"cards":v["cards"]})).map_err(|e| e.to_string())?
         );
-        item["metadata"] = v.clone();
+
         return Ok(item);
     }
     let list = if cmd == "channel" {

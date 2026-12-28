@@ -45,7 +45,7 @@ struct App {
     next_servers: Option<(String, String)>,
 
     #[cfg(feature = "mpv")]
-    fallback: Option<StreamInfo>,
+    fallback: Option<String>,
     #[cfg(feature = "mpv")]
     opened_audio: bool,
     failed: bool,
@@ -58,6 +58,7 @@ struct App {
     current: String,
     last: Option<(String, String)>,
     page: u32,
+    library_pages: [usize; 4],
     backup: String,
     confirm: Option<bool>,
     active: String,
@@ -171,6 +172,7 @@ impl App {
             current: String::new(),
             last: None,
             page: 1,
+            library_pages: [0; 4],
             backup: "newpipe.zip".into(),
             confirm: None,
             active: String::new(),
@@ -336,27 +338,20 @@ impl App {
             && self
                 .buffering_since
                 .is_some_and(|since| now.duration_since(since).as_secs() >= 8)
-            && let Some(item) = self.fallback.as_mut()
-            && item
-                .tracks
-                .iter()
-                .any(|t| t.height > 0 && t.height < self.selected_height)
+            && let Some(url) = self.fallback.as_deref()
+            && let Some(item) = self
+                .controls
+                .alternative(url, Some(self.selected_height), &self.s)
         {
-            let height = self.selected_height;
-            item.tracks.retain(|t| t.height < height);
-            if np_player::select(&item.tracks, &self.s).is_ok()
-                && let Some(item) = self.fallback.take()
-            {
-                let _ = self
-                    .db
-                    .progress(&self.current, Some((self.retry.position * 1000.) as i64));
-                if let Err(error) = self.play(frame, item) {
-                    self.status = error;
-                    self.failed = true;
-                }
-                self.fallback = None;
-                return;
+            let _ = self
+                .db
+                .progress(&self.current, Some((self.retry.position * 1000.) as i64));
+            if let Err(error) = self.play(frame, &item) {
+                self.status = error;
+                self.failed = true;
             }
+            self.fallback = None;
+            return;
         }
         match event {
             Ok(Some(np_player::Outcome::Failed(code))) => {
@@ -376,8 +371,12 @@ impl App {
                     self.deadline = Some(std::time::Instant::now() + d);
                     ctx.request_repaint_after(d)
                 } else {
-                    if let Some(item) = self.fallback.take() {
-                        match self.play(frame, item) {
+                    if let Some(item) = self
+                        .fallback
+                        .take()
+                        .and_then(|url| self.controls.alternative(&url, None, &self.s))
+                    {
+                        match self.play(frame, &item) {
                             Ok(()) => {
                                 self.fallback = None;
                                 self.status = "Probando pista alternativa".into();
@@ -394,6 +393,8 @@ impl App {
                 }
             }
             Ok(Some(np_player::Outcome::Ended)) => {
+                self.fallback = None;
+                self.controls.new_item(StreamInfo::default());
                 self.status = "Fin de la reproducción".into();
                 let _ = self.db.progress(&self.current, Some(0));
                 // Release the idle decoder and stop scheduling progress updates.
@@ -460,6 +461,7 @@ impl App {
         let ctx = ctx.clone();
 
         let alternate = self.s.instance.trim().is_empty() && !instance.is_empty();
+        let nano = self.s.nano();
         let automatic =
             self.s.instance.trim().is_empty() && !self.s.direct_experimental && cmd == "info";
         let cmd = cmd.to_owned();
@@ -486,8 +488,8 @@ impl App {
                         }
                         return Ok(v);
                     }
-                    let pool =
-                        np_extractor::Pool::with_instance(instance).map_err(|e| e.to_string())?;
+                    let pool = np_extractor::Pool::for_profile(instance, nano)
+                        .map_err(|e| e.to_string())?;
                     let v = pool.feed(&arg)?;
                     np_db::feed_cache(Some(&v.to_string())).map_err(|e| e.to_string())?;
                     Ok(v)
@@ -538,7 +540,7 @@ impl App {
             {
                 self.next_servers = rest.map(|servers| (item.id.clone(), servers));
             }
-            self.play(frame, item.clone())?;
+            self.play(frame, &item)?;
             self.channel_id = if item.channel_id.is_empty() {
                 self.items
                     .iter()
@@ -598,11 +600,11 @@ impl App {
         Ok(())
     }
     #[cfg(not(feature = "mpv"))]
-    fn play(&mut self, _: &eframe::Frame, _: StreamInfo) -> Result<(), String> {
+    fn play(&mut self, _: &eframe::Frame, _: &StreamInfo) -> Result<(), String> {
         Err("Requiere --features mpv".into())
     }
     #[cfg(feature = "mpv")]
-    fn play(&mut self, frame: &eframe::Frame, item: StreamInfo) -> Result<(), String> {
+    fn play(&mut self, frame: &eframe::Frame, item: &StreamInfo) -> Result<(), String> {
         let wid = if self.s.audio_only {
             None
         } else {
@@ -667,25 +669,7 @@ impl App {
         };
         self.status = progress_warning.unwrap_or_else(|| item.title.clone());
         self.opened_audio = self.s.audio_only;
-        let chosen = url.to_owned();
-        let mut alt = item.tracks;
-        let verified = alt.iter().any(|t| t.role == np_core::AudioRole::Original);
-        alt.retain(|t| t.url != chosen);
-        if verified && !alt.iter().any(|t| t.role == np_core::AudioRole::Original) {
-            alt.clear();
-        }
-        self.fallback = if np_player::select(&alt, &self.s).is_ok() {
-            Some(StreamInfo {
-                tracks: alt,
-                id: item.id.clone(),
-                title: item.title.clone(),
-                author: item.author,
-                thumbnail: item.thumbnail,
-                ..Default::default()
-            })
-        } else {
-            None
-        };
+        self.fallback = Some(url.to_owned());
         self.current = current;
         self.retry.position = seconds;
         self.saved = seconds;
@@ -750,11 +734,14 @@ impl App {
         };
         if subs {
             if ui.button("Actualizar feed").clicked()
-                && let Ok(rows) = self.db.list(List::Subscriptions)
+                && let Ok(rows) = self
+                    .db
+                    .page(List::Subscriptions, 0, np_extractor::FEED_LIMIT + 1)
             {
                 self.feed_cut = rows.len() > np_extractor::FEED_LIMIT;
                 let ids = rows
                     .iter()
+                    .take(np_extractor::FEED_LIMIT)
                     .filter_map(|(_, s)| s.rsplit('/').next())
                     .collect::<Vec<_>>()
                     .join("\n");
@@ -788,10 +775,30 @@ impl App {
                 }
             });
         }
-        for (title, list) in lists {
+        const SIZE: usize = 32;
+        for (index, (title, list)) in lists.into_iter().enumerate() {
+            let page = &mut self.library_pages[index + if subs { 0 } else { 2 }];
             ui.heading(title);
-            match self.db.list(list) {
-                Ok(rows) => {
+            match self.db.page(list, *page * SIZE, SIZE + 1) {
+                Ok(mut rows) => {
+                    if *page > 0 || rows.len() > SIZE {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(*page > 0, egui::Button::new("Anterior"))
+                                .clicked()
+                            {
+                                *page -= 1;
+                            }
+                            ui.label(format!("Página {}", *page + 1));
+                            if ui
+                                .add_enabled(rows.len() > SIZE, egui::Button::new("Siguiente"))
+                                .clicked()
+                            {
+                                *page += 1;
+                            }
+                        });
+                    }
+                    rows.truncate(SIZE);
                     for (name, url) in rows {
                         if ui.button(name).clicked() && !url.is_empty() {
                             let id = url.rsplit(['=', '/']).next().unwrap_or("").to_string();

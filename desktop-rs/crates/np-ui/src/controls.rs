@@ -147,6 +147,38 @@ fn manual_tracks(tracks: &[Track], height: Option<u32>, audio: Option<usize>) ->
 }
 
 impl Controls {
+    #[cfg(feature = "mpv")]
+    pub fn alternative(
+        &self,
+        url: &str,
+        below: Option<u32>,
+        settings: &np_core::Settings,
+    ) -> Option<StreamInfo> {
+        let source = &self.choices.item;
+        let eligible = |t: &Track| t.url != url && below.is_none_or(|h| t.height < h);
+        if below.is_some() && !source.tracks.iter().any(|t| t.height > 0 && eligible(t)) {
+            return None;
+        }
+        let tracks: Vec<_> = source
+            .tracks
+            .iter()
+            .filter(|t| eligible(t))
+            .cloned()
+            .collect();
+        if source.tracks.iter().any(|t| t.role == AudioRole::Original)
+            && !tracks.iter().any(|t| t.role == AudioRole::Original)
+        {
+            return None;
+        }
+        np_player::select(&tracks, settings).ok()?;
+        Some(StreamInfo {
+            id: source.id.clone(),
+            title: source.title.clone(),
+            author: source.author.clone(),
+            tracks,
+            ..Default::default()
+        })
+    }
     pub fn toggle(&mut self, page: Page) {
         self.page = (self.page != Some(page)).then_some(page);
         self.message.clear();
@@ -374,14 +406,8 @@ impl App {
         self.deadline = None;
         self.buffering_since = None;
         self.selected_height = tracks.iter().find(|t| t.url == url).map_or(0, |t| t.height);
-        self.fallback = if height.is_none() && audio.is_none() {
-            let mut alt = self.controls.choices.item.clone();
-            alt.tracks.retain(|t| t.url != url);
-            (np_player::select(&alt.tracks, &settings).is_ok() && !settings.audio_only)
-                .then_some(alt)
-        } else {
-            None
-        };
+        self.fallback =
+            (height.is_none() && audio.is_none() && !settings.audio_only).then(|| url.to_owned());
         self.controls.page = None;
         Ok(())
     }
