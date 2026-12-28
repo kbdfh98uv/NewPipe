@@ -12,6 +12,14 @@ type Reply = Result<serde_json::Value, String>;
 const LAST_SERVER: &str = "playback-server.txt";
 const MAX_QUEUE_ITEMS: usize = 256;
 
+fn enqueue(queue: &mut Vec<String>, id: &str) -> bool {
+    if queue.len() >= MAX_QUEUE_ITEMS {
+        return false;
+    }
+    queue.push(id.to_owned());
+    true
+}
+
 fn append_queue(queue: &mut Vec<String>, cursor: &mut usize, id: String) {
     if queue.len() >= MAX_QUEUE_ITEMS {
         queue.remove(0);
@@ -38,6 +46,7 @@ struct App {
     feed_cut: bool,
     queue: Vec<String>,
     cursor: usize,
+    pending_jump: Option<usize>,
     #[cfg(feature = "mpv")]
     current: String,
     last: Option<(String, String)>,
@@ -119,6 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 feed_cut: false,
                 queue: vec![],
                 cursor: 0,
+                pending_jump: None,
                 #[cfg(feature = "mpv")]
                 current: String::new(),
                 last: None,
@@ -310,13 +320,15 @@ impl App {
         }
     }
 
-    /// Moves the queue cursor only if the video can be requested now.
+    /// Commit the jump only after the requested item has opened.
     fn jump(&mut self, ctx: &Context, index: usize) {
         if self.pending.is_none()
             && let Some(id) = self.queue.get(index).cloned()
         {
-            self.cursor = index;
             self.request(ctx, "info", id);
+            if self.pending.is_some() {
+                self.pending_jump = Some(index);
+            }
         }
     }
     fn request(&mut self, ctx: &Context, cmd: &str, arg: String) {
@@ -402,6 +414,7 @@ impl App {
         };
         let cmd = cmd.clone();
         self.pending = None;
+        let jump = self.pending_jump.take();
         let mut v = result?;
         self.status.clear();
         self.active = v
@@ -428,14 +441,17 @@ impl App {
             let rest = v["_remaining"].as_str().map(str::to_owned);
             let item: StreamInfo = serde_json::from_value(v).map_err(|e| e.to_string())?;
             self.comments.clear();
-            if self.queue.get(self.cursor) != Some(&item.id) {
-                append_queue(&mut self.queue, &mut self.cursor, item.id.clone());
-            }
+            let id = item.id.clone();
             #[cfg(feature = "mpv")]
             {
                 self.next_servers = rest.map(|servers| (item.id.clone(), servers));
             }
             self.play(frame, item)?;
+            if let Some(index) = jump.filter(|&index| self.queue.get(index) == Some(&id)) {
+                self.cursor = index;
+            } else if self.queue.get(self.cursor) != Some(&id) {
+                append_queue(&mut self.queue, &mut self.cursor, id);
+            }
             #[cfg(feature = "mpv")]
             {
                 self.candidate = np_extractor::PUBLIC
@@ -908,4 +924,15 @@ fn playback_queue_is_bounded() {
     assert_eq!(queue.first().map(String::as_str), Some("3"));
     assert_eq!(queue.last().map(String::as_str), Some("258"));
     assert_eq!(cursor, MAX_QUEUE_ITEMS - 1);
+}
+
+#[test]
+fn manual_enqueue_preserves_the_full_queue() {
+    let mut queue = Vec::new();
+    for n in 0..MAX_QUEUE_ITEMS {
+        assert!(enqueue(&mut queue, &n.to_string()));
+    }
+    assert!(!enqueue(&mut queue, "overflow"));
+    assert_eq!(queue.len(), MAX_QUEUE_ITEMS);
+    assert_eq!(queue[0], "0");
 }

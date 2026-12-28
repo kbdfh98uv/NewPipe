@@ -464,8 +464,11 @@ impl App {
                         }
                         Popup::menu(&menu).show(|ui| {
                             if ui.button("Agregar a la cola").clicked() {
-                                self.queue.push(item.id.clone());
-                                self.status = "Añadido a la cola".into();
+                                self.status = if super::enqueue(&mut self.queue, &item.id) {
+                                    "Añadido a la cola".into()
+                                } else {
+                                    format!("Cola llena · máximo {} videos", super::MAX_QUEUE_ITEMS)
+                                };
                                 ui.close()
                             }
                             if ui.button("Guardar en Favoritos").clicked() {
