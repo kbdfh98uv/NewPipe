@@ -332,7 +332,7 @@ fn watch(id: &str) -> Reply {
         .limit(8 << 20)
         .read_to_string()
         .map_err(|e| youtube_http_error("watch", e))?;
-    watch_reply(&html, id)
+    watch_reply_with_payload(&html, id, Some(body))
 }
 
 fn youtube_http_error(stage: &str, error: ureq::Error) -> String {
@@ -343,13 +343,26 @@ fn youtube_http_error(stage: &str, error: ureq::Error) -> String {
 }
 
 fn watch_reply(html: &str, id: &str) -> Reply {
+    let body = if visitor_data(html).is_some() && innertube_api_key(html).is_some() {
+        Some(player_payload(id, None)?)
+    } else {
+        None
+    };
+    watch_reply_with_payload(html, id, body)
+}
+
+fn watch_reply_with_payload(html: &str, id: &str, body: Option<V>) -> Reply {
     // A player request without visitorData is rejected by YouTube.
     let visitor = visitor_data(html);
     let api_key = innertube_api_key(html);
-    let primary = match (visitor.as_deref(), api_key.as_deref()) {
-        (Some(visitor), Some(key)) => player(id, Some(visitor), key),
-        (None, _) => Err("YouTube no publicó VISITOR_DATA en la página.".into()),
-        (_, None) => Err("YouTube no publicó INNERTUBE_API_KEY en la página.".into()),
+    let primary = match (visitor.as_deref(), api_key.as_deref(), body) {
+        (Some(visitor), Some(key), Some(mut body)) => {
+            body["context"]["client"]["visitorData"] = json!(visitor);
+            player_request(id, &body, key)
+        }
+        (None, _, _) => Err("YouTube no publicó VISITOR_DATA en la página.".into()),
+        (_, None, _) => Err("YouTube no publicó INNERTUBE_API_KEY en la página.".into()),
+        (_, _, None) => Err("No se pudo preparar la solicitud de YouTube.".into()),
     };
     primary.or_else(|first| watch_data(html, id).map_err(|_| first))
 }
@@ -424,9 +437,9 @@ fn player_payload(id: &str, visitor: Option<&str>) -> Result<V, String> {
     Ok(body)
 }
 
-fn player(id: &str, visitor: Option<&str>, api_key: &str) -> Reply {
-    let body = player_payload(id, visitor)?;
+fn player_request(id: &str, body: &V, api_key: &str) -> Reply {
     let client = &body["context"]["client"];
+    let visitor = client["visitorData"].as_str();
     let mut request = agent()
         .post("https://www.youtube.com/youtubei/v1/player")
         .query("key", api_key)
@@ -441,13 +454,13 @@ fn player(id: &str, visitor: Option<&str>, api_key: &str) -> Reply {
         request = request.header("X-Goog-Visitor-Id", visitor);
     }
     let v: V = request
-        .send_json(&body)
+        .send_json(body)
         .map_err(|e| youtube_http_error("player", e))?
         .body_mut()
         .with_config()
         .limit(8 << 20)
         .read_json()
-        .map_err(|e| youtube_http_error("player", e))?;
+        .map_err(|e| e.to_string())?;
     player_reply(&v, id)
 }
 #[test]
