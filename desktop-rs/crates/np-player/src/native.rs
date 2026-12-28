@@ -97,6 +97,9 @@ impl Player {
                     },
                 ))
             }
+            // Cheap scalers, applied first so later options win. mpv older
+            // than 0.37 has no such profile and keeps its defaults.
+            let _ = set(h, c"profile".as_ptr(), c"fast".as_ptr());
             for (k, v) in opts {
                 check(set(
                     h,
