@@ -174,7 +174,7 @@ fn load(
     Some(image)
 }
 impl Cache {
-    pub fn new(ctx: Context, s: &np_core::Settings) -> Self {
+    pub fn new(ctx: Context, s: &np_core::Settings) -> std::io::Result<Self> {
         let (tx, q) = mpsc::sync_channel::<String>(12);
         let (out, rx) = mpsc::sync_channel(2);
         let q = Arc::new(Mutex::new(q));
@@ -184,7 +184,8 @@ impl Cache {
         let lock = Arc::new(Mutex::new(prune(disk)));
         for _ in 0..2 {
             let (ctx, q, out, lock) = (ctx.clone(), q.clone(), out.clone(), lock.clone());
-            let _worker = std::thread::Builder::new()
+            let worker = std::thread::Builder::new()
+                .name("np-thumbnail".into())
                 .stack_size(768 * 1024)
                 .spawn(move || {
                     let a = ureq::Agent::new_with_config(
@@ -205,8 +206,14 @@ impl Cache {
                         ctx.request_repaint();
                     }
                 });
+
+            if let Err(error) = worker {
+                drop(tx);
+                drop(rx);
+                return Err(error);
+            }
         }
-        Self {
+        Ok(Self {
             tx,
             rx,
             bytes: 0,
@@ -215,7 +222,7 @@ impl Cache {
             textures: Default::default(),
             disk: lock,
             cap: usize::from(s.textures_mib.min(24)) << 20,
-        }
+        })
     }
     pub fn disk_bytes(&self) -> Option<u64> {
         self.disk.try_lock().ok().map(|v| *v)

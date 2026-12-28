@@ -128,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reusable: false,
                 #[cfg(feature = "mpv")]
                 surface: None,
-                cache: thumb::Cache::new(cc.egui_ctx.clone(), &s),
+                cache: thumb::Cache::new(cc.egui_ctx.clone(), &s)?,
                 db,
                 s,
                 tab: 0,
