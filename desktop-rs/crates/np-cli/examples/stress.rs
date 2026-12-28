@@ -2,9 +2,14 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use np_core::{Settings, Track};
     let url = std::env::args().nth(1).ok_or("URL")?;
+    let audio = std::env::args().nth(2);
+    let mut settings = Settings::default();
+    if std::env::var_os("NP_STRESS_NANO").is_some() {
+        settings.profile = "nano".into();
+    }
     let mut db = np_db::Db::open("stress.db".as_ref())?;
     let mut player = None;
-    for i in 0..20 {
+    for i in 1..=30 {
         for n in 0..20 {
             np_extractor::script(
                 "payload",
@@ -16,18 +21,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             db.list(np_db::List::History)?;
         }
         if player.is_none() {
-            player = Some(np_player::Player::open(
-                &Settings::default(),
-                &[Track {
-                    url: url.clone(),
-                    mime: "application/direct".into(),
+            let mut tracks = vec![Track {
+                url: url.clone(),
+                mime: if audio.is_some() {
+                    "video/mp4"
+                } else {
+                    "application/direct"
+                }
+                .into(),
+                height: if audio.is_some() { 360 } else { 0 },
+                bitrate: 0,
+                label: String::new(),
+                role: Default::default(),
+            }];
+            if let Some(a) = &audio {
+                tracks.push(Track {
+                    url: a.clone(),
+                    mime: "audio/mp4".into(),
                     height: 0,
                     bitrate: 0,
                     label: String::new(),
                     role: Default::default(),
-                }],
-                None,
-            )?);
+                });
+            }
+            player = Some(np_player::Player::open(&settings, &tracks, None)?);
         } else if let Some(p) = &player {
             p.command(&["loadfile", &url, "replace"])?;
         }
@@ -49,6 +66,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             p.command(&cmd)?;
         }
         p.command(&["stop"])?;
+        if audio.is_some() {
+            drop(player.take());
+        }
         println!(
             "{i} {:?}",
             std::fs::read_to_string("/proc/self/status")?
