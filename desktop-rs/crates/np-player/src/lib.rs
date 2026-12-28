@@ -43,8 +43,10 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
         .map(|x| (x.url.as_str(), None))
         .ok_or("Sin pista compatible con el límite".into())
 }
+#[cfg(feature = "mpv")]
 const YOUTUBE_CDN_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
+#[cfg(feature = "mpv")]
 fn is_youtube_cdn(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
         return false;
@@ -53,7 +55,7 @@ fn is_youtube_cdn(url: &str) -> bool {
         return false;
     }
     let authority = rest
-        .split(|c| matches!(c, '/' | '?' | '#'))
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or("");
     let host = authority
@@ -68,6 +70,7 @@ fn is_youtube_cdn(url: &str) -> bool {
 }
 
 /// HTTP headers expected by YouTube's Google Video CDN.
+#[cfg(feature = "mpv")]
 fn stream_network_options(url: &str) -> Vec<(&'static str, String)> {
     if !is_youtube_cdn(url) {
         return Vec::new();
@@ -115,6 +118,7 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
 pub fn progress_due(saved: f64, position: f64) -> bool {
     (position - saved).abs() >= 2.
 }
+#[cfg(feature = "mpv")]
 #[test]
 fn youtube_cdn_headers_are_scoped() {
     let headers = stream_network_options("https://rr1---sn-a5mekn6l.googlevideo.com/videoplayback");
