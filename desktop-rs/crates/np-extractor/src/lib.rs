@@ -552,7 +552,7 @@ fn feed_order() {
 }
 impl Pool {
     pub fn feed(&self, ids: &str) -> Reply {
-        let mut channels = Vec::new();
+        let mut channels: Vec<Vec<V>> = Vec::new();
         let ids: Vec<_> = ids
             .lines()
             .filter(|s| !s.is_empty())
