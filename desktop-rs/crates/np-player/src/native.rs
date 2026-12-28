@@ -126,6 +126,10 @@ impl Player {
             Ok(p)
         }
     }
+    pub fn can_reuse(&self, next_url: &str) -> bool {
+        same_network_policy(&self.url, next_url)
+    }
+
     pub fn command(&self, args: &[&str]) -> Result<(), String> {
         let a = args
             .iter()

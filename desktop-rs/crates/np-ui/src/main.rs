@@ -439,6 +439,7 @@ impl App {
         if let Some(p) = &mut self.player
             && audio.is_none()
             && self.reusable
+            && p.can_reuse(url)
             && !self.s.audio_only
         {
             p.replace(url, seconds)?;

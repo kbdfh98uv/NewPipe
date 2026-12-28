@@ -70,7 +70,11 @@ fn is_youtube_cdn(url: &str) -> bool {
 #[cfg(feature = "mpv")]
 fn stream_network_options(url: &str) -> Vec<(&'static str, String)> {
     if !is_youtube_cdn(url) {
-        return Vec::new();
+        return vec![
+            ("user-agent", String::new()),
+            ("referrer", String::new()),
+            ("http-header-fields", String::new()),
+        ];
     }
     vec![
         ("user-agent", YOUTUBE_CDN_USER_AGENT.into()),
@@ -80,6 +84,28 @@ fn stream_network_options(url: &str) -> Vec<(&'static str, String)> {
             "Origin: https://www.youtube.com".into(),
         ),
     ]
+}
+
+#[cfg(feature = "mpv")]
+fn same_network_policy(current: &str, next: &str) -> bool {
+    is_youtube_cdn(current) == is_youtube_cdn(next)
+}
+
+#[cfg(feature = "mpv")]
+#[test]
+fn player_reuse_requires_matching_network_policy() {
+    assert!(same_network_policy(
+        "https://rr1.googlevideo.com/videoplayback",
+        "https://rr2.googlevideo.com/videoplayback"
+    ));
+    assert!(same_network_policy(
+        "https://invidious.example/api/v1/videos/a",
+        "https://cdn.example/video.mp4"
+    ));
+    assert!(!same_network_policy(
+        "https://rr1.googlevideo.com/videoplayback",
+        "https://invidious.example/api/v1/videos/a"
+    ));
 }
 
 pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
@@ -137,7 +163,11 @@ fn youtube_cdn_headers_are_scoped() {
     assert!(is_youtube_cdn(
         "https://RR1.GOOGLEVIDEO.COM:443/videoplayback"
     ));
-    assert!(stream_network_options("https://invidious.example/api/v1/videos/abc").is_empty());
+    assert!(
+        stream_network_options("https://invidious.example/api/v1/videos/abc")
+            .iter()
+            .all(|(_, value)| value.is_empty())
+    );
     assert!(!is_youtube_cdn(
         "https://googlevideo.com.attacker.example/video"
     ));
