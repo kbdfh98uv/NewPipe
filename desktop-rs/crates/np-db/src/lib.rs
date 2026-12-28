@@ -45,13 +45,13 @@ fn query(l: List) -> &'static str {
             "SELECT name,url FROM subscriptions WHERE service_id=0 ORDER BY name"
         }
         List::Groups => {
-            "SELECT g.name,s.url FROM feed_group g LEFT JOIN feed_group_subscription_join j ON j.group_id=g.uid LEFT JOIN subscriptions s ON s.uid=j.subscription_id ORDER BY g.sort_order"
+            "SELECT g.name,s.url FROM feed_group g LEFT JOIN feed_group_subscription_join j ON j.group_id=g.uid LEFT JOIN subscriptions s ON s.uid=j.subscription_id WHERE s.uid IS NULL OR s.service_id=0 ORDER BY g.sort_order"
         }
         List::Playlists => {
-            "SELECT p.name||' / '||coalesce(s.title,''),s.url FROM playlists p LEFT JOIN playlist_stream_join j ON j.playlist_id=p.uid LEFT JOIN streams s ON s.uid=j.stream_id ORDER BY p.display_index,j.join_index"
+            "SELECT p.name||' / '||coalesce(s.title,''),s.url FROM playlists p LEFT JOIN playlist_stream_join j ON j.playlist_id=p.uid LEFT JOIN streams s ON s.uid=j.stream_id WHERE s.uid IS NULL OR s.service_id=0 ORDER BY p.display_index,j.join_index"
         }
         List::History => {
-            "SELECT s.title,s.url FROM stream_history h JOIN streams s ON s.uid=h.stream_id ORDER BY h.access_date DESC LIMIT 500"
+            "SELECT s.title,s.url FROM stream_history h JOIN streams s ON s.uid=h.stream_id WHERE s.service_id=0 ORDER BY h.access_date DESC LIMIT 500"
         }
     }
 }
@@ -163,6 +163,25 @@ fn roundtrip() -> Result<()> {
         List::History,
     ] {
         assert_eq!(other.list(l)?.len(), 1)
+    }
+    Ok(())
+}
+
+#[test]
+fn lists_only_youtube() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Db::open(&dir.path().join("a"))?;
+    db.0.execute_batch(
+        "INSERT INTO streams(uid,service_id,url,title,stream_type,duration,uploader) VALUES(1,0,'yt','a','VIDEO_STREAM',1,''),(2,1,'sc','b','AUDIO_STREAM',1,'');
+         INSERT INTO stream_history VALUES(1,1,1),(2,2,1);
+         INSERT INTO playlists VALUES(1,'mix',0,1,0);
+         INSERT INTO playlist_stream_join VALUES(1,1,0),(1,2,1);
+         INSERT INTO subscriptions(uid,service_id,url,name,notification_mode) VALUES(1,0,'yc','a',0),(2,1,'sc','b',0);
+         INSERT INTO feed_group VALUES(1,'g',0,0);
+         INSERT INTO feed_group_subscription_join VALUES(1,1),(1,2);",
+    )?;
+    for l in [List::Groups, List::Playlists, List::History] {
+        assert_eq!(db.list(l)?.len(), 1)
     }
     Ok(())
 }
