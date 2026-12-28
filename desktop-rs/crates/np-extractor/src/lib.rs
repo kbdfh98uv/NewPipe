@@ -344,7 +344,10 @@ fn youtube_http_error(stage: &str, error: ureq::Error) -> String {
 
 fn watch_reply(html: &str, id: &str) -> Reply {
     let body = if visitor_data(html).is_some() && innertube_api_key(html).is_some() {
-        Some(player_payload(id, None)?)
+        match player_payload(id, None) {
+            Ok(body) => Some(body),
+            Err(first) => return watch_data(html, id).map_err(|_| first),
+        }
     } else {
         None
     };
