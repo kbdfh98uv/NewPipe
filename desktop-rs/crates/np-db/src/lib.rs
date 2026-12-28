@@ -14,6 +14,12 @@ pub enum List {
     History,
 }
 pub struct Db(Connection);
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
 fn validate(c: &Connection) -> Result<()> {
     let id: String = c.query_row(
         "SELECT identity_hash FROM room_master_table WHERE id=42",
@@ -114,7 +120,7 @@ pub fn import(zip: &Path, path: &Path) -> Result<()> {
     let entry = archive
         .by_name("newpipe.db")
         .map_err(|_| BackupError::Corrupt)?;
-    let mut tmp = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    let mut tmp = NamedTempFile::new_in(parent_dir(path))?;
     let limit = 512 << 20;
     if io::copy(&mut entry.take(limit + 1), &mut tmp)? > limit {
         return Err("DB >512 MiB".into());
@@ -142,6 +148,16 @@ pub fn export(path: &Path, out: &Path) -> Result<()> {
     z.finish()?;
     Ok(())
 }
+
+#[test]
+fn relative_database_path_uses_current_directory() {
+    assert_eq!(parent_dir(Path::new("newpipe.db")), Path::new("."));
+    assert_eq!(
+        parent_dir(Path::new("data/newpipe.db")),
+        Path::new("data")
+    );
+}
+
 #[test]
 fn roundtrip() -> Result<()> {
     let dir = tempfile::tempdir()?;
