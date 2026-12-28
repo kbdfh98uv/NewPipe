@@ -278,7 +278,7 @@ fn watch(id: &str) -> Reply {
     let html = agent()
         .get("https://www.youtube.com/watch")
         .query("v", id)
-        .header("User-Agent", &user_agent)
+        .header("User-Agent", user_agent.as_str())
         .header("Accept", "text/html,application/xhtml+xml")
         .header("Accept-Language", "es-419,es;q=0.9,en;q=0.8")
         .call()
@@ -288,25 +288,39 @@ fn watch(id: &str) -> Reply {
         .limit(4 << 20)
         .read_to_string()
         .map_err(|e| e.to_string())?;
-    // The player endpoint goes first; the public watch data is the backup.
-    player(id, visitor_data(&html).as_deref())
-        .or_else(|first| watch_data(&html, id).map_err(|_| first))
+    // Both values come from the same public watch page as pytube/yt-dlp.
+    let visitor = visitor_data(&html);
+    let primary = innertube_api_key(&html)
+        .ok_or_else(|| "YouTube no publicó INNERTUBE_API_KEY en la página.".to_owned())
+        .and_then(|key| player(id, visitor.as_deref(), &key));
+    primary.or_else(|first| watch_data(&html, id).map_err(|_| first))
 }
 
-fn visitor_data(html: &str) -> Option<String> {
-    let (_, rest) = html.split_once("\"VISITOR_DATA\":")?;
-    serde_json::Deserializer::from_str(rest)
+fn config_string(html: &str, key: &str) -> Option<String> {
+    let marker = format!("\"{key}\"");
+    let (_, rest) = html.split_once(&marker)?;
+    let (_, value) = rest.split_once(':')?;
+    serde_json::Deserializer::from_str(value.trim_start())
         .into_iter::<String>()
         .next()?
         .ok()
 }
-#[test]
-fn reads_visitor_data() {
-    let page = r#"ytcfg.set({"VISITOR_DATA":"abc\u003d","x":1});"#;
-    assert_eq!(visitor_data(page).as_deref(), Some("abc="));
-    assert_eq!(visitor_data("consent"), None);
+
+fn visitor_data(html: &str) -> Option<String> {
+    config_string(html, "VISITOR_DATA")
 }
 
+fn innertube_api_key(html: &str) -> Option<String> {
+    config_string(html, "INNERTUBE_API_KEY")
+}
+#[test]
+fn reads_visitor_data_and_api_key() {
+    let page = r#"ytcfg.set({"VISITOR_DATA":"abc\u003d","INNERTUBE_API_KEY":"AIza\u002dexample","x":1});"#;
+    assert_eq!(visitor_data(page).as_deref(), Some("abc="));
+    assert_eq!(innertube_api_key(page).as_deref(), Some("AIza-example"));
+    assert_eq!(visitor_data("consent"), None);
+    assert_eq!(innertube_api_key("consent"), None);
+}
 #[test]
 fn visionos_player_payload() {
     let body = player_payload("abc", Some("visitor-token")).unwrap();
@@ -330,11 +344,13 @@ fn player_payload(id: &str, visitor: Option<&str>) -> Result<V, String> {
     Ok(body)
 }
 
-fn player(id: &str, visitor: Option<&str>) -> Reply {
+fn player(id: &str, visitor: Option<&str>, api_key: &str) -> Reply {
     let body = player_payload(id, visitor)?;
     let client = &body["context"]["client"];
     let mut request = agent()
-        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .post("https://www.youtube.com/youtubei/v1/player")
+        .query("key", api_key)
+        .query("prettyPrint", "false")
         // Numeric id of the VISIONOS client named in youtube.js.
         .header("X-Youtube-Client-Name", "101")
         .header("X-Youtube-Client-Version", string(&client["clientVersion"]))
