@@ -484,7 +484,7 @@ fn thumbnails_decode_to_the_requested_size() {
         .unwrap();
 
     let decoded = decode(encoded.get_ref(), (320, 180)).unwrap();
-    assert_eq!(decoded.size(), [320, 180]);
+    assert_eq!(decoded.resolution(), [320, 180]);
 }
 
 #[test]

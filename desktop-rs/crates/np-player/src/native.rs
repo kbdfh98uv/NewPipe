@@ -57,7 +57,7 @@ unsafe extern "C" fn notify_wakeup(data: Handle) {
     let callback = unsafe { &*data.cast::<Box<dyn Fn() + Send + Sync>>() };
 
     // A Rust panic must never unwind through libmpv's C callback boundary.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback()));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
 }
 
 impl Player {
