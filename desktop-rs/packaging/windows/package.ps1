@@ -1,10 +1,13 @@
-param([Parameter(Mandatory=$true)][string]$MpvDll,[switch]$Portable,[switch]$Built)
+param([Parameter(Mandatory=$true)][string]$MpvDll,[switch]$Portable,[switch]$Built,[switch]$Pgo)
 $ErrorActionPreference = 'Stop'
 if (!(Test-Path -LiteralPath $MpvDll -PathType Leaf)) { throw "Falta libmpv-2.dll x64 en $MpvDll" }
 $dll = (Resolve-Path -LiteralPath $MpvDll).Path
 Push-Location "$PSScriptRoot/../.."
 try {
-    if (!$Built) {
+    if ($Pgo) {
+        bash packaging/pgo.sh
+        if ($LASTEXITCODE -ne 0) { throw "PGO build failed" }
+    } elseif (!$Built) {
         cargo build --workspace --release --locked --features mpv
         if ($LASTEXITCODE -ne 0) { throw 'Cargo build failed' }
     }

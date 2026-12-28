@@ -107,3 +107,17 @@ Elegí un tema en Inicio o buscá con Ctrl+K y Enter. La portada se dibuja local
 El cliente se centra en YouTube. Si una configuración anterior contiene entradas `pt+`, se descartan al cargar. Se conservan las instancias Invidious restantes. Si solo había PeerTube, se selecciona YouTube directo para evitar activar servidores públicos sin que el usuario lo elija. Se puede volver al modo automático en Ajustes. Guardar aplica la migración al archivo. La biblioteca original se conserva.
 
 Los cambios de escritorio en `rust-desktop` ejecutan formato, Clippy y pruebas de Linux y Windows automáticamente. Para solicitar los paquetes portátiles, incluí `[desktop-release]` en el mensaje del último commit del push. El flujo también admite `workflow_dispatch` si GitHub lo habilita en la rama predeterminada.
+
+### Compilación optimizada con PGO
+
+Los paquetes de distribución usan LLVM PGO. Requieren Rust estable con el componente `llvm-tools-preview` de la misma versión del compilador. En Linux usar `rustup component add llvm-tools-preview` y `NP_PGO=1 NP_PORTABLE=1 bash packaging/linux/build.sh`. En Windows MSVC usar el mismo componente, ejecutar `bash packaging/pgo.sh` desde Git Bash y después `./packaging/windows/package.ps1 -MpvDll <ruta> -Portable -Built` en PowerShell. Los builds normales con Cargo siguen disponibles.
+
+El entrenamiento local no usa credenciales ni la biblioteca personal. `np-ui --bench-ui` ejecuta 90 cuadros de egui en memoria, con datos sintéticos de búsqueda, selección de pistas, biblioteca y comentarios. La CLI importa y vuelve a exportar una copia de prueba. El perfil de cada plataforma se usa solo para su segunda compilación. No instrumenta libmpv ni mide la GPU.
+
+### Reproducción y comentarios
+
+La selección de audio usa la etiqueta de contenido de YouTube antes del bitrate. Una pista predeterminada puede estar doblada. Si solo hay una pista sin identificar, se permite reproducirla y se muestra «Audio sin identificar». Ante varias pistas ambiguas del manifiesto se silencia el audio. No se garantiza el idioma cuando el proveedor omite esos datos.
+
+La caché del reproductor espera dos segundos de contenido para recuperarse. Si el búfer sigue vacío ocho segundos y hay otra calidad menor disponible, se permite una bajada automática por video. No afecta a la preferencia guardada. Las fuentes sin calidad alternativa y las interrupciones prolongadas pueden detener la reproducción.
+
+Comentarios se consulta a demanda mediante Invidious. Se muestran hasta 50 comentarios, sus fechas, Me gusta y cantidad de respuestas. No se envían mensajes. «Más videos» usa los resultados ya cargados.

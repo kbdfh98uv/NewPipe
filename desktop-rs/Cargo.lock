@@ -1534,6 +1534,7 @@ dependencies = [
  "np-player",
  "raw-window-handle",
  "serde_json",
+ "tempfile",
  "ureq",
  "x11-dl",
 ]

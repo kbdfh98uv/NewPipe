@@ -49,9 +49,16 @@ jobs:
       - name: Real libmpv HTTP recovery
         if: runner.os == 'Linux'
         run: NP_TEST_HEADLESS=1 timeout 90 cargo test --locked -p np-player --features mpv --test network -- --ignored
+      - name: Install matching LLVM tools for PGO
+        if: env.PACKAGE == 'true'
+        run: rustup component add llvm-tools-preview
       - name: Linux portable
         if: runner.os == 'Linux' && env.PACKAGE == 'true'
-        run: NP_PORTABLE=1 bash packaging/linux/build.sh
+        run: NP_PORTABLE=1 NP_PGO=1 bash packaging/linux/build.sh
+      - name: Windows MSVC PGO
+        if: runner.os == 'Windows' && env.PACKAGE == 'true'
+        shell: bash
+        run: bash packaging/pgo.sh
       - name: Windows portable with verified x64 mpv
         if: runner.os == 'Windows' && env.PACKAGE == 'true'
         shell: pwsh
@@ -61,7 +68,7 @@ jobs:
           if ((Get-FileHash mpv.7z).Hash -ne '9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5') { throw 'SHA-256 mismatch' }
           7z x mpv.7z -ompv
           $dll=Get-ChildItem mpv -Recurse -Filter libmpv-2.dll | Select-Object -First 1
-          ./packaging/windows/package.ps1 -MpvDll $dll.FullName -Portable
+          ./packaging/windows/package.ps1 -MpvDll $dll.FullName -Portable -Built
       - name: Smoke and package
         if: env.PACKAGE == 'true'
         shell: bash

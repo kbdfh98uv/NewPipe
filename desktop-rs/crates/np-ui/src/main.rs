@@ -7,6 +7,7 @@ mod player;
 #[cfg(feature = "mpv")]
 mod surface;
 mod thumb;
+mod training;
 mod watch;
 const CONFIG: &str = "settings.json";
 type Reply = Result<serde_json::Value, String>;
@@ -99,6 +100,9 @@ struct App {
     full: bool,
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--bench-ui")) {
+        return training::run();
+    }
     #[cfg(target_os = "linux")]
     if std::env::var_os("DISPLAY").is_none() {
         return Err("Se necesita X11 o XWayland (DISPLAY)".into());
@@ -118,78 +122,87 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Box::new(move |cc| {
             browse::theme(&cc.egui_ctx);
-            Ok(Box::new(App {
-                video_title: String::new(),
-                channel_name: String::new(),
-                topic: None,
-                generation: 0,
-                preferred: std::fs::read_to_string(LAST_SERVER).unwrap_or_default(),
-                #[cfg(feature = "mpv")]
-                candidate: None,
-                #[cfg(feature = "mpv")]
-                next_servers: None,
-                #[cfg(feature = "mpv")]
-                fallback: None,
-                #[cfg(feature = "mpv")]
-                opened_audio: false,
-                failed: false,
-                feed_cut: false,
-                queue: vec![],
-                cursor: 0,
-                pending_jump: None,
-                #[cfg(feature = "mpv")]
-                current: String::new(),
-                last: None,
-                page: 1,
-                backup: "newpipe.zip".into(),
-                confirm: None,
-                active: String::new(),
-                comments: Default::default(),
-                expanded: false,
-
-                start,
-                #[cfg(feature = "mpv")]
-                player: None,
-                #[cfg(feature = "mpv")]
-                player_snapshot: None,
-                #[cfg(feature = "mpv")]
-                player_poll_at: None,
-                #[cfg(feature = "mpv")]
-                buffering_since: None,
-                #[cfg(feature = "mpv")]
-                selected_height: 0,
-                #[cfg(feature = "mpv")]
-                player_diagnostics_at: None,
-                #[cfg(feature = "mpv")]
-                retry: Default::default(),
-                #[cfg(feature = "mpv")]
-                saved: 0.,
-                #[cfg(feature = "mpv")]
-                deadline: None,
-                #[cfg(feature = "mpv")]
-                probe: None,
-                #[cfg(feature = "mpv")]
-                reusable: false,
-                #[cfg(feature = "mpv")]
-                surface: None,
-                cache: thumb::Cache::new(cc.egui_ctx.clone(), &s)?,
-                db,
-                s,
-                tab: 0,
-                channel: String::new(),
-                submitted: None,
-                q: String::new(),
-                group: String::new(),
-                status: String::new(),
-                items: vec![],
-                pending: None,
-                full: false,
-            }))
+            Ok(Box::new(App::new(&cc.egui_ctx, s, db, start)?))
         }),
     )?;
     Ok(())
 }
 impl App {
+    fn new(
+        ctx: &Context,
+        s: Settings,
+        db: Db,
+        start: Option<std::time::Instant>,
+    ) -> std::io::Result<Self> {
+        Ok(Self {
+            video_title: String::new(),
+            channel_name: String::new(),
+            topic: None,
+            generation: 0,
+            preferred: std::fs::read_to_string(LAST_SERVER).unwrap_or_default(),
+            #[cfg(feature = "mpv")]
+            candidate: None,
+            #[cfg(feature = "mpv")]
+            next_servers: None,
+            #[cfg(feature = "mpv")]
+            fallback: None,
+            #[cfg(feature = "mpv")]
+            opened_audio: false,
+            failed: false,
+            feed_cut: false,
+            queue: vec![],
+            cursor: 0,
+            pending_jump: None,
+            #[cfg(feature = "mpv")]
+            current: String::new(),
+            last: None,
+            page: 1,
+            backup: "newpipe.zip".into(),
+            confirm: None,
+            active: String::new(),
+            comments: Default::default(),
+            expanded: false,
+
+            start,
+            #[cfg(feature = "mpv")]
+            player: None,
+            #[cfg(feature = "mpv")]
+            player_snapshot: None,
+            #[cfg(feature = "mpv")]
+            player_poll_at: None,
+            #[cfg(feature = "mpv")]
+            buffering_since: None,
+            #[cfg(feature = "mpv")]
+            selected_height: 0,
+            #[cfg(feature = "mpv")]
+            player_diagnostics_at: None,
+            #[cfg(feature = "mpv")]
+            retry: Default::default(),
+            #[cfg(feature = "mpv")]
+            saved: 0.,
+            #[cfg(feature = "mpv")]
+            deadline: None,
+            #[cfg(feature = "mpv")]
+            probe: None,
+            #[cfg(feature = "mpv")]
+            reusable: false,
+            #[cfg(feature = "mpv")]
+            surface: None,
+            cache: thumb::Cache::new(ctx.clone(), &s)?,
+            db,
+            s,
+            tab: 0,
+            channel: String::new(),
+            submitted: None,
+            q: String::new(),
+            group: String::new(),
+            status: String::new(),
+            items: vec![],
+            pending: None,
+            full: false,
+        })
+    }
+
     #[cfg(feature = "mpv")]
     fn events(&mut self, ctx: &Context, frame: &eframe::Frame) {
         if let Some(rx) = &self.probe

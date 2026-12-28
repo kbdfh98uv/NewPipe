@@ -60,6 +60,15 @@ fn parse(v: &Value) -> Result<Vec<Entry>, String> {
         .collect())
 }
 
+impl Discussion {
+    pub(super) fn from_fixture(data: &Value) -> Result<Self, String> {
+        Ok(Self {
+            entries: parse(data)?,
+            loaded: true,
+            ..Default::default()
+        })
+    }
+}
 impl App {
     pub(super) fn show_comments(&mut self, ctx: &Context) {
         let Some(id) = self.queue.get(self.cursor).cloned() else {
