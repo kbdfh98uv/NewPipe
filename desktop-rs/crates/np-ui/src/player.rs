@@ -40,14 +40,43 @@ enum Action {
     Full,
 }
 
-#[derive(Default)]
-struct State {
+#[derive(Clone, Copy, Default)]
+pub(super) struct State {
     position: f64,
     duration: f64,
     volume: f64,
     paused: bool,
     muted: bool,
     fast: bool,
+}
+
+fn parse_number(value: Option<String>) -> Option<f64> {
+    value
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+}
+
+impl State {
+    #[cfg(feature = "mpv")]
+    pub(super) fn read(player: &np_player::Player) -> Self {
+        let number = |name| parse_number(player.property(name));
+        Self {
+            position: number("time-pos").unwrap_or_default().max(0.),
+            duration: number("duration").unwrap_or_default().max(0.),
+            volume: number("volume").unwrap_or(100.).clamp(0., 130.),
+            paused: player.property("pause").as_deref() == Some("yes"),
+            muted: player.property("mute").as_deref() == Some("yes"),
+            fast: number("speed").is_some_and(|speed| speed > 1.),
+        }
+    }
+}
+
+#[test]
+fn player_numbers_ignore_non_finite_values() {
+    assert_eq!(parse_number(Some("12.5".into())), Some(12.5));
+    assert_eq!(parse_number(Some("NaN".into())), None);
+    assert_eq!(parse_number(Some("inf".into())), None);
+    assert_eq!(parse_number(None), None);
 }
 
 fn clock(seconds: f64) -> String {
@@ -241,17 +270,8 @@ impl App {
     fn player_state(&self) -> Option<State> {
         #[cfg(feature = "mpv")]
         {
-            let p = self.player.as_ref()?;
-            let number = |name| p.property(name).and_then(|s| s.parse::<f64>().ok());
-            let yes = |name| p.property(name).as_deref() == Some("yes");
-            Some(State {
-                position: number("time-pos").unwrap_or_default(),
-                duration: number("duration").unwrap_or_default(),
-                volume: number("volume").unwrap_or(100.),
-                paused: yes("pause"),
-                muted: yes("mute"),
-                fast: number("speed").is_some_and(|s| s > 1.),
-            })
+            self.player.as_ref()?;
+            self.player_snapshot
         }
         #[cfg(not(feature = "mpv"))]
         None
@@ -264,8 +284,8 @@ impl App {
         let loaded = state.is_some();
         let state = state.unwrap_or_default();
         if loaded && !state.paused {
-            // One tick per second moves the clock without a busy loop.
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            // Polling libmpv is throttled; half-second repaint keeps controls responsive.
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         let area = ui.available_rect_before_wrap();
         let video = Rect::from_min_max(

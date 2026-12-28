@@ -59,6 +59,11 @@ struct App {
     start: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
     player: Option<np_player::Player>,
+    player_snapshot: Option<player::State>,
+    #[cfg(feature = "mpv")]
+    player_poll_at: Option<std::time::Instant>,
+    #[cfg(feature = "mpv")]
+    player_diagnostics_at: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
     reusable: bool,
     #[cfg(feature = "mpv")]
@@ -125,6 +130,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 start,
                 #[cfg(feature = "mpv")]
                 player: None,
+                player_snapshot: None,
+                #[cfg(feature = "mpv")]
+                player_poll_at: None,
+                #[cfg(feature = "mpv")]
+                player_diagnostics_at: None,
                 #[cfg(feature = "mpv")]
                 retry: Default::default(),
                 #[cfg(feature = "mpv")]
@@ -193,7 +203,16 @@ impl App {
                 self.status = e
             }
         }
-        if let Some(pos) = p.property("time-pos").and_then(|s| s.parse::<f64>().ok()) {
+        let now = std::time::Instant::now();
+        if self
+            .player_poll_at
+            .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_millis(500))
+        {
+            self.player_snapshot = Some(player::State::read(p));
+            self.player_poll_at = Some(now);
+        }
+        if let Some(state) = self.player_snapshot {
+            let pos = state.position;
             if pos > 0.
                 && let Some(server) = self.candidate.take()
                 && server != self.preferred
@@ -206,9 +225,14 @@ impl App {
                 self.saved = pos;
             }
             self.retry.position = pos;
-            if p.property("pause").as_deref() == Some("no") {
-                ctx.request_repaint_after(std::time::Duration::from_secs(3));
+            if !state.paused {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
+        }
+        if self.player_diagnostics_at.is_none_or(|last| {
+            now.duration_since(last) >= std::time::Duration::from_secs(2)
+        }) {
+            self.player_diagnostics_at = Some(now);
             if let Some(hw) = p.property("hwdec-current")
                 && matches!(
                     hw.as_str(),
@@ -261,6 +285,9 @@ impl App {
             Ok(Some(np_player::Outcome::Closed)) => {
                 // The mpv core is gone: keep the saved position and do not advance.
                 self.player = None;
+                self.player_snapshot = None;
+                self.player_poll_at = None;
+                self.player_diagnostics_at = None;
                 self.reusable = false;
                 self.deadline = None;
                 self.candidate = None;
@@ -428,6 +455,9 @@ impl App {
     }
     #[cfg(feature = "mpv")]
     fn play(&mut self, frame: &eframe::Frame, item: StreamInfo) -> Result<(), String> {
+        self.player_snapshot = None;
+        self.player_poll_at = None;
+        self.player_diagnostics_at = None;
         let wid = if self.s.audio_only {
             None
         } else {
