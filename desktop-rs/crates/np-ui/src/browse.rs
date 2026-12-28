@@ -19,12 +19,47 @@ const NAV: [&str; 4] = ["Inicio", "Suscripciones", "Biblioteca", "Reproductor"];
 pub(super) fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
+pub fn app_icon() -> IconData {
+    let mut rgba = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64i32 {
+        for x in 0..64i32 {
+            let dx = ((x - 32).abs() - 19).max(0);
+            let dy = ((y - 32).abs() - 19).max(0);
+            let bolt = if y <= 34 {
+                (7..=34).contains(&y) && x >= 39 - (y - 7) * 22 / 27 && x <= 40 - (y - 7) * 9 / 27
+            } else {
+                y <= 57 && x >= 30 - (y - 34) * 6 / 23 && x <= 47 - (y - 34) * 23 / 23
+            };
+            rgba.extend_from_slice(
+                if bolt || (29..=34).contains(&y) && (21..=47).contains(&x) {
+                    &[255, 255, 255, 255]
+                } else if dx * dx + dy * dy <= 169 {
+                    &[255, 0, 51, 255]
+                } else {
+                    &[0; 4]
+                },
+            );
+        }
+    }
+    IconData {
+        width: 64,
+        height: 64,
+        rgba,
+    }
+}
 pub fn theme(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         "bold".into(),
         FontData::from_static(include_bytes!("../assets/OpenSans-Bold.ttf")).into(),
     );
+    fonts.font_data.insert(
+        "emoji".into(),
+        FontData::from_static(include_bytes!("../assets/NotoEmoji.ttf")).into(),
+    );
+    for family in fonts.families.values_mut() {
+        family.push("emoji".into());
+    }
     let mut stack = fonts.families[&FontFamily::Proportional].clone();
     stack.insert(0, "bold".into());
     fonts
@@ -129,6 +164,7 @@ pub(super) fn label(
 }
 impl App {
     pub fn clear_query(&mut self) {
+        self.profile = None;
         self.topic = None;
         self.q.clear();
         self.submitted = None;
@@ -270,13 +306,28 @@ impl App {
         let center = r.left_center() + vec2(18. + inset, 0.);
         let p = ui.painter().clone();
         p.rect_filled(Rect::from_center_size(center, vec2(36., 26.)), 8, ACCENT);
-        play(&p, center, 7., Color32::WHITE);
+        let bolt = [
+            (1., -11.),
+            (-8., 2.),
+            (-1., 2.),
+            (-3., 11.),
+            (8., -2.),
+            (1., -2.),
+        ]
+        .map(|(x, y)| center + vec2(x, y));
+        for tri in [[0, 1, 2], [0, 2, 5], [2, 3, 4], [2, 4, 5]] {
+            p.add(Shape::convex_polygon(
+                tri.map(|i| bolt[i]).to_vec(),
+                Color32::WHITE,
+                Stroke::NONE,
+            ));
+        }
         let wide = r.width() > 530.;
         if wide {
             p.text(
                 center + vec2(26., -1.),
                 Align2::LEFT_CENTER,
-                "NewPipe",
+                "VoltTube",
                 bold(22.),
                 Color32::WHITE,
             );
@@ -399,7 +450,33 @@ impl App {
         self.request(ctx, "search", self.q.clone());
     }
     pub fn browse(&mut self, ui: &mut Ui) {
-        if self.items.is_empty() && self.submitted.is_none() && self.pending.is_none() {
+        if let Some(profile) = &self.profile {
+            let mut join = false;
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [ui.available_width() - 135., 36.],
+                    Label::new(RichText::new(&profile.name).font(bold(22.))).truncate(),
+                );
+                let joined = self.joined.contains(&profile.id);
+                join = ui
+                    .add_enabled(
+                        !joined,
+                        Button::new(if joined { "Suscrito" } else { "Suscribirme" }),
+                    )
+                    .clicked();
+            });
+            if !profile.description.is_empty() {
+                ui.add(Label::new(RichText::new(&profile.description).color(MUTED)).truncate());
+            }
+            if join {
+                self.join_channel(&profile.id.clone(), &profile.name.clone());
+            }
+        }
+        if self.profile.is_none()
+            && self.items.is_empty()
+            && self.submitted.is_none()
+            && self.pending.is_none()
+        {
             ui.add_space(2.);
             ui.heading("Explorar");
             ui.add_space(7.);
@@ -423,43 +500,45 @@ impl App {
             });
             return;
         }
-        ScrollArea::horizontal()
-            .id_salt("chips")
-            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (idx, name) in std::iter::once((None, "Todo"))
-                        .chain(TOPICS.iter().enumerate().map(|(i, n)| (Some(i), *n)))
-                    {
-                        let on = self.topic == idx;
-                        let fg = if on { BG } else { Color32::from_gray(230) };
-                        let bg = if on { Color32::WHITE } else { TILE };
-                        if ui
-                            .add(
-                                Button::new(RichText::new(name).color(fg))
-                                    .fill(bg)
-                                    .corner_radius(9)
-                                    .stroke(Stroke::NONE),
-                            )
-                            .clicked()
+        if self.profile.is_none() {
+            ScrollArea::horizontal()
+                .id_salt("chips")
+                .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (idx, name) in std::iter::once((None, "Todo"))
+                            .chain(TOPICS.iter().enumerate().map(|(i, n)| (Some(i), *n)))
                         {
-                            if let Some(i) = idx {
-                                self.topic(ui.ctx(), i)
-                            } else {
-                                self.home();
+                            let on = self.topic == idx;
+                            let fg = if on { BG } else { Color32::from_gray(230) };
+                            let bg = if on { Color32::WHITE } else { TILE };
+                            if ui
+                                .add(
+                                    Button::new(RichText::new(name).color(fg))
+                                        .fill(bg)
+                                        .corner_radius(9)
+                                        .stroke(Stroke::NONE),
+                                )
+                                .clicked()
+                            {
+                                if let Some(i) = idx {
+                                    self.topic(ui.ctx(), i)
+                                } else {
+                                    self.home();
+                                }
                             }
                         }
-                    }
-                    if !self.s.instance.is_empty()
-                        && let Some(query) = &self.submitted
-                        && self.pending.is_none()
-                        && ui.button("Siguiente").clicked()
-                    {
-                        self.page += 1;
-                        self.request(ui.ctx(), &format!("search:{}", self.page), query.clone())
-                    }
+                        if !self.s.instance.is_empty()
+                            && let Some(query) = &self.submitted
+                            && self.pending.is_none()
+                            && ui.button("Siguiente").clicked()
+                        {
+                            self.page += 1;
+                            self.request(ui.ctx(), &format!("search:{}", self.page), query.clone())
+                        }
+                    });
                 });
-            });
+        }
         ui.add_space(10.);
         if self.items.is_empty() && self.pending.is_none() {
             ui.label("Sin resultados. Probá otra búsqueda.");
@@ -470,6 +549,8 @@ impl App {
         let h = (w * 9. / 16.).round();
         let rows = self.items.len().div_ceil(cols);
         let mut open = None;
+        let mut channel = None;
+        let mut join = None;
         ScrollArea::vertical()
             .id_salt(("grid", self.generation))
             .show_rows(ui, h + 94., rows, |ui, range| {
@@ -511,6 +592,18 @@ impl App {
                                 [0x7652af, 0x26756e, 0xa94d36, 0x3867a4, 0x955376, 0x946726]
                                     [item.author.bytes().fold(0usize, |a, b| a + b as usize) % 6];
                             let c = top + vec2(16., 17.);
+                            if !item.channel_id.is_empty()
+                                && ui
+                                    .interact(
+                                        Rect::from_center_size(c, Vec2::splat(34.)),
+                                        id.with("avatar"),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                channel = Some(item.channel_id.clone());
+                            }
                             p.circle_filled(c, 16., rgb(color));
                             p.text(
                                 c,
@@ -539,6 +632,18 @@ impl App {
                         let th = label(p, title_rect, &item.title, bold(15.), Color32::WHITE, 2);
                         let meta = title_rect.translate(vec2(0., th + 4.));
                         if !item.author.is_empty() {
+                            if !item.channel_id.is_empty()
+                                && ui
+                                    .interact(
+                                        Rect::from_min_size(meta.min, vec2(meta.width(), 17.)),
+                                        id.with("author"),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                channel = Some(item.channel_id.clone());
+                            }
                             label(p, meta, &item.author, FontId::proportional(13.5), MUTED, 1);
                         }
                         if !item.detail.is_empty() {
@@ -571,6 +676,12 @@ impl App {
                             );
                         }
                         Popup::menu(&menu).show(|ui| {
+                            if !item.channel_id.is_empty()
+                                && ui.button("Suscribirme al canal").clicked()
+                            {
+                                join = Some((item.channel_id.clone(), item.author.clone()));
+                                ui.close();
+                            }
                             if ui.button("Agregar a la cola").clicked() {
                                 self.status = if super::enqueue(&mut self.queue, &item.id) {
                                     "Añadido a la cola".into()
@@ -597,7 +708,12 @@ impl App {
                     }
                 }
             });
-        if let Some(id) = open {
+        if let Some((id, name)) = join {
+            self.join_channel(&id, &name);
+        }
+        if let Some(id) = channel {
+            self.request(ui.ctx(), "channel", id);
+        } else if let Some(id) = open {
             self.request(ui.ctx(), "info", id)
         }
     }

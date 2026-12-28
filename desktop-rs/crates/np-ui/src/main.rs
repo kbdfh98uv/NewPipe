@@ -33,6 +33,9 @@ fn append_queue(queue: &mut Vec<String>, cursor: &mut usize, id: String) {
 struct App {
     video_title: String,
     channel_name: String,
+    channel_id: String,
+    profile: Option<np_core::ChannelInfo>,
+    joined: std::collections::HashSet<String>,
     topic: Option<usize>,
     generation: u64,
     preferred: String,
@@ -114,10 +117,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s = Settings::load(Path::new(CONFIG))?;
     let db = Db::open(Path::new("newpipe.db"))?;
     eframe::run_native(
-        "NewPipe · Escritorio",
+        "VoltTube",
         eframe::NativeOptions {
             renderer: eframe::Renderer::Glow,
             viewport: egui::ViewportBuilder::default()
+                .with_icon(browse::app_icon())
                 .with_inner_size([1152., 780.])
                 .with_min_inner_size([390., 260.]),
             ..Default::default()
@@ -139,6 +143,9 @@ impl App {
         Ok(Self {
             video_title: String::new(),
             channel_name: String::new(),
+            channel_id: String::new(),
+            profile: None,
+            joined: Default::default(),
             topic: None,
             generation: 0,
             preferred: std::fs::read_to_string(LAST_SERVER).unwrap_or_default(),
@@ -507,7 +514,7 @@ impl App {
         let cmd = cmd.clone();
         self.pending = None;
         let jump = self.pending_jump.take();
-        let mut v = result?;
+        let v = result?;
         self.status.clear();
         self.active = v
             .get("instance")
@@ -527,6 +534,16 @@ impl App {
                 self.next_servers = rest.map(|servers| (item.id.clone(), servers));
             }
             self.play(frame, item.clone())?;
+            self.channel_id = if item.channel_id.is_empty() {
+                self.items
+                    .iter()
+                    .find(|x| x.id == item.id)
+                    .map(|x| x.channel_id.clone())
+                    .unwrap_or_default()
+            } else {
+                item.channel_id.clone()
+            };
+            self.check_joined(&self.channel_id.clone());
             self.controls.new_item(item);
             if let Some(index) = jump.filter(|&index| self.queue.get(index) == Some(&id)) {
                 self.cursor = index;
@@ -540,14 +557,31 @@ impl App {
                     .then(|| self.active.clone());
             }
         } else {
-            if cmd == "channel" {
-                v = v["videos"].take()
-            }
-            self.generation = self.generation.wrapping_add(1);
-            self.items = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            self.profile = None;
             if !cmd.starts_with("search") {
                 self.clear_query();
             }
+            if cmd == "channel" {
+                let mut profile: np_core::ChannelInfo =
+                    serde_json::from_value(v).map_err(|e| e.to_string())?;
+                if profile.name.is_empty() {
+                    profile.name = profile.id.clone();
+                }
+                self.items = std::mem::take(&mut profile.videos);
+                for video in &mut self.items {
+                    if video.channel_id.is_empty() {
+                        video.channel_id = profile.id.clone();
+                    }
+                    if video.author.is_empty() {
+                        video.author = profile.name.clone();
+                    }
+                }
+                self.check_joined(&profile.id);
+                self.profile = Some(profile);
+            } else {
+                self.items = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            }
+            self.generation = self.generation.wrapping_add(1);
             self.tab = 0;
             if cmd == "feed" && self.feed_cut {
                 self.status = format!(
@@ -658,6 +692,39 @@ impl App {
             self.status = format!("{} · Historial no guardado: {error}", item.title);
         }
         Ok(())
+    }
+    fn check_joined(&mut self, id: &str) {
+        if !id.is_empty()
+            && self
+                .db
+                .subscribed(&format!("https://www.youtube.com/channel/{id}"))
+                .unwrap_or(false)
+        {
+            self.joined.insert(id.to_owned());
+        }
+    }
+    fn join_channel(&mut self, id: &str, name: &str) {
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        {
+            return;
+        }
+        let url = format!("https://www.youtube.com/channel/{id}");
+        self.status = match self.db.subscribed(&url).and_then(|exists| {
+            if exists {
+                Ok(())
+            } else {
+                self.db.subscribe(name, &url, "")
+            }
+        }) {
+            Ok(()) => {
+                self.joined.insert(id.to_owned());
+                format!("Suscrito a {name}")
+            }
+            Err(e) => e.to_string(),
+        };
     }
     fn library(&mut self, ui: &mut Ui, subs: bool) {
         if !subs {

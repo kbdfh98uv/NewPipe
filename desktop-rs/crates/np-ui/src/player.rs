@@ -565,7 +565,15 @@ impl App {
             );
             ui.horizontal(|ui| {
                 if !self.channel_name.is_empty() {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(30.), Sense::hover());
+                    let can_open = !self.channel_id.is_empty();
+                    let (r, avatar) = ui.allocate_exact_size(
+                        Vec2::splat(30.),
+                        if can_open {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
                     ui.painter()
                         .circle_filled(r.center(), 15., Color32::from_rgb(102, 76, 166));
                     ui.painter().text(
@@ -575,10 +583,35 @@ impl App {
                         super::browse::bold(14.),
                         Color32::WHITE,
                     );
-                    ui.add_sized(
-                        [ui.available_width().min(225.) * 0.9, 30.],
-                        Label::new(RichText::new(&self.channel_name).strong()).truncate(),
+                    let width = ui.available_width();
+                    let name = ui.add_sized(
+                        [(width - 310.).clamp(60., 190.), 30.],
+                        Label::new(RichText::new(&self.channel_name).strong())
+                            .truncate()
+                            .sense(if can_open {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            }),
                     );
+                    if can_open {
+                        let open = avatar.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                            | name.on_hover_cursor(CursorIcon::PointingHand).clicked();
+                        if open {
+                            self.request(&ctx, "channel", self.channel_id.clone());
+                        }
+                        let joined = self.joined.contains(&self.channel_id);
+                        if width > 310.
+                            && ui
+                                .add_enabled(
+                                    !joined,
+                                    Button::new(if joined { "Suscrito" } else { "Suscribirme" }),
+                                )
+                                .clicked()
+                        {
+                            self.join_channel(&self.channel_id.clone(), &self.channel_name.clone());
+                        }
+                    }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Comentarios").clicked() {

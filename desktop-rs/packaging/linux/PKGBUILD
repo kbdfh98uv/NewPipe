@@ -2,7 +2,7 @@
 pkgname=newpipe-rust-desktop
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='Native NewPipe desktop client'
+pkgdesc='VoltTube native desktop client'
 arch=('x86_64')
 url='https://github.com/kbdfh98uv/NewPipe'
 license=('GPL-3.0-or-later')

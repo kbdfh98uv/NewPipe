@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=NewPipe Desktop
+Name=VoltTube
 Exec=np-ui
 Icon=newpipe-rust
 Categories=AudioVideo;Player;

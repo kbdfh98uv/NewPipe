@@ -28,7 +28,7 @@ fn exercise() -> Result<(), Box<dyn std::error::Error>> {
         "videoId":format!("local{i}"),"title":{"simpleText":format!("Viaje por los Andes · Capítulo {i}")},
         "ownerText":{"simpleText":"Montaña"},"lengthText":{"simpleText":"12:30"}
     }})).collect::<Vec<_>>();
-    let responses=(0..20).map(|i|json!({"author":format!("Canal{i}"),"content":"Una excursión por el valle y la laguna.","likeCount":i})).collect::<Vec<_>>();
+    let responses=(0..20).map(|i|json!({"author":format!("Canal{i}"),"content":"Una excursión 😍 por el valle y la laguna. 4:11","likeCount":i})).collect::<Vec<_>>();
     app.comments = watch::Discussion::from_fixture(&json!({"comments":responses}))?;
     for frame in 0..90 {
         if frame % 15 == 3 {
@@ -42,7 +42,7 @@ fn exercise() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let item = np_extractor::info(
                     &json!({"videoDetails":{"videoId":"local"},"streamingData":{"adaptiveFormats":[
-                        {"url":"https://example.invalid/v","mimeType":"video/mp4; avc1","height":720},
+                        {"url":"https://example.invalid/v","mimeType":"video/mp4; avc1","height":480},
                         {"url":"https://example.invalid/a","mimeType":"audio/mp4","audioTrack":{"id":"es.or"}}
                     ]}}),
                 )?;

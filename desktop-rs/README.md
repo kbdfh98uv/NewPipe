@@ -1,6 +1,6 @@
-# NewPipe para escritorio · Rust
+# VoltTube · Cliente nativo de YouTube
 
-Prototipo nativo GPL-3.0-or-later. egui/eframe con glow y libmpv API 2 por carga dinámica. El perfil potato limita el demuxer a 20 MiB delante y 8 detrás, las texturas a 16 MiB y el disco a 100 MiB. La resolución inicial es 720p.
+Prototipo nativo GPL-3.0-or-later. egui/eframe con glow y libmpv API 2 por carga dinámica. El perfil potato limita el demuxer a 16 MiB delante y 8 detrás, las texturas a 8 MiB y el disco a 100 MiB. La resolución inicial es 480p con preferencia por H.264 y reproducción automática desactivada. Se respetan los ajustes guardados.
 
 ## Arch Linux x86_64
 
@@ -129,4 +129,6 @@ La selección de audio usa la etiqueta de contenido de YouTube antes del bitrate
 
 La caché del reproductor espera dos segundos de contenido para recuperarse. Si el búfer sigue vacío ocho segundos y hay otra calidad menor disponible, se permite una bajada automática por video. No afecta a la preferencia guardada. Las fuentes sin calidad alternativa y las interrupciones prolongadas pueden detener la reproducción.
 
-Comentarios se consulta a demanda mediante Invidious. Se muestran hasta 50 comentarios, sus fechas, Me gusta y cantidad de respuestas. No se envían mensajes. «Más videos» usa los resultados ya cargados.
+Los comentarios se consultan bajo demanda mediante Invidious. «Ver respuestas» carga el hilo en la misma instancia cuando proporciona una continuación. Solo se conserva una página de respuestas a la vez. Pulsá una marca como 4:11 o 1:04:11 para saltar al instante indicado. Los emojis son monocromos y algunos compuestos se muestran por separado.
+
+Pulsá el nombre o la inicial de un autor para ver su canal cuando haya un identificador disponible. Podés suscribirte en el perfil, debajo del video, desde los tres puntos del resultado o con clic derecho sobre el nombre en comentarios. La suscripción se guarda localmente en newpipe.db. No modifica tu cuenta de YouTube. Las iniciales sustituyen a las fotos para evitar descargas adicionales.

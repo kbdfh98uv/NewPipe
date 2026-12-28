@@ -55,6 +55,8 @@ pub struct StreamInfo {
     #[serde(default)]
     pub author: String,
     #[serde(default)]
+    pub channel_id: String,
+    #[serde(default)]
     pub duration: String,
     #[serde(default)]
     pub detail: String,
@@ -94,6 +96,8 @@ pub struct Track {
 pub struct ChannelInfo {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub description: String,
     pub videos: Vec<StreamInfo>,
 }
 #[derive(Serialize, Deserialize, Debug)]
@@ -128,12 +132,12 @@ impl Default for Settings {
             direct_experimental: false,
             hardware: vec![],
             profile: "potato".into(),
-            height: 720,
+            height: 480,
             codec: "h264".into(),
             audio_only: false,
-            textures_mib: 16,
+            textures_mib: 8,
             disk_mib: 100,
-            ahead_mib: 20,
+            ahead_mib: 16,
             back_mib: 8,
         }
     }
@@ -187,7 +191,7 @@ impl Settings {
             s.codec = "h264".into();
         }
         if !matches!(s.height, 360 | 480 | 720 | 1080) {
-            s.height = 720;
+            s.height = 480;
         }
         Ok(s)
     }

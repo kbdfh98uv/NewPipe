@@ -9,6 +9,8 @@ use std::sync::mpsc;
 const DIM: Color32 = Color32::from_gray(170);
 
 struct Entry {
+    channel: String,
+    token: String,
     author: String,
     text: String,
     date: String,
@@ -22,8 +24,27 @@ pub(super) struct Discussion {
     pub open: bool,
     entries: Vec<Entry>,
     error: Option<String>,
-    pending: Option<mpsc::Receiver<Result<Vec<Entry>, String>>>,
+    pending: Option<PageRx>,
+    base: String,
+    thread: Thread,
     loaded: bool,
+}
+type PageRx = mpsc::Receiver<Result<(Vec<Entry>, String), String>>;
+#[derive(Default)]
+struct Thread {
+    index: Option<usize>,
+    rows: Vec<Entry>,
+    pending: Option<PageRx>,
+    next: String,
+    error: Option<String>,
+    visible: bool,
+}
+fn token(v: &Value) -> String {
+    v["continuation"]
+        .as_str()
+        .filter(|t| t.len() <= 16384)
+        .unwrap_or_default()
+        .into()
 }
 fn parse(v: &Value) -> Result<Vec<Entry>, String> {
     let items = v["comments"]
@@ -37,6 +58,8 @@ fn parse(v: &Value) -> Result<Vec<Entry>, String> {
                 return None;
             }
             Some(Entry {
+                channel: x["authorId"].as_str().unwrap_or_default().into(),
+                token: token(&x["replies"]),
                 author: x["author"]
                     .as_str()
                     .unwrap_or("Usuario")
@@ -49,7 +72,11 @@ fn parse(v: &Value) -> Result<Vec<Entry>, String> {
                     .chars()
                     .take(64)
                     .collect(),
-                text: body.chars().take(5000).collect(),
+                text: body
+                    .chars()
+                    .filter(|c| !matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{fe0e}'))
+                    .take(5000)
+                    .collect(),
                 likes: x["likeCount"].as_u64().unwrap_or_default(),
                 replies: x["replies"]["replyCount"].as_u64().unwrap_or_default(),
                 pinned: x["isPinned"].as_bool().unwrap_or_default(),
@@ -89,7 +116,12 @@ impl App {
         match std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(move || {
-                let result = np_extractor::fetch(&base, "comments", &id).and_then(|v| parse(&v));
+                let result = np_extractor::fetch(&base, "comments", &id).and_then(|v| {
+                    Ok((
+                        parse(&v)?,
+                        v["instance"].as_str().unwrap_or_default().to_owned(),
+                    ))
+                });
                 let _ = tx.send(result);
                 ctx.request_repaint();
             }) {
@@ -105,7 +137,8 @@ impl App {
                     ui.label("Cargando comentarios…");
                     return;
                 }
-                Ok(Ok(entries)) => {
+                Ok(Ok((entries, base))) => {
+                    self.comments.base = base;
                     self.comments.entries = entries;
                     self.comments.loaded = true;
                 }
@@ -126,88 +159,124 @@ impl App {
             ui.label("Sin comentarios disponibles.");
             return;
         }
+        let mut action = None;
+        let mut load = None;
+        let thread = &mut self.comments.thread;
+        if let Some(rx) = &thread.pending {
+            match rx.try_recv() {
+                Ok(Ok((rows, next))) => {
+                    thread.next = if next == thread.next {
+                        String::new()
+                    } else {
+                        next
+                    };
+                    thread.rows = rows;
+                    thread.pending = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => (),
+                other => {
+                    thread.error = Some(match other {
+                        Ok(Err(e)) => e,
+                        _ => "Consulta interrumpida".into(),
+                    });
+                    thread.pending = None;
+                }
+            }
+        }
         ScrollArea::vertical()
             .id_salt(("discussion", self.cursor))
             .show(ui, |ui| {
                 for (i, entry) in self.comments.entries.iter_mut().enumerate() {
                     ui.push_id(i, |ui| {
-                        ui.horizontal_top(|ui| {
-                            let (avatar, _) =
-                                ui.allocate_exact_size(Vec2::splat(34.), Sense::hover());
-                            let colors = [0x7854bd, 0xb44462, 0x147b75, 0x3769ab, 0x995718];
-                            let hash = entry.author.bytes().map(usize::from).sum::<usize>();
-                            ui.painter().circle_filled(
-                                avatar.center(),
-                                17.,
-                                super::browse::rgb(colors[hash % colors.len()]),
-                            );
-                            let name = entry.author.trim_start_matches('@');
-                            ui.painter().text(
-                                avatar.center(),
-                                Align2::CENTER_CENTER,
-                                name.chars().take(1).collect::<String>(),
-                                bold(15.),
-                                Color32::WHITE,
-                            );
-                            ui.vertical(|ui| {
-                                ui.set_width(ui.available_width());
-                                ui.spacing_mut().item_spacing.y = 4.;
-                                if entry.pinned {
-                                    ui.small("Fijado por el canal");
-                                }
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("@{name}"))
-                                            .font(bold(13.))
-                                            .color(Color32::WHITE),
-                                    );
-                                    ui.label(RichText::new(&entry.date).size(12.).color(DIM));
-                                });
-                                let cut = entry.text.char_indices().nth(240).map(|v| v.0);
-                                let preview = match (cut, entry.expanded) {
-                                    (Some(end), false) => format!("{}…", &entry.text[..end]),
-                                    _ => entry.text.clone(),
-                                };
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(preview)
-                                            .size(14.)
-                                            .color(Color32::from_gray(240)),
-                                    )
-                                    .wrap()
-                                    .selectable(true),
-                                );
-                                if cut.is_some()
-                                    && ui
-                                        .small_button(if entry.expanded {
-                                            "Mostrar menos"
+                        comment(ui, entry, &mut action);
+                        if entry.replies > 0 || !entry.token.is_empty() {
+                            ui.indent("thread", |ui| {
+                                let open = thread.index == Some(i) && thread.visible;
+                                if entry.token.is_empty() {
+                                    ui.small(format!(
+                                        "{} respuestas · el servidor no envió el hilo",
+                                        entry.replies
+                                    ));
+                                } else if ui
+                                    .add_enabled(
+                                        thread.pending.is_none(),
+                                        Link::new(if open {
+                                            "Ocultar respuestas".to_owned()
                                         } else {
-                                            "Leer más"
-                                        })
-                                        .clicked()
+                                            format!("Ver respuestas ({})", entry.replies)
+                                        }),
+                                    )
+                                    .clicked()
                                 {
-                                    entry.expanded = !entry.expanded;
-                                }
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("{} Me gusta", entry.likes))
-                                            .size(12.)
-                                            .color(DIM),
-                                    );
-                                    if entry.replies > 0 {
-                                        ui.small(format!("· {} respuestas", entry.replies));
+                                    if thread.index == Some(i) {
+                                        thread.visible = !thread.visible;
+                                    } else {
+                                        *thread = Thread {
+                                            index: Some(i),
+                                            visible: true,
+                                            next: entry.token.clone(),
+                                            ..Default::default()
+                                        };
+                                        load = Some(entry.token.clone());
                                     }
-                                });
+                                }
+                                if open {
+                                    for (n, row) in thread.rows.iter_mut().enumerate() {
+                                        ui.push_id(n, |ui| comment(ui, row, &mut action));
+                                    }
+                                    if thread.pending.is_some() {
+                                        ui.weak("Cargando respuestas…");
+                                    } else if let Some(e) = &thread.error {
+                                        ui.weak(e);
+                                        if ui.button("Reintentar").clicked() {
+                                            load = Some(thread.next.clone());
+                                        }
+                                    } else if !thread.next.is_empty() {
+                                        if ui.link("Página siguiente").clicked() {
+                                            load = Some(thread.next.clone());
+                                        }
+                                    } else if thread.rows.is_empty() {
+                                        ui.weak("Sin respuestas disponibles");
+                                    }
+                                }
                             });
-                        });
-                        ui.add_space(12.);
+                        }
+                        ui.add_space(10.);
                     });
                 }
             });
+        if let Some(token_value) = load
+            && let Some(id) = self.queue.get(self.cursor).cloned()
+        {
+            let base = self.comments.base.clone();
+            let ctx = ui.ctx().clone();
+            let (tx, rx) = mpsc::channel();
+            thread.error = None;
+            match std::thread::Builder::new()
+                .stack_size(1024 * 1024)
+                .spawn(move || {
+                    let result = np_extractor::replies(&base, &id, &token_value)
+                        .and_then(|v| Ok((parse(&v)?, token(&v))));
+                    let _ = tx.send(result);
+                    ctx.request_repaint();
+                }) {
+                Ok(_) => thread.pending = Some(rx),
+                Err(e) => thread.error = Some(e.to_string()),
+            }
+        }
+        match action {
+            Some(CommentAction::Seek(sec)) => {
+                self.mpv(&["seek", &sec.to_string(), "absolute+exact"])
+            }
+            Some(CommentAction::Join(id, name)) => self.join_channel(&id, &name),
+            Some(CommentAction::Channel(id)) => self.request(ui.ctx(), "channel", id),
+            None => (),
+        }
     }
 
     fn related(&mut self, ui: &mut Ui) {
         let mut open = None;
+        let mut channel = None;
         ScrollArea::vertical().id_salt("related").show(ui, |ui| {
             for item in self
                 .items
@@ -221,7 +290,15 @@ impl App {
                 }
                 let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
                 if hit.clicked() {
-                    open = Some(item.id.clone());
+                    if !item.channel_id.is_empty()
+                        && hit.interact_pointer_pos().is_some_and(|point| {
+                            point.x > r.left() + 154. && (42.0..60.).contains(&(point.y - r.top()))
+                        })
+                    {
+                        channel = Some(item.channel_id.clone());
+                    } else {
+                        open = Some(item.id.clone());
+                    }
                 }
                 let thumb = Rect::from_min_size(r.min, vec2(144., 81.));
                 let p = ui.painter();
@@ -262,7 +339,9 @@ impl App {
                 }
             }
         });
-        if let Some(id) = open {
+        if let Some(id) = channel {
+            self.request(ui.ctx(), "channel", id);
+        } else if let Some(id) = open {
             self.request(ui.ctx(), "info", id);
         }
     }
@@ -361,4 +440,189 @@ fn comments_keep_metadata_and_bound_text() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].text.chars().count(), 5000);
     assert!(list[0].pinned && list[0].likes == 8 && list[0].replies == 4);
+}
+
+enum CommentAction {
+    Seek(u32),
+    Channel(String),
+    Join(String, String),
+}
+fn timestamp(word: &str) -> Option<u32> {
+    let mut parts = word.split(':');
+    let first = parts.next()?;
+    if first.is_empty() || first.len() > 4 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut n = first.parse::<u32>().ok()?;
+    let mut count = 0;
+    for part in parts {
+        if count == 2 || part.len() != 2 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let v = part.parse::<u32>().ok()?;
+        if v >= 60 {
+            return None;
+        }
+        n = n * 60 + v;
+        count += 1;
+    }
+    (count > 0).then_some(n)
+}
+fn body(ui: &mut Ui, text: &str, action: &mut Option<CommentAction>) {
+    let mut job = text::LayoutJob::default();
+    let mut links = Vec::new();
+    let mut index = 0;
+    let mut offset = 0;
+    let normal = TextFormat::simple(FontId::proportional(14.), Color32::from_gray(240));
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !ch.is_ascii_digit() && ch != ':' {
+            index += 1;
+            continue;
+        }
+        let from = index;
+        index += 1;
+        while chars
+            .peek()
+            .is_some_and(|(_, c)| c.is_ascii_digit() || *c == ':')
+        {
+            chars.next();
+            index += 1;
+        }
+        let end = chars.peek().map_or(text.len(), |p| p.0);
+        if let Some(sec) = timestamp(&text[start..end]) {
+            job.append(&text[offset..start], 0., normal.clone());
+            job.append(
+                &text[start..end],
+                0.,
+                TextFormat::simple(FontId::proportional(14.), Color32::from_rgb(96, 184, 255)),
+            );
+            links.push((from..index, sec));
+            offset = end;
+        }
+    }
+    if links.is_empty() {
+        ui.add(
+            Label::new(RichText::new(text).size(14.).color(normal.color))
+                .wrap()
+                .selectable(true),
+        );
+        return;
+    }
+    job.append(&text[offset..], 0., normal);
+    let (pos, g, hit) = Label::new(job)
+        .wrap()
+        .sense(Sense::click())
+        .layout_in_ui(ui);
+    if hit.hovered()
+        && let Some(point) = ui.ctx().pointer_hover_pos()
+    {
+        let cursor = g.cursor_from_pos(point - pos);
+        let x = g.pos_from_cursor(cursor).min.x;
+        let idx = if point.x - pos.x < x {
+            cursor.index.saturating_sub(1)
+        } else {
+            cursor.index
+        };
+        if let Some((_, sec)) = links.iter().find(|(range, _)| range.contains(&idx.0)) {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            if hit.clicked() {
+                *action = Some(CommentAction::Seek(*sec));
+            }
+        }
+    }
+    ui.painter().galley(pos, g, Color32::WHITE);
+}
+fn comment(ui: &mut Ui, entry: &mut Entry, action: &mut Option<CommentAction>) {
+    ui.horizontal_top(|ui| {
+        let can_open = !entry.channel.is_empty();
+        let (avatar, hit) = ui.allocate_exact_size(
+            Vec2::splat(32.),
+            if can_open {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let name = entry.author.trim_start_matches('@');
+        let colors = [0x7854bd, 0xb44462, 0x147b75, 0x3769ab, 0x995718];
+        let hash = entry.author.bytes().map(usize::from).sum::<usize>();
+        ui.painter().circle_filled(
+            avatar.center(),
+            16.,
+            super::browse::rgb(colors[hash % colors.len()]),
+        );
+        ui.painter().text(
+            avatar.center(),
+            Align2::CENTER_CENTER,
+            name.chars().take(1).collect::<String>(),
+            bold(14.),
+            Color32::WHITE,
+        );
+        if can_open && hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            *action = Some(CommentAction::Channel(entry.channel.clone()));
+        }
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.;
+            if entry.pinned {
+                ui.small("Fijado por el canal");
+            }
+            ui.horizontal_wrapped(|ui| {
+                let author = RichText::new(format!("@{name}"))
+                    .font(bold(13.))
+                    .color(Color32::WHITE);
+                if can_open {
+                    let link = ui.link(author);
+                    link.context_menu(|ui| {
+                        if ui.button("Suscribirme").clicked() {
+                            *action = Some(CommentAction::Join(
+                                entry.channel.clone(),
+                                entry.author.clone(),
+                            ));
+                            ui.close();
+                        }
+                    });
+                    if link.clicked() {
+                        *action = Some(CommentAction::Channel(entry.channel.clone()));
+                    }
+                } else {
+                    ui.label(author);
+                }
+                ui.label(RichText::new(&entry.date).size(12.).color(DIM));
+            });
+            let cut = entry.text.char_indices().nth(240).map(|v| v.0);
+            if let Some(end) = cut
+                && !entry.expanded
+            {
+                body(ui, &format!("{}…", &entry.text[..end]), action);
+            } else {
+                body(ui, &entry.text, action);
+            }
+            if cut.is_some()
+                && ui
+                    .small_button(if entry.expanded {
+                        "Mostrar menos"
+                    } else {
+                        "Leer más"
+                    })
+                    .clicked()
+            {
+                entry.expanded = !entry.expanded;
+            }
+            ui.label(
+                RichText::new(format!("{} Me gusta", entry.likes))
+                    .size(12.)
+                    .color(DIM),
+            );
+        });
+    });
+}
+#[test]
+fn timestamps_in_comments() {
+    assert_eq!(timestamp("4:11"), Some(251));
+    assert_eq!(timestamp("1:04:11"), Some(3851));
+    for s in ["4:60", "2:3", "0", "0:00:00:00", "1:99:01"] {
+        assert_eq!(timestamp(s), None);
+    }
 }

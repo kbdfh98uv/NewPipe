@@ -266,7 +266,7 @@ fn preferences() {
     assert_eq!(select(&t, &s).unwrap(), ("vp9", Some("audio/mp4")));
     s.audio_only = true;
     assert_eq!(select(&t, &s).unwrap().0, "audio/mp4");
-    assert!(options(&s).contains(&("demuxer-max-bytes", "20MiB".into())));
+    assert!(options(&s).contains(&("demuxer-max-bytes", "16MiB".into())));
     assert!(options(&s).contains(&("vid", "no".into())));
 }
 pub fn detect() -> Vec<String> {
@@ -316,7 +316,10 @@ impl Retry {
 }
 #[test]
 fn caps() {
-    let mut s = Settings::default();
+    let mut s = Settings {
+        height: 720,
+        ..Default::default()
+    };
     let t = ["av01", "vp9"].map(|m| Track {
         mime: m.into(),
         url: m.into(),

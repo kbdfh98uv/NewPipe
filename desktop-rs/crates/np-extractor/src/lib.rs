@@ -61,6 +61,15 @@ pub fn videos(v: &V) -> Vec<StreamInfo> {
                             id: id.into(),
                             title: title(&r["title"]),
                             thumbnail: thumb(r),
+                            channel_id: ["ownerText", "longBylineText", "shortBylineText"]
+                                .iter()
+                                .find_map(|k| {
+                                    r[k]["runs"][0]["navigationEndpoint"]["browseEndpoint"]
+                                                ["browseId"]
+                                                .as_str()
+                                })
+                                .unwrap_or_default()
+                                .into(),
                             author: ["ownerText", "longBylineText", "shortBylineText"]
                                 .iter()
                                 .map(|k| title(&r[k]))
@@ -194,6 +203,11 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
         id: id.into(),
         title: string(&d["title"]),
         author: string(&d["author"]),
+        channel_id: d["channelId"]
+            .as_str()
+            .or_else(|| d["authorId"].as_str())
+            .unwrap_or_default()
+            .into(),
         thumbnail: thumb(d),
         tracks,
         ..Default::default()
@@ -205,6 +219,7 @@ pub fn channel(id: &str, v: &V) -> ChannelInfo {
     ChannelInfo {
         id: id.into(),
         name: string(&v["metadata"]["channelMetadataRenderer"]["title"]),
+        description: string(&v["metadata"]["channelMetadataRenderer"]["description"]),
         videos: videos(&v["contents"]),
     }
 }
@@ -630,8 +645,38 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Re
         "info" if id => a.get(format!("{root}/videos/{arg}")),
         _ => return Err("Comando o ID no válido".into()),
     };
-    let v: V = req
-        .config()
+    let v = read_api(req)?;
+    if cmd == "comments" && v["comments"].is_array() {
+        return Ok(v);
+    }
+    if cmd == "comments" {
+        return Err("Comentarios no disponibles".into());
+    }
+    normalize_api(base, cmd, arg, v)
+}
+/// Continuations belong to the server that returned the parent thread.
+pub fn replies(base: &str, id: &str, token: &str) -> Reply {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        || token.is_empty()
+        || token.len() > 16384
+        || !(base.starts_with("https://") || base.starts_with("http://"))
+    {
+        return Err("Hilo no disponible".into());
+    }
+    read_api(
+        agent()
+            .get(format!(
+                "{}/api/v1/comments/{id}",
+                base.trim_end_matches('/')
+            ))
+            .query("continuation", token),
+    )
+}
+fn read_api(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Reply {
+    req.config()
         .timeout_global(Some(Duration::from_secs(4)))
         .build()
         .call()
@@ -643,13 +688,9 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Re
         .with_config()
         .limit(8 << 20)
         .read_json()
-        .map_err(|e| e.to_string())?;
-    if cmd == "comments" {
-        if !v["comments"].is_array() {
-            return Err("Comentarios no disponibles".into());
-        }
-        return Ok(v);
-    }
+        .map_err(|e| e.to_string())
+}
+fn normalize_api(base: &str, cmd: &str, arg: &str, v: V) -> Reply {
     if cmd == "playlist" {
         return map_api("search", arg, &v["videos"]);
     }
@@ -703,9 +744,9 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
     } else {
         v
     };
-    let items:Vec<_>=list.as_array().ok_or("Lista ausente")?.iter().filter(|x|x["videoId"].is_string()).take(60).map(|x|json!({"id":x["videoId"],"author":string(&x["author"]),"duration":duration(&x["lengthSeconds"]),"detail":string(&x["publishedText"]),"published":x["published"],"title":x["title"],"thumbnail":string(&x["videoThumbnails"][1]["url"]),"tracks":[]})).collect();
+    let items:Vec<_>=list.as_array().ok_or("Lista ausente")?.iter().filter(|x|x["videoId"].is_string()).take(60).map(|x|json!({"id":x["videoId"],"author":string(&x["author"]),"channel_id":string(&x["authorId"]),"duration":duration(&x["lengthSeconds"]),"detail":string(&x["publishedText"]),"published":x["published"],"title":x["title"],"thumbnail":string(&x["videoThumbnails"][1]["url"]),"tracks":[]})).collect();
     Ok(if cmd == "channel" {
-        json!({"name":v["author"],"id":arg,"videos":items})
+        json!({"name":string(&v["author"]),"description":string(&v["description"]),"id":arg,"videos":items})
     } else {
         json!(items)
     })
@@ -974,4 +1015,40 @@ fn card_metadata() {
     assert_eq!(items[0].detail, "40 vistas · ayer");
     assert_eq!(duration(&json!(3661)), "1:01:01");
     assert!(duration(&V::Null).is_empty());
+}
+
+#[test]
+fn channel_links_from_both_sources() {
+    let direct = videos(
+        &json!({"videoRenderer":{"videoId":"v","ownerText":{"runs":[{"text":"Ruta","navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}}}]}}}),
+    );
+    assert_eq!(direct[0].channel_id, "UC1");
+    let page=map_api("channel","UC1",&json!({"author":"Ruta","description":"Perfil","latestVideos":[{"videoId":"v","authorId":"UC1","title":"Lago"}]})).unwrap();
+    let channel: ChannelInfo = serde_json::from_value(page).unwrap();
+    assert_eq!(channel.description, "Perfil");
+    assert_eq!(channel.videos[0].channel_id, "UC1");
+}
+#[test]
+fn reply_continuation_is_a_single_encoded_query_param() {
+    use std::io::Write;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut buf = [0; 2048];
+        let n = s.read(&mut buf).unwrap();
+        let line = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+        let body = r#"{"comments":[{"content":"ok"}],"continuation":"more"}"#;
+        write!(
+            s,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+        assert!(line.starts_with("get /api/v1/comments/id?continuation=a%2bb%26c "));
+    });
+    let result = replies(&base, "id", "a+b&c").unwrap();
+    assert_eq!(result["continuation"], "more");
+    worker.join().unwrap();
 }

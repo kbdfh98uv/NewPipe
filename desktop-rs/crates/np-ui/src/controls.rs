@@ -61,7 +61,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             page: None,
-            autoplay: true,
+            autoplay: false,
             cinema: false,
             mini: None,
             ambient: false,

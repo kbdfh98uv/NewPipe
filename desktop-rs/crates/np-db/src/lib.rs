@@ -88,6 +88,13 @@ impl Db {
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
+    pub fn subscribed(&self, url: &str) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE service_id=0 AND url=?1)",
+            [url],
+            |row| row.get(0),
+        )?)
+    }
     pub fn subscribe(&mut self, name: &str, url: &str, group: &str) -> Result<()> {
         let t = self.0.transaction()?;
         t.execute("INSERT OR IGNORE INTO subscriptions(service_id,name,url,notification_mode) VALUES(0,?1,?2,0)",(name,url))?;
