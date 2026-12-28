@@ -89,6 +89,29 @@ fn progress_accumulates_between_frames() {
     }
     assert_eq!((writes, saved), (2, 4.));
 }
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Ended,
+    Closed,
+    Failed(i32),
+}
+/// `mpv_end_file_reason` from mpv/client.h. STOP and REDIRECT are not final.
+pub fn end_file(reason: i32, error: i32) -> Option<Outcome> {
+    match reason {
+        0 => Some(Outcome::Ended),
+        3 => Some(Outcome::Closed),
+        4 => Some(Outcome::Failed(error)),
+        _ => None,
+    }
+}
+#[test]
+fn quit_is_not_end_of_file() {
+    assert_eq!(end_file(0, 0), Some(Outcome::Ended));
+    assert_eq!(end_file(3, 0), Some(Outcome::Closed));
+    assert_eq!(end_file(4, -13), Some(Outcome::Failed(-13)));
+    assert_eq!(end_file(2, 0), None);
+    assert_eq!(end_file(5, 0), None);
+}
 #[cfg(feature = "mpv")]
 mod native;
 #[cfg(feature = "mpv")]

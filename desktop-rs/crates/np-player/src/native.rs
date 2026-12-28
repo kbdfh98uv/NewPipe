@@ -181,7 +181,7 @@ impl Player {
         self.wake = Some(cb);
         Ok(())
     }
-    pub fn event(&self, timeout: f64) -> Result<Option<i32>, String> {
+    pub fn event(&self, timeout: f64) -> Result<Option<Outcome>, String> {
         unsafe {
             let wait = self
                 .lib
@@ -193,11 +193,11 @@ impl Player {
                 delay = 0.;
                 match e.id {
                     0 => return Ok(None),
-                    1 => return Ok(Some(0)),
+                    1 => return Ok(Some(Outcome::Closed)),
                     7 if !e.data.is_null() => {
                         let d = e.data.cast::<i32>();
-                        if *d != 2 {
-                            return Ok(Some(*d.add(1)));
+                        if let Some(outcome) = end_file(*d, *d.add(1)) {
+                            return Ok(Some(outcome));
                         }
                     }
                     _ => (),
@@ -211,13 +211,16 @@ impl Player {
             if let Some(pos) = self.property("time-pos").and_then(|s| s.parse().ok()) {
                 retry.position = pos
             }
-            if let Some(code) = self.event(1.)? {
-                if let Some(delay) = retry.delay(code) {
+            match self.event(1.)? {
+                Some(Outcome::Ended | Outcome::Closed) => return Ok(()),
+                Some(Outcome::Failed(code)) => {
+                    let Some(delay) = retry.delay(code) else {
+                        return check(code);
+                    };
                     std::thread::sleep(delay);
                     self.resume(retry.position)?
-                } else {
-                    return check(code);
                 }
+                None => (),
             }
         }
     }

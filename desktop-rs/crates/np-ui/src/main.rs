@@ -206,7 +206,7 @@ impl App {
             }
         }
         match p.event(0.) {
-            Ok(Some(code)) if code < 0 => {
+            Ok(Some(np_player::Outcome::Failed(code))) => {
                 // If a fresh URL never started, prefer an untried server to retrying that URL.
                 if self.candidate.is_some()
                     && self.pending.is_none()
@@ -237,13 +237,21 @@ impl App {
                     self.status = format!("Error de reproducción {code}")
                 }
             }
-            Ok(Some(0)) => {
+            Ok(Some(np_player::Outcome::Ended)) => {
                 self.status = "Fin de la reproducción".into();
                 let _ = self.db.progress(&self.current, Some(0));
                 if self.cursor + 1 < self.queue.len() {
                     self.cursor += 1;
                     self.request(ctx, "info", self.queue[self.cursor].clone())
                 }
+            }
+            Ok(Some(np_player::Outcome::Closed)) => {
+                // The mpv core is gone: keep the saved position and do not advance.
+                self.player = None;
+                self.reusable = false;
+                self.deadline = None;
+                self.candidate = None;
+                self.status = "Reproductor cerrado".into();
             }
             Err(e) => self.status = e,
             _ => (),
