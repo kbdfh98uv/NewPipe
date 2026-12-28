@@ -316,12 +316,15 @@ fn watch_reply(html: &str, id: &str) -> Reply {
 
 fn config_string(html: &str, key: &str) -> Option<String> {
     let marker = format!("\"{key}\"");
-    let (_, rest) = html.split_once(&marker)?;
-    let (_, value) = rest.split_once(':')?;
-    serde_json::Deserializer::from_str(value.trim_start())
-        .into_iter::<String>()
-        .next()?
-        .ok()
+    html.match_indices(marker.as_str())
+        .find_map(|(index, matched)| {
+            let rest = &html[index + matched.len()..];
+            let (_, value) = rest.split_once(':')?;
+            serde_json::Deserializer::from_str(value.trim_start())
+                .into_iter::<String>()
+                .next()?
+                .ok()
+        })
 }
 
 fn visitor_data(html: &str) -> Option<String> {
@@ -342,6 +345,9 @@ fn reads_visitor_data_and_api_key() {
     let spaced = r#"{"VISITOR_DATA" : "visitor", "INNERTUBE_API_KEY" : "key"}"#;
     assert_eq!(visitor_data(spaced).as_deref(), Some("visitor"));
     assert_eq!(innertube_api_key(spaced).as_deref(), Some("key"));
+    let mentioned = r#"var note = "\"VISITOR_DATA\":\"fake\""; ytcfg.set({"VISITOR_DATA":"real","INNERTUBE_API_KEY":"valid"});"#;
+    assert_eq!(visitor_data(mentioned).as_deref(), Some("real"));
+    assert_eq!(innertube_api_key(mentioned).as_deref(), Some("valid"));
 }
 #[test]
 fn youtube_http_errors_include_the_stage_and_status() {
