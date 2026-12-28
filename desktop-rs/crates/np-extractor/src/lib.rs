@@ -286,13 +286,20 @@ fn watch(id: &str) -> Reply {
         .header("Accept", "text/html,application/xhtml+xml")
         .header("Accept-Language", "es-419,es;q=0.9,en;q=0.8")
         .call()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| youtube_http_error("watch", e))?
         .body_mut()
         .with_config()
         .limit(8 << 20)
         .read_to_string()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| youtube_http_error("watch", e))?;
     watch_reply(&html, id)
+}
+
+fn youtube_http_error(stage: &str, error: ureq::Error) -> String {
+    match error {
+        ureq::Error::StatusCode(code) => format!("YouTube {stage} HTTP {code}"),
+        other => format!("YouTube {stage} · {other}"),
+    }
 }
 
 fn watch_reply(html: &str, id: &str) -> Reply {
@@ -337,6 +344,18 @@ fn reads_visitor_data_and_api_key() {
     assert_eq!(innertube_api_key(spaced).as_deref(), Some("key"));
 }
 #[test]
+fn youtube_http_errors_include_the_stage_and_status() {
+    assert_eq!(
+        youtube_http_error("player", ureq::Error::StatusCode(403)),
+        "YouTube player HTTP 403"
+    );
+    assert_eq!(
+        youtube_http_error("watch", ureq::Error::StatusCode(429)),
+        "YouTube watch HTTP 429"
+    );
+}
+
+#[test]
 fn visionos_player_payload() {
     let body = player_payload("abc", Some("visitor-token")).unwrap();
     assert_eq!(body["videoId"], "abc");
@@ -377,12 +396,12 @@ fn player(id: &str, visitor: Option<&str>, api_key: &str) -> Reply {
     }
     let v: V = request
         .send_json(&body)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| youtube_http_error("player", e))?
         .body_mut()
         .with_config()
         .limit(8 << 20)
         .read_json()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| youtube_http_error("player", e))?;
     player_reply(&v, id)
 }
 #[test]
