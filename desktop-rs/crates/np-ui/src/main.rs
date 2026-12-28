@@ -24,6 +24,8 @@ struct App {
     #[cfg(feature = "mpv")]
     opened_audio: bool,
     failed: bool,
+    /// The last feed request left subscriptions out.
+    feed_cut: bool,
     queue: Vec<String>,
     cursor: usize,
     #[cfg(feature = "mpv")]
@@ -98,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(feature = "mpv")]
                 opened_audio: false,
                 failed: false,
+                feed_cut: false,
                 queue: vec![],
                 cursor: 0,
                 #[cfg(feature = "mpv")]
@@ -392,6 +395,12 @@ impl App {
                 self.clear_query();
             }
             self.tab = 0;
+            if cmd == "feed" && self.feed_cut {
+                self.status = format!(
+                    "El feed incluye solo las primeras {} suscripciones",
+                    np_extractor::FEED_LIMIT
+                );
+            }
         }
         Ok(())
     }
@@ -490,6 +499,7 @@ impl App {
             if ui.button("Actualizar feed").clicked()
                 && let Ok(rows) = self.db.list(List::Subscriptions)
             {
+                self.feed_cut = rows.len() > np_extractor::FEED_LIMIT;
                 let ids = rows
                     .iter()
                     .filter_map(|(_, s)| s.rsplit('/').next())

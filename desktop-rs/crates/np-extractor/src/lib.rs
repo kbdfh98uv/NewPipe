@@ -507,10 +507,57 @@ fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str) -> Reply {
     }
     Err(errors.join(" · "))
 }
+pub const FEED_LIMIT: usize = 32;
+
+/// Newest first when every video has a date. Direct YouTube sends none,
+/// so there the channels take turns instead of appearing one after another.
+fn merge(channels: Vec<Vec<V>>) -> Vec<V> {
+    let dated = channels.iter().flatten().all(|v| !v["published"].is_null());
+    let longest = channels.iter().map(Vec::len).max().unwrap_or(0);
+    let mut channels: Vec<_> = channels.into_iter().map(Vec::into_iter).collect();
+    let mut items = Vec::new();
+    for _ in 0..longest {
+        items.extend(channels.iter_mut().filter_map(Iterator::next));
+    }
+    if dated {
+        items.sort_by_cached_key(|v| {
+            std::cmp::Reverse(
+                v["published"]
+                    .as_u64()
+                    .map(|n| format!("{n:020}"))
+                    .unwrap_or_else(|| string(&v["published"])),
+            )
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|v| seen.insert(string(&v["id"])));
+    items
+}
+#[test]
+fn feed_order() {
+    let ids = |v: Vec<V>| v.iter().map(|v| string(&v["id"])).collect::<String>();
+    let plain = |id: &str| json!({"id": id});
+    let dated = |id: &str, t: u64| json!({"id": id, "published": t});
+    assert_eq!(
+        ids(merge(vec![vec![plain("a"), plain("b")], vec![plain("c")]])),
+        "acb"
+    );
+    assert_eq!(
+        ids(merge(vec![
+            vec![dated("a", 3), dated("b", 1)],
+            vec![dated("c", 2)]
+        ])),
+        "acb"
+    );
+}
 impl Pool {
     pub fn feed(&self, ids: &str) -> Reply {
-        let mut items = Vec::new();
-        let ids: Vec<_> = ids.lines().filter(|s| !s.is_empty()).take(32).collect();
+        let mut channels = Vec::new();
+        let ids: Vec<_> = ids
+            .lines()
+            .filter(|s| !s.is_empty())
+            .take(FEED_LIMIT)
+            .collect();
         for pair in ids.chunks(2) {
             let jobs: Vec<_> = pair
                 .iter()
@@ -520,23 +567,14 @@ impl Pool {
                 if let Ok(Ok(v)) = job.recv()
                     && let Some(rows) = v["videos"].as_array()
                 {
-                    items.extend(rows.iter().take(10).cloned())
+                    channels.push(rows.iter().take(10).cloned().collect());
                 }
             }
         }
+        let items = merge(channels);
         if items.is_empty() {
             return Err("Feed vacío o no disponible".into());
         }
-        items.sort_by_cached_key(|v| {
-            std::cmp::Reverse(
-                v["published"]
-                    .as_u64()
-                    .map(|n| format!("{n:020}"))
-                    .unwrap_or_else(|| string(&v["published"])),
-            )
-        });
-        let mut seen = std::collections::HashSet::new();
-        items.retain(|v| seen.insert(string(&v["id"])));
         Ok(V::Array(items))
     }
 }
