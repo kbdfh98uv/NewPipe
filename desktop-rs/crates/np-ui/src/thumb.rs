@@ -53,7 +53,10 @@ fn prune(limit: u64) -> u64 {
 // its own visible tiles and scheduling another decode on every repaint.
 fn dimensions(mib: u8) -> (u32, u32) {
     let units = ((f64::from(mib) * 1048576. / (60. * 4. * 16. * 9.)).sqrt() as u32).clamp(1, 20);
- const MAX_THUMB_BYTES: usize = 2 << 20;
+    (units * 16, units * 9)
+}
+
+const MAX_THUMB_BYTES: usize = 2 << 20;
 const MAX_IMAGE_ALLOC: u64 = 16 << 20;
 
 fn decode(bytes: &[u8], size: (u32, u32)) -> Option<ColorImage> {
@@ -167,9 +170,6 @@ fn load(
     // Cache only verified images. A poisoned lock must not block display.
     store(path, &bytes, lock, max);
     Some(image)
-}usize],
-        &img,
-    ))
 }
 impl Cache {
     pub fn new(ctx: Context, s: &np_core::Settings) -> Self {
