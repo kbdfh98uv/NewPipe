@@ -232,7 +232,10 @@ fn settings_normalize_codec_preferences() {
     .unwrap();
 
     let settings = Settings::load(&path).unwrap();
-    assert_eq!(settings.hardware, ["av1", "h264", "vp9"]);
+    assert_eq!(
+        settings.hardware,
+        vec!["av1".to_owned(), "h264".to_owned(), "vp9".to_owned()]
+    );
     assert_eq!(settings.codec, "h264");
 
     fs::remove_file(path).unwrap();
