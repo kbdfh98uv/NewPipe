@@ -78,6 +78,11 @@ jobs:
           test -f target/package/portable
           cp -r target/package target/smoke
           cp tests/fixtures/room9.zip target/smoke/
+          for profile in nano potato normal; do
+            echo "profile=$profile" >>target/component-metrics.txt
+            NP_METRICS=1 NP_BENCH_PROFILE="$profile" target/smoke/np-ui --bench-ui >>target/component-metrics.txt
+          done
+          grep -q "frame=89" target/component-metrics.txt
           target/smoke/np-cli --help
           target/smoke/np-cli import-backup room9.zip
           target/smoke/np-cli export-backup roundtrip.zip
@@ -89,6 +94,12 @@ jobs:
             test -x target/package/np-ui
             tar czf desktop-linux.tar.gz -C target/package .
           fi
+      - uses: actions/upload-artifact@v4
+        if: env.PACKAGE == 'true'
+        with:
+          name: metrics-${{ matrix.target }}
+          path: desktop-rs/target/component-metrics.txt
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: env.PACKAGE == 'true'
         with:

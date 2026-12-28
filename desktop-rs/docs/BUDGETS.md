@@ -48,3 +48,29 @@ bash benchmarks/memory.sh "$PID" 60 > memoria.csv
 ```
 
 El segundo comando se ejecuta desde desktop-rs con el PID de la interfaz. La CPU se estima por intervalos de un segundo y el intercambio de páginas es acumulado de todo el sistema. Comparar ventana, controlador y secuencia equivalentes. Registrar RSS, PSS y memoria privada por separado. En un equipo de 1 GB probar una hora sin paginación sostenida, al menos 100 MiB disponibles, menos de 1 % de cuadros perdidos en archivo local y menos de 10 MiB de crecimiento privado entre ciclos 10 y 30. Repetir con aceleración real y sin NP_TEST_HEADLESS.
+
+## Banco de pruebas de VoltTube
+
+Desde desktop-rs, usar una compilación idéntica en cada comparación. En Linux hacen falta libmpv.so.2, ffmpeg con libx264, X11 o Xvfb y un controlador GL. Los vídeos sintéticos y el audio silencioso se generan fuera de la aplicación.
+
+```sh
+NP_METRICS=1 NP_BENCH_PROFILE=nano target/release/np-ui --bench-ui
+xvfb-run -a -s '-screen 0 1024x600x24' benchmarks/playback.sh | tee playback.log
+benchmarks/memory.sh "$PID" 60 > idle.csv
+benchmarks/graphics.sh "$PID"
+```
+
+En Windows ejecutar desde PowerShell con el PID de np-ui.
+
+```powershell
+$env:NP_METRICS='1'
+$env:NP_BENCH_PROFILE='nano'
+.\np-ui.exe --bench-ui
+.\benchmarks\memory.ps1 -ProcessId (Get-Process np-ui).Id -Seconds 60 | Export-Csv idle.csv -NoTypeInformation
+```
+
+Los artefactos metrics de Actions contienen instantáneas acumuladas por fase en tres perfiles, con 90 cuadros alternando 1024×600 y 1366×768. El ensayo usa egui sin ventana, sin red y sin GPU. Las diferencias incluyen el asignador, la carga de bibliotecas y el trabajo diferido. Los bytes de textura de egui representan tamaño lógico. GPU dedicada, memoria compartida y RSS pueden solaparse. Datos ausentes indican que el controlador o el sistema no informan el contador.
+
+playback.sh mide avance, descartes y hwdec-current durante diez segundos a cada resolución y compara 30 ciclos con y sin reutilización de mpv. NP_CYCLES=90 prolonga ambos ensayos. Se alternan dos rutas de audio externas y se verifica la ruta cargada. La alerta requiere crecimiento privado superior a 10 MiB desde el ciclo 10 y cuatro medias crecientes de cinco muestras al final. Repetir aislado y revisar Private_Dirty en Linux si cambió el número de procesos que comparten bibliotecas. Una alerta requiere investigación. Un resultado estable no descarta fugas pequeñas.
+
+En la primera ejecución con dos procesadores lógicos o menos se mantiene 480p incluso con mucha RAM, salvo que corresponda Nano. Los ajustes guardados tienen prioridad. En Nano el atlas empieza con un ancho máximo de 2048, las miniaturas pendientes fuera de pantalla se cancelan entre etapas y el demuxer anticipa seis segundos. Durante la reproducción en primer plano, con menos de 256, 128 o 64 MiB disponibles, la caché de texturas se recorta a 2, 1 o 0 MiB respectivamente. Una petición de red ya iniciada puede tardar hasta el timeout. El perfil de VA-API se consulta fuera del hilo gráfico en Linux. En Windows se aprende del decodificador que comunica mpv durante la reproducción. Confirmar siempre hwdec-current y los cuadros descartados en el equipo real.
