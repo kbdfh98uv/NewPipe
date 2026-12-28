@@ -277,11 +277,19 @@ pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Resul
     })));
     let context = Context::full(&rt).map_err(|e| e.to_string())?;
     let data = context
-        .with(|ctx| -> rquickjs::Result<String> {
+        .with(|ctx| -> rquickjs::Result<std::borrow::Cow<'_, str>> {
             ctx.eval::<(), _>(source)?;
             ctx.eval::<(), _>("if(globalThis.apiVersion!==1)throw Error('apiVersion')")?;
             let f: Function = ctx.globals().get(name)?;
-            f.call((cmd, arg))
+            // The stock mapResponse returns its argument. Preserve hot reload,
+            // but avoid converting that JS string back through an 8 MiB UTF-8 buffer.
+            let input = rquickjs::String::from_str(ctx.clone(), arg)?;
+            let mapped: rquickjs::String = f.call((cmd, input.clone()))?;
+            Ok(if mapped == input {
+                std::borrow::Cow::Borrowed(arg)
+            } else {
+                std::borrow::Cow::Owned(mapped.to_string()?)
+            })
         })
         .map_err(|e| format!("youtube.js: {e}"))?;
     drop(context);
@@ -356,12 +364,13 @@ fn watch_data(html: &str, id: &str) -> Reply {
         .match_indices("ytInitialPlayerResponse")
         .find_map(|(index, marker)| html[index + marker.len()..].trim_start().strip_prefix('='))
         .ok_or("La página no contiene datos públicos de reproducción.")?;
-    let v = serde_json::Deserializer::from_str(data)
-        .into_iter::<V>()
+    // Bound the JSON slice without materializing a second response tree.
+    let mut stream = serde_json::Deserializer::from_str(data).into_iter::<serde::de::IgnoredAny>();
+    stream
         .next()
         .ok_or("Faltan los datos del video.")?
         .map_err(|_| "Formato de página no compatible.")?;
-    player_reply(&v.to_string(), id)
+    player_reply(&data[..stream.byte_offset()], id)
 }
 
 fn player_reply(raw: &str, id: &str) -> Reply {
@@ -653,7 +662,14 @@ impl Pool {
         Ok(rx)
     }
 }
-fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Reply {
+fn invidious(
+    a: &ureq::Agent,
+    base: &str,
+    cmd: &str,
+    arg: &str,
+    page: u32,
+    metadata: bool,
+) -> Reply {
     let root = format!("{}/api/v1", base.trim_end_matches('/'));
     let id = arg
         .bytes()
@@ -679,7 +695,7 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Re
     if cmd == "comments" {
         return Err("Comentarios no disponibles".into());
     }
-    normalize_api(base, cmd, arg, v)
+    normalize_api(base, cmd, arg, v, metadata)
 }
 /// Continuations belong to the server that returned the parent thread.
 pub fn replies(base: &str, id: &str, token: &str) -> Reply {
@@ -752,7 +768,7 @@ fn read_api(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>, cmd: &str) 
     }
     body.read_json().map_err(|e| e.to_string())
 }
-fn normalize_api(base: &str, cmd: &str, arg: &str, v: V) -> Reply {
+fn normalize_api(base: &str, cmd: &str, arg: &str, v: V, metadata: bool) -> Reply {
     if cmd == "playlist" {
         return map_api("search", arg, &v["videos"]);
     }
@@ -772,7 +788,9 @@ fn normalize_api(base: &str, cmd: &str, arg: &str, v: V) -> Reply {
             }
         }
         let mut item = map_api(cmd, arg, &normalized)?;
-        item["metadata"] = normalized;
+        if metadata {
+            item["metadata"] = normalized;
+        }
         return Ok(item);
     }
     map_api(cmd, arg, &v)
@@ -798,11 +816,11 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
             data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"audioTrack":t["audioTrack"],"xtags":t["xtags"],"fps":t["fps"],"height":t["height"].as_u64().or_else(||["resolution","qualityLabel","size"].iter().find_map(|k|{let label=t[k].as_str()?.rsplit('x').next()?;label.split('p').next()?.parse::<u64>().ok()})),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
         }
         let details = json!({"videoId":v["videoId"],"author":v["author"],"title":v["title"],"authorId":v["authorId"],"channelId":v["channelId"],"thumbnail":v["thumbnail"]});
-        let item = json!(
-            info(&json!({"videoDetails":details,"streamingData":data,"captions":v["captions"],"cards":v["cards"]})).map_err(|e| e.to_string())?
-        );
-
-        return Ok(item);
+        let mut mapped = json!({"captions":v["captions"],"cards":v["cards"]});
+        mapped["videoDetails"] = details;
+        mapped["streamingData"] = data;
+        return serde_json::to_value(info(&mapped).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string());
     }
     let list = if cmd == "channel" {
         &v["latestVideos"]
@@ -817,6 +835,34 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
     })
 }
 #[test]
+fn small_player_reply_keeps_tracks_and_drops_metadata() {
+    let input = json!({"videoId":"v","title":"📺","hlsUrl":"/video.m3u8","recommendedVideos":[{"videoId":"r"}]});
+    let mut full = normalize_api("https://example.org", "info", "v", input.clone(), true).unwrap();
+    let small = normalize_api("https://example.org", "info", "v", input, false).unwrap();
+    assert!(full.as_object_mut().unwrap().remove("metadata").is_some());
+    assert_eq!(small, full);
+}
+#[test]
+fn mapped_response_preserves_input_and_edits() {
+    let path = std::env::temp_dir().join(format!("mapping-{}.js", std::process::id()));
+    let data = r#"{"test":"á 🌞"}"#;
+    for (body, expected) in [
+        ("return s", "á 🌞"),
+        ("return s.replace('á','ok')", "ok 🌞"),
+    ] {
+        std::fs::write(
+            &path,
+            format!("globalThis.apiVersion=1;function mapResponse(c,s){{{body}}}"),
+        )
+        .unwrap();
+        assert_eq!(
+            script("mapResponse", &path, "info", data).unwrap()["test"],
+            expected
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
 fn media_sources() {
     assert_eq!(info(&json!({"videoDetails":{"videoId":"a"},"streamingData":{"formats":[{"signatureCipher":"x"}]}})).unwrap_err(),MediaError::Unsupported);
     let m = map_api(
@@ -827,7 +873,7 @@ fn media_sources() {
     .unwrap();
     assert_eq!(m["tracks"].as_array().unwrap().len(), 2);
 }
-fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str) -> Reply {
+fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str, metadata: bool) -> Reply {
     let (cmd, p) = cmd.split_once(':').unwrap_or((cmd, "1"));
     let page = p.parse::<u32>().unwrap_or(1).clamp(1, 1000);
     let mut errors = Vec::with_capacity(3);
@@ -835,7 +881,7 @@ fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str) -> Reply {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err("URL de instancia no válida".into());
         }
-        match invidious(a, url, cmd, arg, page) {
+        match invidious(a, url, cmd, arg, page, metadata) {
             Ok(mut v) => {
                 if v.is_object() {
                     v["instance"] = json!(url)
@@ -977,12 +1023,26 @@ pub fn fetch(base: &str, cmd: &str, arg: &str) -> Reply {
     if base.is_empty() {
         request(agent(), cmd, arg)
     } else {
-        providers(agent(), base, cmd, arg)
+        providers(agent(), base, cmd, arg, true)
+    }
+}
+/// Skip retaining the raw API response when only playback data is needed.
+pub fn playback(base: &str, id: &str) -> Reply {
+    if base.is_empty() {
+        request(agent(), "info", id)
+    } else {
+        providers(agent(), base, "info", id, false)
     }
 }
 /// Only for the built-in automatic playback route. Explicit instances
 /// and manual retries must never send their IDs to another provider.
 pub fn automatic_video(bases: &str, id: &str) -> Reply {
+    automatic(bases, id, true)
+}
+pub fn automatic_playback(bases: &str, id: &str) -> Reply {
+    automatic(bases, id, false)
+}
+fn automatic(bases: &str, id: &str, metadata: bool) -> Reply {
     if (!bases.is_empty() && !bases.split(',').all(|url| PUBLIC.contains(&url)))
         || id.is_empty()
         || !id
@@ -994,11 +1054,11 @@ pub fn automatic_video(bases: &str, id: &str) -> Reply {
     if bases.is_empty() {
         return watch(id).map_err(|e| format!("YouTube directo · {e}"));
     }
-    resolve_video(bases, id, || watch(id))
+    resolve_video(bases, id, metadata, || watch(id))
 }
 
-fn resolve_video(bases: &str, id: &str, direct: impl FnOnce() -> Reply) -> Reply {
-    providers(agent(), bases, "info", id).or_else(|errors| {
+fn resolve_video(bases: &str, id: &str, metadata: bool, direct: impl FnOnce() -> Reply) -> Reply {
+    providers(agent(), bases, "info", id, metadata).or_else(|errors| {
         direct().map_err(|reason| {
             format!(
                 "No se pudo reproducir el video. Invidious · {errors}\nYouTube directo · {}",
@@ -1032,14 +1092,14 @@ fn after_public_servers_fail() {
             .unwrap();
         }
     });
-    let first = resolve_video(&format!("{url},{url},{url}"), "abc", || {
+    let first = resolve_video(&format!("{url},{url},{url}"), "abc",false, || {
         watch_data(r#"var ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"url":"https://example.org/test.mp4"}]}};"#,"abc")
     })
     .unwrap();
     assert_eq!(first["tracks"][0]["url"], "https://example.org/test.mp4");
-    let err = resolve_video(&url, "abc", || Err("UNPLAYABLE".into())).unwrap_err();
+    let err = resolve_video(&url, "abc", false, || Err("UNPLAYABLE".into())).unwrap_err();
     assert!(err.contains("HTTP 403") && err.contains("UNPLAYABLE"));
-    let good = resolve_video(&url, "abc", || panic!("unnecessary direct request")).unwrap();
+    let good = resolve_video(&url, "abc", false, || panic!("unnecessary direct request")).unwrap();
     assert_eq!(good["instance"], url);
     worker.join().unwrap();
     assert!(automatic_video(&url, "abc").is_err());

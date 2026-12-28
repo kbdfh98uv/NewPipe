@@ -8,6 +8,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum List {
     Subscriptions,
     Groups,
@@ -91,6 +92,14 @@ impl Db {
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?)
+    }
+    /// Local writes and external backup restores use separate SQLite counters.
+    pub fn revision(&self) -> Result<(u64, i64)> {
+        let version = self
+            .0
+            .prepare_cached("PRAGMA data_version")?
+            .query_row([], |row| row.get(0))?;
+        Ok((self.0.total_changes(), version))
     }
     pub fn subscribed(&self, url: &str) -> Result<bool> {
         Ok(self.0.query_row(
@@ -294,9 +303,10 @@ pub fn feed_cache(value: Option<&str>) -> Result<String> {
 impl Db {
     pub fn progress(&self, url: &str, ms: Option<i64>) -> Result<i64> {
         if let Some(n) = ms {
-            self.0.execute("INSERT OR REPLACE INTO stream_state(stream_id,progress_time) SELECT uid,?2 FROM streams WHERE service_id=0 AND url=?1",(url,n))?;
+            let written=self.0.prepare_cached("INSERT OR REPLACE INTO stream_state(stream_id,progress_time) SELECT uid,?2 FROM streams WHERE service_id=0 AND url=?1")?.execute((url,n))?;
+            return Ok(if written == 0 { 0 } else { n });
         }
-        Ok(self.0.query_row("SELECT coalesce(max(progress_time),0) FROM stream_state JOIN streams ON uid=stream_id WHERE service_id=0 AND url=?1",[url],|r|r.get(0))?)
+        Ok(self.0.prepare_cached("SELECT coalesce(max(progress_time),0) FROM stream_state JOIN streams ON uid=stream_id WHERE service_id=0 AND url=?1")?.query_row([url],|r|r.get(0))?)
     }
 }
 #[test]
@@ -309,5 +319,23 @@ fn bounded_subscription_pages() -> Result<()> {
     let last = db.page(List::Subscriptions, 32, 32)?;
     assert_eq!((first.len(), last.len()), (32, 8));
     assert_eq!([first, last].concat(), db.list(List::Subscriptions)?);
+    Ok(())
+}
+
+#[test]
+fn pages_see_both_connections_and_progress_reads_back() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("test.db");
+    let mut first = Db::open(&file)?;
+    let mut other = Db::open(&file)?;
+    let initial = first.revision()?;
+    assert_eq!(first.progress("test", Some(123))?, 0);
+    first.record("Video", "test", None)?;
+    assert_ne!(first.revision()?, initial);
+    assert_eq!(first.progress("test", Some(123))?, 123);
+    assert_eq!(first.progress("test", None)?, 123);
+    let before = first.revision()?;
+    other.subscribe("x", "y", "")?;
+    assert_ne!(first.revision()?, before);
     Ok(())
 }

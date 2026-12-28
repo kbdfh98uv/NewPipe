@@ -30,6 +30,12 @@ fn append_queue(queue: &mut Vec<String>, cursor: &mut usize, id: String) {
     *cursor = queue.len();
     queue.push(id);
 }
+struct LibraryPage {
+    list: List,
+    index: usize,
+    revision: (u64, i64),
+    rows: Vec<(String, String)>,
+}
 struct App {
     sized: bool,
     video_title: String,
@@ -60,6 +66,7 @@ struct App {
     last: Option<(String, String)>,
     page: u32,
     library_pages: [usize; 4],
+    visible_pages: [Option<LibraryPage>; 2],
     backup: String,
     confirm: Option<bool>,
     active: String,
@@ -182,6 +189,7 @@ impl App {
             last: None,
             page: 1,
             library_pages: [0; 4],
+            visible_pages: [None, None],
             backup: "newpipe.zip".into(),
             confirm: None,
             active: String::new(),
@@ -302,7 +310,7 @@ impl App {
             })
         {
             let mut state = player::State::read(p);
-            if !state.paused && p.property("paused-for-cache").as_deref() == Some("yes") {
+            if !state.paused && p.flag(c"paused-for-cache") == Some(true) {
                 self.buffering_since.get_or_insert(now);
             } else {
                 self.buffering_since = None;
@@ -505,20 +513,18 @@ impl App {
                 let r = (|| {
                     if cmd != "feed" {
                         let mut v = if automatic {
-                            np_extractor::automatic_video(&instance, &arg)?
+                            np_extractor::automatic_playback(&instance, &arg)?
+                        } else if cmd == "info" {
+                            np_extractor::playback(&instance, &arg)?
                         } else {
                             np_extractor::fetch(&instance, &cmd, &arg)?
                         };
-                        if cmd == "info"
+                        if automatic
                             && let Some(obj) = v.as_object_mut()
+                            && let Some(server) = obj.get("instance").and_then(|s| s.as_str())
+                            && let Some(rest) = remaining(&instance, server)
                         {
-                            obj.remove("metadata");
-                            if automatic
-                                && let Some(server) = obj.get("instance").and_then(|s| s.as_str())
-                                && let Some(rest) = remaining(&instance, server)
-                            {
-                                obj.insert("_remaining".into(), serde_json::Value::String(rest));
-                            }
+                            obj.insert("_remaining".into(), serde_json::Value::String(rest));
                         }
                         return Ok(v);
                     }
@@ -703,11 +709,7 @@ impl App {
         self.current = current;
         self.retry.position = seconds;
         self.saved = seconds;
-        if let Err(error) = self.db.record(
-            &item.title,
-            &format!("https://www.youtube.com/watch?v={}", item.id),
-            None,
-        ) {
+        if let Err(error) = self.db.record(&item.title, &self.current, None) {
             self.status = format!("{} · Historial no guardado: {error}", item.title);
         }
         Ok(())
@@ -806,38 +808,67 @@ impl App {
             });
         }
         const SIZE: usize = 32;
+        let revision = match self.db.revision() {
+            Ok(rev) => rev,
+            Err(e) => {
+                self.status = e.to_string();
+                return;
+            }
+        };
+        let mut request = None;
         for (index, (title, list)) in lists.into_iter().enumerate() {
             let page = &mut self.library_pages[index + if subs { 0 } else { 2 }];
             ui.heading(title);
-            match self.db.page(list, *page * SIZE, SIZE + 1) {
-                Ok(mut rows) => {
-                    if *page > 0 || rows.len() > SIZE {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(*page > 0, egui::Button::new("Anterior"))
-                                .clicked()
-                            {
-                                *page -= 1;
-                            }
-                            ui.label(format!("Página {}", *page + 1));
-                            if ui
-                                .add_enabled(rows.len() > SIZE, egui::Button::new("Siguiente"))
-                                .clicked()
-                            {
-                                *page += 1;
-                            }
-                        });
+            let slot = &mut self.visible_pages[index];
+            if slot
+                .as_ref()
+                .is_none_or(|p| p.list != list || p.index != *page || p.revision != revision)
+            {
+                match self.db.page(list, *page * SIZE, SIZE + 1) {
+                    Ok(rows) => {
+                        *slot = Some(LibraryPage {
+                            list,
+                            index: *page,
+                            revision,
+                            rows,
+                        })
                     }
-                    rows.truncate(SIZE);
-                    for (name, url) in rows {
-                        if ui.button(name).clicked() && !url.is_empty() {
-                            let id = url.rsplit(['=', '/']).next().unwrap_or("").to_string();
-                            self.request(ui.ctx(), if subs { "channel" } else { "info" }, id)
-                        }
+                    Err(e) => {
+                        self.status = e.to_string();
+                        *slot = None;
+                        continue;
                     }
                 }
-                Err(e) => self.status = e.to_string(),
             }
+            if let Some(cached) = slot {
+                let rows = &cached.rows;
+                if *page > 0 || rows.len() > SIZE {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(*page > 0, egui::Button::new("Anterior"))
+                            .clicked()
+                        {
+                            *page -= 1;
+                        }
+                        ui.label(format!("Página {}", *page + 1));
+                        if ui
+                            .add_enabled(rows.len() > SIZE, egui::Button::new("Siguiente"))
+                            .clicked()
+                        {
+                            *page += 1;
+                        }
+                    });
+                }
+                for (name, url) in rows.iter().take(SIZE) {
+                    if ui.button(name).clicked() && !url.is_empty() {
+                        let id = url.rsplit(['=', '/']).next().unwrap_or("").to_string();
+                        request = Some(id);
+                    }
+                }
+            }
+        }
+        if let Some(id) = request {
+            self.request(ui.ctx(), if subs { "channel" } else { "info" }, id);
         }
     }
     fn settings(&mut self, ui: &mut Ui) {
@@ -1108,6 +1139,9 @@ impl eframe::App for App {
                     s.place(rect)
                 }
             });
+        if !matches!(self.tab, 1 | 2) {
+            self.visible_pages = [None, None];
+        }
         self.cache.finish_frame();
         if let Some(start) = self.start.take() {
             eprintln!("Primer cuadro UI listo {:?}", start.elapsed());
