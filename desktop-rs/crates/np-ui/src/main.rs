@@ -59,6 +59,7 @@ struct App {
     start: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
     player: Option<np_player::Player>,
+    #[cfg(feature = "mpv")]
     player_snapshot: Option<player::State>,
     #[cfg(feature = "mpv")]
     player_poll_at: Option<std::time::Instant>,
@@ -130,6 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 start,
                 #[cfg(feature = "mpv")]
                 player: None,
+                #[cfg(feature = "mpv")]
                 player_snapshot: None,
                 #[cfg(feature = "mpv")]
                 player_poll_at: None,
