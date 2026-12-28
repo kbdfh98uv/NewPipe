@@ -251,7 +251,7 @@ fn script_path() -> Result<std::path::PathBuf, String> {
 // Only deserialize the public JSON object. Never evaluate page scripts.
 fn watch_data(html: &str, id: &str) -> Reply {
     let data = html
-        .split_once("var ytInitialPlayerResponse")
+        .split_once("ytInitialPlayerResponse")
         .and_then(|(_, rest)| rest.trim_start().strip_prefix('='))
         .ok_or("La página no contiene datos públicos de reproducción.")?;
     let v = serde_json::Deserializer::from_str(data)
@@ -285,7 +285,7 @@ fn watch(id: &str) -> Reply {
         .map_err(|e| e.to_string())?
         .body_mut()
         .with_config()
-        .limit(4 << 20)
+        .limit(8 << 20)
         .read_to_string()
         .map_err(|e| e.to_string())?;
     watch_reply(&html, id)
@@ -390,6 +390,11 @@ fn watch_only_public_matches() {
     );
     assert!(watch_data(page, "xyz").is_err());
     assert!(watch_data("consent", "abc").is_err());
+    let unprefixed = r#"ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"streamingData":{"hlsManifestUrl":"https://example.org/live.m3u8"}};"#;
+    assert_eq!(
+        watch_data(unprefixed, "abc").unwrap()["tracks"][0]["url"],
+        "https://example.org/live.m3u8"
+    );
 
     // If InnerTube configuration is unavailable, keep the public page fallback.
     let public_page = r#"var ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"url":"https://example.org/video.mp4","mimeType":"video/mp4","height":360}]}};"#;
