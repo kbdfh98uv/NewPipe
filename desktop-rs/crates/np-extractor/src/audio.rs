@@ -21,7 +21,7 @@ fn field<'a>(bytes: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
     }
     None
 }
-fn tags(input: &str) -> Option<AudioRole> {
+fn tag(input: &str, requested: &str) -> Option<String> {
     if input.len() > 4096 {
         return None;
     }
@@ -42,17 +42,29 @@ fn tags(input: &str) -> Option<AudioRole> {
                 _ => (),
             }
         }
-        if key == "acont" {
-            return match value {
-                "original" => Some(AudioRole::Original),
-                "dubbed" | "dubbed-auto" | "descriptive" | "secondary" => {
-                    Some(AudioRole::Alternate)
-                }
-                _ => None,
-            };
+        if key == requested {
+            return Some(value.chars().take(70).collect());
         }
     }
     None
+}
+pub fn label(format: &Value) -> String {
+    let meta = &format["audioTrack"];
+    meta["displayName"]
+        .as_str()
+        .or_else(|| meta["id"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(70).collect())
+        .or_else(|| tag(format["xtags"].as_str()?, "lang"))
+        .unwrap_or_default()
+}
+fn tags(input: &str) -> Option<AudioRole> {
+    let value = tag(input, "acont")?;
+    match value.as_str() {
+        "original" => Some(AudioRole::Original),
+        "dubbed" | "dubbed-auto" | "descriptive" | "secondary" => Some(AudioRole::Alternate),
+        _ => None,
+    }
 }
 pub fn role(format: &Value) -> AudioRole {
     if let Some(role) = format["xtags"].as_str().and_then(tags) {

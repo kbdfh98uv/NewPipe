@@ -1,6 +1,22 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(target_os = "linux")]
 use x11_dl::xlib;
+// Make the embedded video transparent to input only. egui owns mouse gestures.
+#[cfg(target_os = "linux")]
+#[link(name = "libXext.so.6", kind = "dylib", modifiers = "+verbatim")]
+unsafe extern "C" {
+    fn XShapeCombineRectangles(
+        display: *mut xlib::Display,
+        win: xlib::Window,
+        kind: i32,
+        x: i32,
+        y: i32,
+        rectangles: *mut xlib::XRectangle,
+        n: i32,
+        op: i32,
+        order: i32,
+    );
+}
 pub struct Surface {
     pub id: u64,
     /// Last placement sent to the window system.
@@ -27,6 +43,8 @@ impl Surface {
                 return Err("XOpenDisplay".into());
             }
             let id = (x.XCreateSimpleWindow)(display, parent, 0, 0, 1, 1, 0, 0, 0);
+            // ShapeInput, ShapeSet with an empty region.
+            XShapeCombineRectangles(display, id, 2, 0, 0, std::ptr::null_mut(), 0, 0, 0);
             (x.XSync)(display, 0);
             Ok(Self {
                 id,
@@ -44,7 +62,7 @@ impl Surface {
                 0,
                 "STATIC\0".encode_utf16().collect::<Vec<_>>().as_ptr(),
                 std::ptr::null(),
-                0x46000000,
+                0x4e000000, // WS_DISABLED forwards pointer input to the parent HWND.
                 0,
                 0,
                 1,
@@ -61,6 +79,15 @@ impl Surface {
                 id: id as u64,
                 placed: Default::default(),
             })
+        }
+    }
+    /// Some X11 drivers leave the mpv child unmapped if its parent was
+    /// hidden during initialization. Do this once per file, never per frame.
+    #[cfg(target_os = "linux")]
+    pub fn show_video(&self) {
+        unsafe {
+            (self.x.XMapSubwindows)(self.display, self.id);
+            (self.x.XFlush)(self.display);
         }
     }
     pub fn place(&self, rect: Option<[i32; 4]>) {

@@ -5,6 +5,7 @@ type Handle = *mut c_void;
 type Destroy = unsafe extern "C" fn(Handle);
 type SetOptionString = unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> i32;
 type Initialize = unsafe extern "C" fn(Handle) -> i32;
+type AsyncCommand = unsafe extern "C" fn(Handle, u64, *const *const c_char) -> i32;
 type Command = unsafe extern "C" fn(Handle, *const *const c_char) -> i32;
 type GetPropertyString = unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char;
 type MpvFree = unsafe extern "C" fn(Handle);
@@ -24,6 +25,9 @@ pub struct Player {
     h: Handle,
     destroy: Destroy,
     command_fn: Command,
+    async_command: AsyncCommand,
+    loaded: std::cell::Cell<bool>,
+    subtitle_result: std::cell::Cell<Option<bool>>,
     get_property_string: GetPropertyString,
     free: MpvFree,
     set_wakeup_callback: SetWakeupCallback,
@@ -94,6 +98,7 @@ impl Player {
                 .get::<SetOptionString>(b"mpv_set_option_string")
                 .map_err(err)?;
             let initialize = *lib.get::<Initialize>(b"mpv_initialize").map_err(err)?;
+            let async_command = *lib.get::<AsyncCommand>(b"mpv_command_async").map_err(err)?;
             let command_fn = *lib.get::<Command>(b"mpv_command").map_err(err)?;
             let get_property_string = *lib
                 .get::<GetPropertyString>(b"mpv_get_property_string")
@@ -113,6 +118,9 @@ impl Player {
                 h,
                 destroy,
                 command_fn,
+                async_command,
+                loaded: Default::default(),
+                subtitle_result: Default::default(),
                 get_property_string,
                 free,
                 set_wakeup_callback,
@@ -217,6 +225,24 @@ impl Player {
         same_network_policy(&self.url, next_url)
     }
 
+    pub fn take_loaded(&self) -> bool {
+        self.loaded.take()
+    }
+    pub fn take_subtitle_result(&self) -> Option<bool> {
+        self.subtitle_result.take()
+    }
+    /// Network I/O must not block the egui thread. mpv copies the parameters.
+    pub fn add_subtitle(&self, url: &str) -> Result<(), String> {
+        let url = CString::new(url).map_err(err)?;
+        let args = [
+            c"sub-add".as_ptr(),
+            url.as_ptr(),
+            c"select".as_ptr(),
+            c"NewPipe".as_ptr(),
+            std::ptr::null(),
+        ];
+        unsafe { check((self.async_command)(self.h, 1, args.as_ptr())) }
+    }
     pub fn command(&self, args: &[&str]) -> Result<(), String> {
         let a = args
             .iter()
@@ -307,7 +333,9 @@ impl Player {
                     0 => return Ok(None),
                     1 => return Ok(Some(Outcome::Closed)),
                     // FILE_LOADED, PLAYBACK_RESTART (including seeks), PROPERTY_CHANGE.
+                    5 if e.userdata == 1 => self.subtitle_result.set(Some(e.error >= 0)),
                     8 => {
+                        self.loaded.set(true);
                         self.select_original()?;
                         self.changed.set(true);
                     }

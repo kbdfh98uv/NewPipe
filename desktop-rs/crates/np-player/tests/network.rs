@@ -45,6 +45,7 @@ fn reconnect_local() {
             mime: "audio/wav".into(),
             height: 0,
             bitrate: 0,
+            label: String::new(),
             role: Default::default(),
         }],
         None,
@@ -86,6 +87,7 @@ fn position_appears_once_loaded() {
         mime: "audio/wav".into(),
         height: 0,
         bitrate: 0,
+        label: String::new(),
         role: Default::default(),
     };
     let mut p = np_player::Player::open(&s, &[track], None).unwrap();
@@ -122,4 +124,21 @@ fn position_appears_once_loaded() {
             }
         }
     }
+
+    for (key, value) in [
+        ("loop-file", "inf"),
+        ("loop-file", "no"),
+        ("speed", "0.25"),
+        ("speed", "2"),
+        ("sub-font", "serif"),
+        ("sub-font-size", "48"),
+        ("sub-color", "#FFFFFFFF"),
+        ("sub-back-color", "#80000000"),
+    ] {
+        p.command(&["set", key, value])
+            .unwrap_or_else(|e| panic!("{key} {e}"));
+    }
+    p.command(&["af", "set", "lavfi=[dynaudnorm=f=150:g=5]"])
+        .unwrap();
+    p.command(&["af", "clr", ""]).unwrap();
 }

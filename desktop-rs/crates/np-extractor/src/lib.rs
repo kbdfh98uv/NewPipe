@@ -1,4 +1,5 @@
 mod audio;
+mod extras;
 use np_core::{ChannelInfo, StreamInfo, Track};
 use serde_json::{Value as V, json};
 use std::{
@@ -74,7 +75,7 @@ pub fn videos(v: &V) -> Vec<StreamInfo> {
                             .filter(|s| !s.is_empty())
                             .collect::<Vec<_>>()
                             .join(" · "),
-                            tracks: vec![],
+                            ..Default::default()
                         })
                     }
                 } else {
@@ -145,6 +146,7 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
                         .and_then(|h| h.try_into().ok())
                         .unwrap_or_default(),
                     bitrate: t["bitrate"].as_u64().unwrap_or_default(),
+                    label: audio::label(t),
                     role: audio::role(t),
                 })
             }
@@ -163,6 +165,7 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
                 mime: mime.into(),
                 height: 0,
                 bitrate: 0,
+                label: String::new(),
                 role: Default::default(),
             })
         }
@@ -187,14 +190,16 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
         }
         return Err(MediaError::Unsupported);
     }
-    Ok(StreamInfo {
+    let mut item = StreamInfo {
         id: id.into(),
         title: string(&d["title"]),
         author: string(&d["author"]),
         thumbnail: thumb(d),
         tracks,
         ..Default::default()
-    })
+    };
+    extras::read(v, &mut item);
+    Ok(item)
 }
 pub fn channel(id: &str, v: &V) -> ChannelInfo {
     ChannelInfo {
@@ -656,7 +661,7 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Re
         for key in ["hlsUrl", "dashUrl"] {
             absolute(&mut normalized[key], base)
         }
-        for key in ["adaptiveFormats", "formatStreams"] {
+        for key in ["adaptiveFormats", "formatStreams", "captions"] {
             if let Some(formats) = normalized[key].as_array_mut() {
                 for t in formats.iter_mut().filter(|t| t.is_object()) {
                     absolute(&mut t["url"], base)
@@ -688,7 +693,7 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
             data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"audioTrack":t["audioTrack"],"xtags":t["xtags"],"height":t["height"].as_u64().or_else(||["resolution","qualityLabel","size"].iter().find_map(|k|{let label=t[k].as_str()?.rsplit('x').next()?;label.split('p').next()?.parse::<u64>().ok()})),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
         }
         let mut item = json!(
-            info(&json!({"videoDetails":v,"streamingData":data})).map_err(|e| e.to_string())?
+            info(&json!({"videoDetails":v,"streamingData":data,"captions":v["captions"],"cards":v["cards"]})).map_err(|e| e.to_string())?
         );
         item["metadata"] = v.clone();
         return Ok(item);

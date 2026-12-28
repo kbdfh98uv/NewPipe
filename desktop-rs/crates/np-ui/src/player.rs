@@ -2,7 +2,7 @@
 //! Player screen. The video is a native child window that covers anything egui
 //! draws there, so every control lives below it.
 #![cfg_attr(not(feature = "mpv"), allow(dead_code))]
-use super::App;
+use super::{App, controls::Page};
 use eframe::egui::*;
 
 const ACCENT: Color32 = Color32::from_rgb(255, 45, 76);
@@ -23,6 +23,11 @@ enum Icon {
     Comments,
     Expand,
     Shrink,
+    Gear,
+    Mini,
+    Cinema,
+    Auto,
+    More,
 }
 
 enum Action {
@@ -38,6 +43,8 @@ enum Action {
     Audio,
     Comments,
     Full,
+    Mini,
+    Cinema,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -48,7 +55,6 @@ pub(super) struct State {
     pub(super) volume: f64,
     pub(super) paused: bool,
     pub(super) muted: bool,
-    pub(super) fast: bool,
 }
 
 fn parse_number(value: Option<String>) -> Option<f64> {
@@ -67,7 +73,6 @@ impl State {
             volume: number("volume").unwrap_or(100.).clamp(0., 130.),
             paused: player.property("pause").as_deref() == Some("yes"),
             muted: player.property("mute").as_deref() == Some("yes"),
-            fast: number("speed").is_some_and(|speed| speed > 1.),
         }
     }
 }
@@ -124,6 +129,43 @@ fn paint(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
         ));
     };
     match icon {
+        Icon::Gear => {
+            for a in 0..8 {
+                let v = Vec2::angled(a as f32 * std::f32::consts::FRAC_PI_4);
+                p.line_segment([c + v * 6., c + v * 10.], Stroke::new(3.2, color));
+            }
+            p.circle_stroke(c, 6., Stroke::new(3., color));
+            p.circle_filled(c, 1.8, color);
+        }
+        Icon::More => {
+            for y in [-6., 0., 6.] {
+                p.circle_filled(c + vec2(0., y), 1.8, color);
+            }
+        }
+        Icon::Cinema | Icon::Mini => {
+            p.rect_stroke(
+                Rect::from_center_size(c, vec2(21., 14.)),
+                2,
+                stroke,
+                StrokeKind::Inside,
+            );
+            if matches!(icon, Icon::Mini) {
+                p.rect_filled(
+                    Rect::from_center_size(c + vec2(3., 1.), vec2(9., 6.)),
+                    1,
+                    color,
+                );
+            }
+        }
+        Icon::Auto => {
+            p.rect_stroke(
+                Rect::from_center_size(c, vec2(26., 15.)),
+                8,
+                stroke,
+                StrokeKind::Inside,
+            );
+            triangle(p, c + vec2(1., 0.), 7., 8., color);
+        }
         Icon::Play => triangle(p, c + vec2(1.5, 0.), 13., 16., color),
         Icon::Pause => {
             bar(-4., 4., 15.);
@@ -285,7 +327,7 @@ impl App {
         let loaded = state.is_some();
         let state = state.unwrap_or_default();
         let area = ui.available_rect_before_wrap();
-        let byline = loaded && !self.full && area.height() > 400.;
+        let byline = loaded && !self.full && self.controls.mini.is_none() && area.height() > 400.;
         let video = Rect::from_min_max(
             area.min,
             pos2(
@@ -293,7 +335,35 @@ impl App {
                 (area.bottom() - if byline { 174. } else { 108. }).max(area.top()),
             ),
         );
-        ui.allocate_rect(video, Sense::hover());
+        let response = ui.allocate_rect(video, Sense::click());
+        if loaded && response.secondary_clicked() {
+            self.controls.toggle(Page::ContextMenu);
+        }
+        if loaded && response.double_clicked() {
+            self.apply(&ctx, Action::Full);
+        }
+        if !loaded && response.clicked() && self.pending.is_none() {
+            self.jump(&ctx, self.cursor);
+        }
+        // Each click toggles pause, so the second click restores playback on fullscreen.
+        if loaded && response.clicked() {
+            self.apply(&ctx, Action::Pause);
+        }
+        let video = if loaded && self.controls.ambient && video.height() > 40. {
+            let tint = self
+                .queue
+                .get(self.cursor)
+                .and_then(|id| self.items.iter().find(|t| &t.id == id))
+                .and_then(|t| self.cache.accent(&t.thumbnail))
+                .unwrap_or(Color32::from_rgb(132, 103, 222));
+            for i in 0..10 {
+                ui.painter()
+                    .rect_filled(video.shrink(i as f32), 12, tint.gamma_multiply(0.065));
+            }
+            video.shrink(10.)
+        } else {
+            video
+        };
         ui.painter().rect_filled(video, 10, Color32::BLACK);
         let shows_video = loaded && !self.s.audio_only;
         if !shows_video && video.height() > 60. {
@@ -304,6 +374,8 @@ impl App {
                 Align2::CENTER_CENTER,
                 if loaded {
                     "Solo audio"
+                } else if self.queue.get(self.cursor).is_some() {
+                    "Hacé clic para volver a reproducir"
                 } else {
                     "Elegí un video para reproducir"
                 },
@@ -332,6 +404,8 @@ impl App {
                 {
                     ui.small(if self.buffering_since.is_some() {
                         "Cargando…"
+                    } else if self.controls.manual_audio() {
+                        "Audio manual"
                     } else {
                         match player.audio_role() {
                             np_core::AudioRole::Original => "Audio original",
@@ -345,16 +419,19 @@ impl App {
                 }
             }
         });
-        let wide = ui.available_width() >= 620.;
+        let width = ui.available_width();
+        let wide = width >= 430.;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            ui.add_enabled_ui(self.cursor > 0 && !self.queue.is_empty(), |ui| {
-                if icon_button(ui, Icon::Previous, "Anterior") {
-                    actions.push(Action::Previous);
-                }
-            });
+            if width >= 565. {
+                ui.add_enabled_ui(self.cursor > 0 && !self.queue.is_empty(), |ui| {
+                    if icon_button(ui, Icon::Previous, "Anterior") {
+                        actions.push(Action::Previous);
+                    }
+                });
+            }
             ui.add_enabled_ui(loaded, |ui| {
-                if icon_button(ui, Icon::Back, "Retroceder 5 s (←)") {
+                if width >= 800. && icon_button(ui, Icon::Back, "Retroceder 5 s (←)") {
                     actions.push(Action::Seek(-5.));
                 }
                 let (icon, tip) = if state.paused {
@@ -365,11 +442,11 @@ impl App {
                 if button(ui, tip, true, |p, c, color| paint(p, c, icon, color)) {
                     actions.push(Action::Pause);
                 }
-                if icon_button(ui, Icon::Forward, "Avanzar 5 s (→)") {
+                if width >= 800. && icon_button(ui, Icon::Forward, "Avanzar 5 s (→)") {
                     actions.push(Action::Seek(5.));
                 }
             });
-            ui.add_enabled_ui(self.cursor + 1 < self.queue.len(), |ui| {
+            ui.add_enabled_ui(self.next_item().is_some(), |ui| {
                 if icon_button(ui, Icon::Next, "Siguiente") {
                     actions.push(Action::Next);
                 }
@@ -385,7 +462,7 @@ impl App {
                 }
                 if wide {
                     let mut volume = state.volume;
-                    ui.spacing_mut().slider_width = 90.;
+                    ui.spacing_mut().slider_width = if width >= 660. { 90. } else { 60. };
                     if ui
                         .add(Slider::new(&mut volume, 0.0..=130.0).show_value(false))
                         .changed()
@@ -403,41 +480,64 @@ impl App {
                 if icon_button(ui, icon, tip) {
                     actions.push(Action::Full);
                 }
-                ui.add_enabled_ui(!self.queue.is_empty(), |ui| {
-                    if icon_button(ui, Icon::Comments, "Comentarios") {
-                        actions.push(Action::Comments);
+                if icon_button(ui, Icon::Mini, "Minirreproductor (I)") {
+                    actions.push(Action::Mini);
+                }
+                if width >= 465. && icon_button(ui, Icon::Cinema, "Modo cine (T)") {
+                    actions.push(Action::Cinema);
+                }
+                if loaded {
+                    if icon_button(ui, Icon::Gear, "Configuración") {
+                        self.controls.toggle(Page::Settings);
                     }
-                });
-                ui.add_enabled_ui(loaded, |ui| {
-                    let tint = self.s.audio_only;
-                    if button(ui, "Solo audio (A)", false, |p, c, color| {
-                        paint(p, c, Icon::Headphones, if tint { ACCENT } else { color })
+                    if icon_button(ui, Icon::More, "Más opciones · clic derecho") {
+                        self.controls.toggle(Page::ContextMenu);
+                    }
+                    if button(ui, "Reproducción automática", false, |p, c, color| {
+                        paint(
+                            p,
+                            c,
+                            Icon::Auto,
+                            if self.controls.autoplay {
+                                ACCENT
+                            } else {
+                                color
+                            },
+                        )
                     }) {
+                        self.controls.autoplay = !self.controls.autoplay;
+                    }
+                    if width >= 515.
+                        && button(ui, "Solo audio (A)", false, |p, c, color| {
+                            paint(
+                                p,
+                                c,
+                                Icon::Headphones,
+                                if self.s.audio_only { ACCENT } else { color },
+                            )
+                        })
+                    {
                         actions.push(Action::Audio);
                     }
-                    let text = if state.fast { "1,5×" } else { "1×" };
-                    if button(ui, "Velocidad (S)", false, |p, c, color| {
-                        p.text(
-                            c,
-                            Align2::CENTER_CENTER,
-                            text,
-                            FontId::proportional(13.),
-                            if state.fast { ACCENT } else { color },
-                        );
-                    }) {
-                        actions.push(Action::Speed);
+                    if width >= 605. && icon_button(ui, Icon::Comments, "Comentarios") {
+                        actions.push(Action::Comments);
                     }
-                });
+                }
             });
         });
 
         if !ctx.egui_wants_keyboard_input() {
             ui.input(|i| {
+                if self.controls.mini.is_some() && i.key_pressed(Key::Escape) {
+                    actions.push(Action::Mini);
+                }
                 if i.key_pressed(Key::F) || self.full && i.key_pressed(Key::Escape) {
                     actions.push(Action::Full);
                 }
                 if loaded {
                     for (key, action) in [
+                        (Key::I, Action::Mini),
+                        (Key::T, Action::Cinema),
                         (Key::Space, Action::Pause),
                         (Key::M, Action::Mute),
                         (Key::S, Action::Speed),
@@ -518,8 +618,18 @@ impl App {
                     self.jump(ctx, index);
                 }
             }
-            Action::Next => self.jump(ctx, self.cursor + 1),
+            Action::Next => self.next(ctx),
+            Action::Mini => self.mini(ctx),
+            Action::Cinema => {
+                self.controls.page = None;
+                if self.controls.mini.is_some() {
+                    self.mini(ctx);
+                }
+                self.controls.cinema = !self.controls.cinema;
+            }
             Action::Comments => {
+                self.controls.page = None;
+                self.controls.cinema = false;
                 if self.comments.open {
                     self.comments.open = false;
                 } else {
@@ -527,12 +637,18 @@ impl App {
                 }
             }
             Action::Full => {
+                if self.controls.mini.is_some() {
+                    self.mini(ctx);
+                }
                 self.full = !self.full;
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.full));
             }
             Action::Pause => self.mpv(&["cycle", "pause"]),
             Action::Mute => self.mpv(&["cycle", "mute"]),
-            Action::Speed => self.mpv(&["cycle-values", "speed", "1.5", "1"]),
+            Action::Speed => {
+                self.controls.speed = if self.controls.speed == 1. { 1.5 } else { 1. };
+                self.mpv(&["set", "speed", &self.controls.speed.to_string()]);
+            }
             Action::Seek(by) => self.mpv(&["seek", &by.to_string()]),
             Action::SeekTo(to) => self.mpv(&["seek", &to.to_string(), "absolute"]),
             Action::Volume(to) => self.mpv(&["set", "volume", &to.to_string()]),
@@ -554,7 +670,7 @@ impl App {
         }
     }
 
-    fn mpv(&mut self, args: &[&str]) {
+    pub(super) fn mpv(&mut self, args: &[&str]) {
         #[cfg(feature = "mpv")]
         {
             if let Some(p) = &self.player

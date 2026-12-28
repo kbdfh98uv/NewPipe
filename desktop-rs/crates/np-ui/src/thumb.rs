@@ -1,4 +1,4 @@
-use eframe::egui::{ColorImage, Context, TextureHandle, Ui};
+use eframe::egui::{Color32, ColorImage, Context, TextureHandle, Ui};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
@@ -15,7 +15,7 @@ pub struct Cache {
     pending: HashSet<String>,
     failed: HashMap<String, Instant>,
     failed_order: VecDeque<String>,
-    textures: VecDeque<(String, TextureHandle)>,
+    textures: VecDeque<(String, TextureHandle, Color32)>,
     pub bytes: usize,
     cap: usize,
     disk: Arc<Mutex<u64>>,
@@ -265,19 +265,36 @@ impl Cache {
                     continue;
                 }
                 while self.bytes + cost > self.cap {
-                    if let Some((_, old)) = self.textures.pop_front() {
+                    if let Some((_, old, _)) = self.textures.pop_front() {
                         self.bytes -= old.byte_size()
                     } else {
                         break;
                     }
                 }
                 self.bytes += cost;
-                self.textures
-                    .push_back((url, ctx.load_texture("thumb", img, Default::default())));
+                let accent = img
+                    .pixels()
+                    .iter()
+                    .step_by(179)
+                    .copied()
+                    .max_by_key(|p| {
+                        let rgb = [p.r(), p.g(), p.b()];
+                        rgb.iter().max().copied().unwrap_or_default()
+                            - rgb.iter().min().copied().unwrap_or_default()
+                    })
+                    .unwrap_or(Color32::GRAY);
+                self.textures.push_back((
+                    url,
+                    ctx.load_texture("thumb", img, Default::default()),
+                    accent,
+                ));
             } else {
                 self.remember_failure(url);
             }
         }
+    }
+    pub fn accent(&self, url: &str) -> Option<Color32> {
+        self.textures.iter().find(|t| t.0 == url).map(|t| t.2)
     }
     pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) {
         if self.cap == 0 || !supported_thumbnail_url(url) {

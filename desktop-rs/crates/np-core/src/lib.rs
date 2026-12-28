@@ -47,7 +47,7 @@ fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct StreamInfo {
     pub id: String,
     pub title: String,
@@ -59,6 +59,18 @@ pub struct StreamInfo {
     #[serde(default)]
     pub detail: String,
     pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captions: Vec<Caption>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub translations: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<(u64, String)>,
+}
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Caption {
+    pub label: String,
+    pub url: String,
+    pub translatable: bool,
 }
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AudioRole {
@@ -67,7 +79,7 @@ pub enum AudioRole {
     #[default]
     Unknown,
 }
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Track {
     pub url: String,
     pub mime: String,
@@ -75,6 +87,8 @@ pub struct Track {
     pub bitrate: u64,
     #[serde(default)]
     pub role: AudioRole,
+    #[serde(default)]
+    pub label: String,
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct ChannelInfo {
@@ -92,7 +106,7 @@ pub struct Comment {
     pub author: String,
     pub text: String,
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 #[serde(default)]
 pub struct Settings {
     pub instance: String,

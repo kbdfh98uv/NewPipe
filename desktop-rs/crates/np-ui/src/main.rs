@@ -3,6 +3,7 @@ use np_core::{Settings, StreamInfo};
 use np_db::{Db, List};
 use std::{path::Path, sync::mpsc};
 mod browse;
+mod controls;
 mod player;
 #[cfg(feature = "mpv")]
 mod surface;
@@ -98,6 +99,7 @@ struct App {
     items: Vec<StreamInfo>,
     pending: Option<(String, mpsc::Receiver<Reply>)>,
     full: bool,
+    controls: controls::Controls,
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--bench-ui")) {
@@ -117,7 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             renderer: eframe::Renderer::Glow,
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1152., 780.])
-                .with_min_inner_size([390., 420.]),
+                .with_min_inner_size([390., 260.]),
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -200,6 +202,7 @@ impl App {
             items: vec![],
             pending: None,
             full: false,
+            controls: Default::default(),
         })
     }
 
@@ -260,6 +263,7 @@ impl App {
             } else {
                 self.buffering_since = None;
             }
+            self.controls.sound = Some((state.volume, state.muted));
             // A seek leaves no position for a moment; keep showing the last one.
             state.position = state
                 .position
@@ -267,7 +271,17 @@ impl App {
             self.player_snapshot = Some(state);
             self.player_poll_at = Some(now);
         }
+        if p.take_loaded() {
+            #[cfg(target_os = "linux")]
+            if let Some(surface) = &self.surface {
+                surface.show_video();
+            }
+            if let Err(e) = self.controls.on_load(p) {
+                self.status = e;
+            }
+        }
         if let Some(state) = self.player_snapshot {
+            self.controls.tick(p, state.position.unwrap_or_default());
             if let Some(pos) = state.position {
                 if pos > 0.
                     && let Some(server) = self.candidate.take()
@@ -375,7 +389,12 @@ impl App {
                 self.reusable = false;
                 self.player_snapshot = None;
                 self.player_poll_at = None;
-                self.jump(ctx, self.cursor + 1);
+                self.controls.page = None;
+                if self.controls.autoplay && self.next_item().is_some() {
+                    self.next(ctx);
+                } else if self.controls.mini.is_some() {
+                    self.mini(ctx);
+                }
             }
             Ok(Some(np_player::Outcome::Closed)) => {
                 // The mpv core is gone: keep the saved position and do not advance.
@@ -507,7 +526,8 @@ impl App {
             {
                 self.next_servers = rest.map(|servers| (item.id.clone(), servers));
             }
-            self.play(frame, item)?;
+            self.play(frame, item.clone())?;
+            self.controls.new_item(item);
             if let Some(index) = jump.filter(|&index| self.queue.get(index) == Some(&id)) {
                 self.cursor = index;
             } else if self.queue.get(self.cursor) != Some(&id) {
@@ -577,6 +597,10 @@ impl App {
                 wid,
                 seconds,
             )?);
+            if let Some((volume, muted)) = self.controls.sound {
+                self.mpv(&["set", "volume", &volume.to_string()]);
+                self.mpv(&["set", "mute", if muted { "yes" } else { "no" }]);
+            }
             self.reusable = audio.is_none() && !self.s.audio_only;
         }
         self.buffering_since = None;
@@ -806,6 +830,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
 
         self.cache.drain(&ctx);
+        self.check_timer(&ctx);
         #[cfg(feature = "mpv")]
         self.events(&ctx, frame);
         if let Err(e) = self.receive(frame) {
@@ -816,7 +841,10 @@ impl eframe::App for App {
         if focus {
             self.tab = 0
         }
-        let immersive = self.full && self.tab == 3;
+        if self.tab != 3 && self.controls.mini.is_some() {
+            self.mini(&ctx);
+        }
+        let immersive = (self.full || self.controls.mini.is_some()) && self.tab == 3;
         let desktop = ui.available_width() >= 900.;
         if !immersive && !desktop {
             egui::Panel::bottom("navigation")

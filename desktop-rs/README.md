@@ -7,7 +7,7 @@ Prototipo nativo GPL-3.0-or-later. egui/eframe con glow y libmpv API 2 por carga
 Usar una sesión X11 o XWayland. Instalar también el controlador VA-API adecuado para la GPU.
 
 ```bash
-sudo pacman -S --needed base-devel git rust cmake mpv libxkbcommon libglvnd libx11 libxcursor libxi libxrandr libva-utils
+sudo pacman -S --needed base-devel git rust cmake mpv libxkbcommon libglvnd libx11 libxext libxcursor libxi libxrandr libva-utils
 git clone --single-branch -b rust-desktop https://github.com/kbdfh98uv/NewPipe.git
 cd NewPipe/desktop-rs
 bash packaging/linux/build.sh
@@ -113,6 +113,15 @@ Los cambios de escritorio en `rust-desktop` ejecutan formato, Clippy y pruebas d
 Los paquetes de distribución usan LLVM PGO. Requieren Rust estable con el componente `llvm-tools-preview` de la misma versión del compilador. En Linux usar `rustup component add llvm-tools-preview` y `NP_PGO=1 NP_PORTABLE=1 bash packaging/linux/build.sh`. En Windows MSVC usar el mismo componente, ejecutar `bash packaging/pgo.sh` desde Git Bash y después `./packaging/windows/package.ps1 -MpvDll <ruta> -Portable -Built` en PowerShell. Los builds normales con Cargo siguen disponibles.
 
 El entrenamiento local no usa credenciales ni la biblioteca personal. `np-ui --bench-ui` ejecuta 90 cuadros de egui en memoria, con datos sintéticos de búsqueda, selección de pistas, biblioteca y comentarios. La CLI importa y vuelve a exportar una copia de prueba. El perfil de cada plataforma se usa solo para su segunda compilación. No instrumenta libmpv ni mide la GPU.
+
+### Opciones del reproductor
+
+- **Engranaje** abre el panel junto al video. En ventanas estrechas ocupa el área del reproductor hasta que lo cierres. La velocidad admite pasos de 0,05× entre 0,25× y 2×. El temporizador pausa la reproducción sin apagar la PC.
+- **Calidad automática** usa el perfil de bajo consumo y el límite de Ajustes. La selección manual permite superar ese límite para el video actual, hasta 4320p si está disponible. Cambiar una pista externa vuelve a abrir el medio en la posición actual si la fuente admite saltos. Los directos pueden volver al punto en vivo.
+- **Pista de audio** permite optar por otro idioma cuando está disponible. El siguiente video vuelve a priorizar el original. **Subtítulos** permite elegir pista, fuente, tamaño, color y fondo. La traducción solo aparece al seleccionar una pista traducible cuyo proveedor publique idiomas de destino. La solicitud se envía a ese proveedor.
+- **Volumen estable** usa el filtro de normalización de FFmpeg en mpv. **Iluminación cinemática** genera un halo estático con el color de la miniatura o un tono de reserva, sin leer los cuadros. Ambos están desactivados inicialmente. **Anotaciones** muestra el texto de las tarjetas temporizadas que entrega el proveedor, sin abrir enlaces.
+- **Clic derecho** sobre el video o **tres puntos** abre el bucle, las opciones para copiar el enlace, el segundo actual o el código de inserción, las estadísticas y la ayuda para recargar el video o bajar la calidad.
+- **I** alterna la ventana compacta siempre visible, **T** oculta las sugerencias y **F** alterna pantalla completa. El botón de reproducción automática en rojo activa el avance por la cola y luego por los resultados posteriores de la búsqueda. Al terminar la lista se detiene. Las preferencias del panel se mantienen durante la sesión.
 
 ### Reproducción y comentarios
 

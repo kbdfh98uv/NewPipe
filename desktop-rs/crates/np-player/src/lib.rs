@@ -254,6 +254,7 @@ fn preferences() {
         url: m.into(),
         height: h,
         bitrate: 1,
+        label: String::new(),
         role: Default::default(),
     };
     let t = [
@@ -321,6 +322,7 @@ fn caps() {
         url: m.into(),
         height: 720,
         bitrate: 1,
+        label: String::new(),
         role: Default::default(),
     });
     assert_eq!(select(&t, &s).unwrap().0, "vp9");
@@ -339,6 +341,7 @@ fn original_beats_dub_and_combined_video() {
         mime: mime.into(),
         height,
         bitrate,
+        label: String::new(),
         role,
     };
     let t = [

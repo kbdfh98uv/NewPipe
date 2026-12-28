@@ -302,7 +302,36 @@ impl App {
         }
     }
     pub fn watch(&mut self, ui: &mut Ui) -> Option<[i32; 4]> {
-        if !self.full && (!self.queue.is_empty() || !self.items.is_empty()) {
+        #[cfg(feature = "mpv")]
+        if self.controls.page.is_some() {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.controls.page = None;
+                return self.player_view(ui);
+            }
+            let frame = Frame::NONE
+                .fill(Color32::from_gray(31))
+                .inner_margin(14)
+                .corner_radius(14);
+            if ui.available_width() < 720. {
+                frame.show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.control_panel(ui)
+                });
+                return None;
+            }
+            Panel::right("player-menu")
+                .exact_size(320.)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(frame)
+                .show(ui, |ui| self.control_panel(ui));
+            return self.player_view(ui);
+        }
+        if !self.full
+            && self.controls.mini.is_none()
+            && !self.controls.cinema
+            && (!self.queue.is_empty() || !self.items.is_empty())
+        {
             if ui.available_width() >= 960. {
                 let width = (ui.available_width() * 0.32).clamp(340., 420.);
                 Panel::right("watch-side")
