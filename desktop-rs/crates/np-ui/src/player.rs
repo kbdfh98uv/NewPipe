@@ -284,15 +284,6 @@ impl App {
         let state = self.player_state();
         let loaded = state.is_some();
         let state = state.unwrap_or_default();
-        if loaded {
-            // Keep paused controls fresh at 1 Hz; active playback gets a smoother clock.
-            let interval = if state.paused {
-                std::time::Duration::from_secs(1)
-            } else {
-                std::time::Duration::from_millis(500)
-            };
-            ctx.request_repaint_after(interval);
-        }
         let area = ui.available_rect_before_wrap();
         let video = Rect::from_min_max(
             area.min,

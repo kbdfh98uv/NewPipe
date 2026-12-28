@@ -17,6 +17,7 @@ struct Event {
     userdata: u64,
     data: Handle,
 }
+type Observe = unsafe extern "C" fn(Handle, u64, *const c_char, i32) -> i32;
 type WaitEvent = unsafe extern "C" fn(Handle, f64) -> *const Event;
 
 pub struct Player {
@@ -27,6 +28,8 @@ pub struct Player {
     free: MpvFree,
     set_wakeup_callback: SetWakeupCallback,
     wait_event: WaitEvent,
+    observe: Observe,
+    changed: std::cell::Cell<bool>,
     url: String,
     wake: Option<Box<Box<dyn Fn() + Send + Sync>>>,
     // Keep the DLL loaded until every player field has been dropped.
@@ -100,6 +103,7 @@ impl Player {
                 .map_err(err)?;
             let wait_event = *lib.get::<WaitEvent>(b"mpv_wait_event").map_err(err)?;
 
+            let observe = *lib.get::<Observe>(b"mpv_observe_property").map_err(err)?;
             let h = create();
             if h.is_null() {
                 return Err("mpv_create".into());
@@ -112,6 +116,8 @@ impl Player {
                 free,
                 set_wakeup_callback,
                 wait_event,
+                observe,
+                changed: Default::default(),
                 url: url.into(),
                 wake: None,
                 _lib: lib,
@@ -208,6 +214,11 @@ impl Player {
         if self.wake.is_some() {
             return Ok(());
         }
+        // MPV_FORMAT_NONE only signals changes. Never subscribe to time-pos
+        // since that could wake the UI for every decoded frame.
+        for key in [c"pause", c"mute", c"speed", c"volume", c"duration"] {
+            check(unsafe { (self.observe)(self.h, 1, key.as_ptr(), 0) })?;
+        }
         let mut cb: Box<Box<dyn Fn() + Send + Sync>> = Box::new(Box::new(f));
         // Stable callback storage remains alive through terminate_destroy.
         unsafe {
@@ -219,6 +230,9 @@ impl Player {
         }
         self.wake = Some(cb);
         Ok(())
+    }
+    pub fn take_controls_changed(&self) -> bool {
+        self.changed.replace(false)
     }
     pub fn event(&self, timeout: f64) -> Result<Option<Outcome>, String> {
         unsafe {
@@ -233,6 +247,8 @@ impl Player {
                 match e.id {
                     0 => return Ok(None),
                     1 => return Ok(Some(Outcome::Closed)),
+                    // FILE_LOADED, PLAYBACK_RESTART (including seeks), PROPERTY_CHANGE.
+                    8 | 21 | 22 => self.changed.set(true),
                     7 if !e.data.is_null() => {
                         let d = e.data.cast::<i32>();
                         if let Some(outcome) = end_file(*d, *d.add(1)) {

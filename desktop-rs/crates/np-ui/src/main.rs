@@ -215,10 +215,18 @@ impl App {
                 self.status = e
             }
         }
+        let event = p.event(0.);
         let now = std::time::Instant::now();
-        if self
-            .player_poll_at
-            .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_millis(500))
+        let tick = if self.tab == 3 {
+            std::time::Duration::from_millis(500)
+        } else {
+            std::time::Duration::from_secs(2)
+        };
+        if p.take_controls_changed()
+            || self.player_poll_at.is_none_or(|last| {
+                self.player_snapshot.is_some_and(|state| !state.paused)
+                    && now.duration_since(last) >= tick
+            })
         {
             let mut state = player::State::read(p);
             // A seek leaves no position for a moment; keep showing the last one.
@@ -244,7 +252,7 @@ impl App {
                 self.retry.position = pos;
             }
             if !state.paused {
-                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                ctx.request_repaint_after(tick);
             }
         }
         if self
@@ -264,7 +272,7 @@ impl App {
                 let _ = self.s.save(CONFIG.as_ref());
             }
         }
-        match p.event(0.) {
+        match event {
             Ok(Some(np_player::Outcome::Failed(code))) => {
                 // If a fresh URL never started, prefer an untried server to retrying that URL.
                 if self.candidate.is_some()
@@ -292,6 +300,9 @@ impl App {
                             Err(e) => self.status = e,
                         }
                     }
+                    self.player = None;
+                    self.player_snapshot = None;
+                    self.reusable = false;
                     self.failed = true;
                     self.status = format!("Error de reproducción {code}")
                 }
@@ -299,7 +310,9 @@ impl App {
             Ok(Some(np_player::Outcome::Ended)) => {
                 self.status = "Fin de la reproducción".into();
                 let _ = self.db.progress(&self.current, Some(0));
-                // The cached position would write the progress back.
+                // Release the idle decoder and stop scheduling progress updates.
+                self.player = None;
+                self.reusable = false;
                 self.player_snapshot = None;
                 self.player_poll_at = None;
                 self.jump(ctx, self.cursor + 1);
@@ -483,9 +496,6 @@ impl App {
     }
     #[cfg(feature = "mpv")]
     fn play(&mut self, frame: &eframe::Frame, item: StreamInfo) -> Result<(), String> {
-        self.player_snapshot = None;
-        self.player_poll_at = None;
-        self.player_diagnostics_at = None;
         let wid = if self.s.audio_only {
             None
         } else {
@@ -517,6 +527,7 @@ impl App {
             )?);
             self.reusable = audio.is_none() && !self.s.audio_only;
         }
+        self.player_diagnostics_at = None;
         self.player_snapshot = self.player.as_ref().map(player::State::read);
         self.player_poll_at = Some(std::time::Instant::now());
         self.retry = Default::default();

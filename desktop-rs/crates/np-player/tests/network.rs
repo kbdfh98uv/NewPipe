@@ -86,7 +86,7 @@ fn position_appears_once_loaded() {
         height: 0,
         bitrate: 0,
     };
-    let p = np_player::Player::open(&s, &[track], None).unwrap();
+    let mut p = np_player::Player::open(&s, &[track], None).unwrap();
     let loaded = (0..200).any(|_| {
         std::thread::sleep(Duration::from_millis(50));
         p.position().is_some()
@@ -95,4 +95,29 @@ fn position_appears_once_loaded() {
         loaded,
         "mpv never reported a position for the requested file"
     );
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    p.wake(move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    for (property, value) in [
+        ("pause", "yes"),
+        ("mute", "yes"),
+        ("mute", "no"),
+        ("pause", "no"),
+    ] {
+        p.event(0.).unwrap();
+        p.take_controls_changed();
+        p.command(&["set", property, value]).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            p.event(0.).unwrap();
+            if p.take_controls_changed() && p.property(property).as_deref() == Some(value) {
+                break;
+            }
+        }
+    }
 }
