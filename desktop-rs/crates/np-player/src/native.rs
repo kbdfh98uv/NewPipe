@@ -32,6 +32,15 @@ fn check(code: i32) -> Result<(), String> {
         Ok(())
     }
 }
+unsafe extern "C" fn notify_wakeup(data: Handle) {
+    // SAFETY: libmpv receives this pointer from Player::wake. The boxed
+    // callback remains alive until mpv_terminate_destroy returns in Drop.
+    let callback = unsafe { &*data.cast::<Box<dyn Fn() + Send + Sync>>() };
+
+    // A Rust panic must never unwind through libmpv's C callback boundary.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
+}
+
 impl Player {
     pub fn open(s: &Settings, tracks: &[Track], wid: Option<u64>) -> Result<Self, String> {
         Self::open_at(s, tracks, wid, 0.)
@@ -163,9 +172,6 @@ impl Player {
         self.command(&["loadfile", &self.url, "replace"])
     }
     pub fn wake(&mut self, f: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
-        unsafe extern "C" fn notify(data: Handle) {
-            unsafe { (&*data.cast::<Box<dyn Fn() + Send + Sync>>())() }
-        }
         if self.wake.is_some() {
             return Ok(());
         }
@@ -178,7 +184,7 @@ impl Player {
                 )
                 .map_err(err)?(
                 self.h,
-                notify,
+                notify_wakeup,
                 (&mut *cb as *mut Box<dyn Fn() + Send + Sync>).cast(),
             )
         }
