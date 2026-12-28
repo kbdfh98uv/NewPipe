@@ -14,7 +14,7 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
         .iter()
         .filter(|x| x.mime.starts_with("audio/") && eligible(x))
         .max_by_key(|x| x.bitrate)
-        .map(|x| x.url.as_str());
+        .map(|x| x.url.as_ref());
     if s.audio_only
         && let Some(a) = audio
     {
@@ -51,7 +51,7 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
     }
     t.iter()
         .find(|x| x.mime.starts_with("application/") && !original)
-        .map(|x| (x.url.as_str(), None))
+        .map(|x| (x.url.as_ref(), None))
         .ok_or_else(|| {
             format!(
                 "Sin pista compatible con {}p. Probá otra calidad en Ajustes o activá Solo audio.",
@@ -131,7 +131,10 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ("cache-pause", "yes".into()),
         ("cache-pause-initial", "yes".into()),
         ("cache-pause-wait", "2".into()),
-        ("demuxer-readahead-secs", "12".into()),
+        (
+            "demuxer-readahead-secs",
+            if s.nano() { "6" } else { "12" }.into(),
+        ),
         ("framedrop", "vo".into()),
         ("idle", "yes".into()),
         (
@@ -157,7 +160,7 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ("input-default-bindings", "yes".into()),
         ("input-vo-keyboard", "yes".into()),
     ];
-    if s.nano() {
+    if !s.audio_only && (s.nano() || s.height <= 480) {
         opts.push((
             "vd-lavc-threads",
             std::thread::available_parallelism()
@@ -406,7 +409,7 @@ fn nano_prefers_lower_frame_rate_without_excluding_available_video() {
     let mut s = Settings::default();
     s.preset("nano");
     let tracks = [30, 60].map(|fps| Track {
-        url: fps.to_string(),
+        url: fps.to_string().into(),
         mime: "video/mp4; avc1".into(),
         height: 360,
         fps,

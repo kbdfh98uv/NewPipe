@@ -26,9 +26,19 @@ fn title(v: &V) -> String {
 fn thumb(v: &V) -> String {
     v["thumbnail"]["thumbnails"]
         .as_array()
-        .and_then(|a| a.last())
+        .and_then(|a| {
+            a.iter()
+                .filter(|t| t["width"].as_u64().is_some_and(|w| w >= 320))
+                .min_by_key(|t| t["width"].as_u64())
+                .or_else(|| a.last())
+        })
         .map(|t| string(&t["url"]))
         .unwrap_or_default()
+}
+#[test]
+fn request_only_display_size() {
+    let v = json!({"thumbnail":{"thumbnails":[{"width":120,"url":"tiny"},{"width":320,"url":"card"},{"width":1080,"url":"large"}]}});
+    assert_eq!(thumb(&v), "card");
 }
 fn duration(v: &V) -> String {
     let Some(n) = v.as_u64().filter(|n| *n > 0) else {
@@ -254,7 +264,9 @@ pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Resul
         Err(e) => return Err(e.to_string()),
     };
     let rt = Runtime::new().map_err(|e| e.to_string())?;
-    rt.set_memory_limit(if arg.len() <= 1024 * 1024 {
+    rt.set_memory_limit(if arg.len() <= 128 * 1024 {
+        8 << 20
+    } else if arg.len() <= 1024 * 1024 {
         12 << 20
     } else {
         24 << 20
@@ -590,7 +602,7 @@ fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
     let raw = response
         .body_mut()
         .with_config()
-        .limit(8 * 1024 * 1024)
+        .limit(if cmd == "search" { 4 << 20 } else { 6 << 20 })
         .read_to_string()
         .map_err(|e| e.to_string())?;
     let v = script("mapResponse", &path, cmd, &raw)?;
@@ -660,7 +672,7 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Re
         "info" if id => a.get(format!("{root}/videos/{arg}")),
         _ => return Err("Comando o ID no válido".into()),
     };
-    let v = read_api(req)?;
+    let v = read_api(req, cmd)?;
     if cmd == "comments" && v["comments"].is_array() {
         return Ok(v);
     }
@@ -688,22 +700,57 @@ pub fn replies(base: &str, id: &str, token: &str) -> Reply {
                 base.trim_end_matches('/')
             ))
             .query("continuation", token),
+        "comments",
     )
 }
-fn read_api(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Reply {
-    req.config()
+// Skip nested HTML, avatars and unrelated channel metadata before creating a JSON tree.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct DiscussionPage {
+    comments: Vec<CommentFields>,
+    #[serde(default)]
+    continuation: V,
+}
+#[derive(serde::Deserialize, serde::Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct CommentFields {
+    author: V,
+    author_id: V,
+    content: V,
+    published_text: V,
+    is_pinned: V,
+    like_count: V,
+    replies: V,
+}
+#[test]
+fn compact_thread_keeps_replies() {
+    let page:DiscussionPage=serde_json::from_value(json!({"comments":[{"authorId":"id","content":"hola","contentHtml":"ignored","replies":{"continuation":"x"}}]})).unwrap();
+    let row = &json!(page)["comments"][0];
+    assert_eq!(row["authorId"], "id");
+    assert_eq!(row["replies"]["continuation"], "x");
+    assert!(row.get("contentHtml").is_none());
+}
+fn read_api(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>, cmd: &str) -> Reply {
+    let mut response = req
+        .config()
         .timeout_global(Some(Duration::from_secs(4)))
         .build()
         .call()
         .map_err(|e| match e {
             ureq::Error::StatusCode(code) => format!("HTTP {code}"),
             other => other.to_string(),
-        })?
-        .body_mut()
-        .with_config()
-        .limit(8 << 20)
-        .read_json()
-        .map_err(|e| e.to_string())
+        })?;
+    let body = response.body_mut().with_config().limit(match cmd {
+        "comments" => 2 << 20,
+        "info" => 8 << 20,
+        _ => 4 << 20,
+    });
+    if cmd == "comments" {
+        let page = body
+            .read_json::<DiscussionPage>()
+            .map_err(|e| e.to_string())?;
+        return serde_json::to_value(page).map_err(|e| e.to_string());
+    }
+    body.read_json().map_err(|e| e.to_string())
 }
 fn normalize_api(base: &str, cmd: &str, arg: &str, v: V) -> Reply {
     if cmd == "playlist" {

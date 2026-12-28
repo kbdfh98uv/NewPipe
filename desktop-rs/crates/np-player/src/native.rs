@@ -35,6 +35,7 @@ pub struct Player {
     observe: Observe,
     changed: std::cell::Cell<bool>,
     audio_role: std::cell::Cell<AudioRole>,
+    output: (Option<u64>, bool, bool, u8, u8),
     url: String,
     wake: Option<Box<Box<dyn Fn() + Send + Sync>>>,
     // Keep the DLL loaded until every player field has been dropped.
@@ -77,6 +78,13 @@ unsafe extern "C" fn notify_wakeup(data: Handle) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
 }
 
+fn audio_path(a: &str) -> String {
+    if cfg!(windows) {
+        a.replace(';', "\\;")
+    } else {
+        a.replace(':', "\\:")
+    }
+}
 impl Player {
     pub fn open(s: &Settings, tracks: &[Track], wid: Option<u64>) -> Result<Self, String> {
         Self::open_at(s, tracks, wid, 0.)
@@ -139,10 +147,11 @@ impl Player {
                 audio_role: std::cell::Cell::new(
                     tracks
                         .iter()
-                        .find(|t| t.url == audio.unwrap_or(url))
+                        .find(|t| t.url.as_ref() == audio.unwrap_or(url))
                         .map(|t| t.role)
                         .unwrap_or_default(),
                 ),
+                output: (wid, s.audio_only, s.nano(), s.ahead_mib, s.back_mib),
                 url: url.into(),
                 wake: None,
                 _lib: lib,
@@ -162,14 +171,7 @@ impl Player {
                 opts.push(("wid", w.to_string()))
             }
             if let Some(a) = audio {
-                opts.push((
-                    "audio-files",
-                    if cfg!(windows) {
-                        a.replace(';', "\\;")
-                    } else {
-                        a.replace(':', "\\:")
-                    },
-                ))
+                opts.push(("audio-files", audio_path(a)));
             }
             // Cheap scalers, applied first so later options win. mpv older
             // than 0.37 has no such profile and keeps its defaults.
@@ -282,12 +284,42 @@ impl Player {
             self.property("time-pos").as_deref(),
         )
     }
-    pub fn replace(&mut self, url: &str, seconds: f64) -> Result<(), String> {
+    /// Reuse only an equivalent output and HTTP policy. A rejected command
+    /// invalidates the client; the caller then opens a clean one.
+    pub fn reload(
+        &mut self,
+        s: &Settings,
+        tracks: &[Track],
+        wid: Option<u64>,
+        seconds: f64,
+        paused: bool,
+    ) -> Result<(), String> {
+        let (url, audio) = select(tracks, s)?;
+        if self.output != (wid, s.audio_only, s.nano(), s.ahead_mib, s.back_mib)
+            || !self.can_reuse(url)
+        {
+            return Err("Cambió la configuración de salida".into());
+        }
+        self.command(&[
+            "set",
+            "audio-files",
+            &audio.map(audio_path).unwrap_or_default(),
+        ])?;
         self.command(&["set", "start", &seconds.to_string()])?;
-        self.command(&["set", "pause", "no"])?;
+        self.command(&["set", "pause", if paused { "yes" } else { "no" }])?;
+        self.command(&["set", "aid", "auto"])?;
+        self.command(&["set", "vid", if s.audio_only { "no" } else { "auto" }])?;
         self.command(&["loadfile", url, "replace"])?;
         self.url = url.into();
-        self.audio_role.set(AudioRole::Unknown);
+        self.loaded.set(false);
+        self.subtitle_result.set(None);
+        self.audio_role.set(
+            tracks
+                .iter()
+                .find(|t| t.url.as_ref() == audio.unwrap_or(url))
+                .map(|t| t.role)
+                .unwrap_or_default(),
+        );
         Ok(())
     }
     pub fn resume(&self, pos: f64) -> Result<(), String> {

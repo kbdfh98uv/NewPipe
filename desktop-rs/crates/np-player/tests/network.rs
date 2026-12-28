@@ -41,7 +41,7 @@ fn reconnect_local() {
     let p = np_player::Player::open(
         &s,
         &[np_core::Track {
-            url,
+            url: url.into(),
             mime: "audio/wav".into(),
             height: 0,
             fps: 0,
@@ -84,7 +84,7 @@ fn position_appears_once_loaded() {
         ..Default::default()
     };
     let track = np_core::Track {
-        url,
+        url: url.into(),
         mime: "audio/wav".into(),
         height: 0,
         fps: 0,

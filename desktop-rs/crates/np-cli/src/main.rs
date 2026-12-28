@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let tracks = if arg.starts_with("https://") || arg.starts_with("http://") {
                 vec![np_core::Track {
                     mime: "application/direct".into(),
-                    url: arg,
+                    url: arg.into(),
                     height: 0,
                     fps: 0,
                     bitrate: 0,

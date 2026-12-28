@@ -31,6 +31,7 @@ fn append_queue(queue: &mut Vec<String>, cursor: &mut usize, id: String) {
     queue.push(id);
 }
 struct App {
+    sized: bool,
     video_title: String,
     channel_name: String,
     channel_id: String,
@@ -73,7 +74,7 @@ struct App {
     #[cfg(feature = "mpv")]
     deadline: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
-    probe: Option<mpsc::Receiver<Vec<String>>>,
+    probe: Option<(bool, mpsc::Receiver<Vec<String>>)>,
     start: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
     player: Option<np_player::Player>,
@@ -87,8 +88,6 @@ struct App {
     selected_height: u32,
     #[cfg(feature = "mpv")]
     player_diagnostics_at: Option<std::time::Instant>,
-    #[cfg(feature = "mpv")]
-    reusable: bool,
     #[cfg(feature = "mpv")]
     surface: Option<surface::Surface>,
     db: Db,
@@ -134,7 +133,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Box::new(move |cc| {
             browse::theme(&cc.egui_ctx);
-            Ok(Box::new(App::new(&cc.egui_ctx, s, db, start)?))
+            let app = App::new(&cc.egui_ctx, s, db, start)?;
+            #[cfg(all(feature = "mpv", target_os = "linux"))]
+            let app = {
+                let mut app = app;
+                if app.s.hardware.is_empty() {
+                    app.probe_hardware(&cc.egui_ctx, true);
+                }
+                app
+            };
+            Ok(Box::new(app))
         }),
     )?;
     Ok(())
@@ -147,6 +155,7 @@ impl App {
         start: Option<std::time::Instant>,
     ) -> std::io::Result<Self> {
         Ok(Self {
+            sized: false,
             video_title: String::new(),
             channel_name: String::new(),
             channel_id: String::new(),
@@ -201,8 +210,6 @@ impl App {
             #[cfg(feature = "mpv")]
             probe: None,
             #[cfg(feature = "mpv")]
-            reusable: false,
-            #[cfg(feature = "mpv")]
             surface: None,
             cache: thumb::Cache::new(ctx.clone(), &s)?,
             db,
@@ -221,23 +228,46 @@ impl App {
     }
 
     #[cfg(feature = "mpv")]
+    fn probe_hardware(&mut self, ctx: &Context, quiet: bool) {
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        if std::thread::Builder::new()
+            .name("volt-hardware".into())
+            .spawn(move || {
+                let _ = tx.send(np_player::detect());
+                ctx.request_repaint();
+            })
+            .is_ok()
+        {
+            self.probe = Some((quiet, rx));
+        }
+    }
+    #[cfg(feature = "mpv")]
     fn events(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        if let Some(rx) = &self.probe
+        if let Some((quiet, rx)) = &self.probe
             && let Ok(v) = rx.try_recv()
         {
+            let quiet = *quiet;
             self.probe = None;
-            // An empty probe (Windows, no vainfo) must not erase learned codecs.
-            self.status = if v.is_empty() {
-                format!(
-                    "No se detectaron perfiles. Se conservan los confirmados: {:?}",
-                    self.s.hardware
-                )
-            } else {
-                self.s.hardware = v;
-                format!("Perfiles {:?}", self.s.hardware)
-            };
-            if let Err(e) = self.s.save(CONFIG.as_ref()) {
-                self.status = e.to_string()
+            if !quiet {
+                self.status = if v.is_empty() {
+                    format!(
+                        "No se detectaron perfiles. Se conservan los confirmados: {:?}",
+                        self.s.hardware
+                    )
+                } else {
+                    format!("Perfiles {v:?}")
+                };
+            }
+            if !v.is_empty() {
+                for codec in v {
+                    if !self.s.hardware.contains(&codec) {
+                        self.s.hardware.push(codec);
+                    }
+                }
+                if !quiet && let Err(e) = self.s.save(CONFIG.as_ref()) {
+                    self.status = e.to_string();
+                }
             }
         }
         let Some(p) = &mut self.player else { return };
@@ -320,8 +350,11 @@ impl App {
         {
             self.player_diagnostics_at = Some(now);
             // Only reclaim offscreen thumbnails. No wakeups just for pressure.
-            if self.tab == 3 && self.cache.bytes > 1 << 20 && self.s.low_memory() {
-                self.cache.trim_to(1 << 20);
+            if self.tab == 3
+                && self.cache.bytes > 0
+                && let Some(limit) = Settings::pressure_budget()
+            {
+                self.cache.trim_to(limit);
             }
             if let Some(hw) = p.property("hwdec-current")
                 && matches!(
@@ -391,7 +424,6 @@ impl App {
                     }
                     self.player = None;
                     self.player_snapshot = None;
-                    self.reusable = false;
                     self.failed = true;
                     self.status = format!("Error de reproducción {code}")
                 }
@@ -403,7 +435,6 @@ impl App {
                 let _ = self.db.progress(&self.current, Some(0));
                 // Release the idle decoder and stop scheduling progress updates.
                 self.player = None;
-                self.reusable = false;
                 self.player_snapshot = None;
                 self.player_poll_at = None;
                 self.controls.page = None;
@@ -419,7 +450,6 @@ impl App {
                 self.player_snapshot = None;
                 self.player_poll_at = None;
                 self.player_diagnostics_at = None;
-                self.reusable = false;
                 self.deadline = None;
                 self.candidate = None;
                 self.status = "Reproductor cerrado".into();
@@ -622,19 +652,13 @@ impl App {
             Ok(milliseconds) => (milliseconds.max(0) as f64 / 1000., None),
             Err(error) => (0., Some(format!("No se pudo leer el progreso: {error}"))),
         };
-        let (url, audio) = np_player::select(&item.tracks, &self.s)?;
-        if let Some(p) = &mut self.player
-            && audio.is_none()
-            && self.reusable
-            && p.can_reuse(url)
-            && !item
-                .tracks
-                .iter()
-                .any(|t| t.role == np_core::AudioRole::Original)
-            && !self.s.audio_only
-        {
-            p.replace(url, seconds)?;
-        } else {
+        let (url, _) = np_player::select(&item.tracks, &self.s)?;
+        let reused = !self.controls.subtitle_loading()
+            && self
+                .player
+                .as_mut()
+                .is_some_and(|p| p.reload(&self.s, &item.tracks, wid, seconds, false).is_ok());
+        if !reused {
             self.player = None;
             self.player = Some(np_player::Player::open_at(
                 &self.s,
@@ -646,13 +670,12 @@ impl App {
                 self.mpv(&["set", "volume", &volume.to_string()]);
                 self.mpv(&["set", "mute", if muted { "yes" } else { "no" }]);
             }
-            self.reusable = audio.is_none() && !self.s.audio_only;
         }
         self.buffering_since = None;
         self.selected_height = item
             .tracks
             .iter()
-            .find(|t| t.url == url)
+            .find(|t| t.url.as_ref() == url)
             .map_or(0, |t| t.height);
         self.player_diagnostics_at = None;
         self.player_snapshot = self.player.as_ref().map(player::State::read);
@@ -864,13 +887,7 @@ impl App {
         }
         #[cfg(feature = "mpv")]
         if ui.button("Detectar aceleración").clicked() && self.probe.is_none() {
-            let (tx, rx) = mpsc::channel();
-            self.probe = Some(rx);
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(np_player::detect());
-                ctx.request_repaint();
-            });
+            self.probe_hardware(ui.ctx(), false);
         }
         ui.horizontal(|ui| {
             for h in [360, 480, 720, 1080] {
@@ -927,6 +944,24 @@ impl App {
     }
 }
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        if self.s.nano() {
+            raw.max_texture_side = Some(raw.max_texture_side.unwrap_or(2048).min(2048));
+        }
+        if !self.sized
+            && let Some(view) = raw.viewports.get(&egui::ViewportId::ROOT)
+            && let (Some(screen), Some(inner)) = (view.monitor_size, view.inner_rect)
+        {
+            self.sized = true;
+            let fit = (screen - egui::vec2(32., 60.))
+                .max(egui::vec2(390., 260.))
+                .min(inner.size());
+            if fit != inner.size() && view.maximized != Some(true) && view.fullscreen != Some(true)
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit));
+            }
+        }
+    }
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
@@ -1073,6 +1108,7 @@ impl eframe::App for App {
                     s.place(rect)
                 }
             });
+        self.cache.finish_frame();
         if let Some(start) = self.start.take() {
             eprintln!("Primer cuadro UI listo {:?}", start.elapsed());
         }

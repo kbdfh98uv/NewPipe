@@ -45,8 +45,13 @@ fn memory_mib() -> Option<(u64, u64)> {
 }
 
 impl Settings {
-    pub fn low_memory(&self) -> bool {
-        self.nano() && memory_mib().is_some_and(|(_, free)| free < 128)
+    pub fn pressure_budget() -> Option<usize> {
+        match memory_mib()?.1 {
+            0..=63 => Some(0),
+            64..=127 => Some(1 << 20),
+            128..=255 => Some(2 << 20),
+            _ => None,
+        }
     }
     pub fn nano(&self) -> bool {
         self.profile == "nano"
@@ -68,14 +73,17 @@ impl Settings {
         self.codec = "h264".into();
     }
     pub(crate) fn initial() -> Self {
-        Self::for_memory(memory_mib())
+        Self::for_memory(
+            memory_mib(),
+            std::thread::available_parallelism().map_or(1, usize::from),
+        )
     }
-    fn for_memory(memory: Option<(u64, u64)>) -> Self {
+    fn for_memory(memory: Option<(u64, u64)>, cores: usize) -> Self {
         let mut s = Self::default();
         if let Some((total, available)) = memory {
             if total <= 1536 || available < 384 {
                 s.preset("nano");
-            } else if total >= 7168 && available >= 2048 {
+            } else if cores > 2 && total >= 7168 && available >= 2048 {
                 s.preset("normal");
             }
         }
@@ -97,7 +105,7 @@ impl Settings {
 }
 #[test]
 fn resource_presets() {
-    let mut s = Settings::for_memory(Some((1024, 600)));
+    let mut s = Settings::for_memory(Some((1024, 600)), 2);
     assert!(s.nano());
     assert_eq!(
         (s.height, s.ahead_mib, s.back_mib, s.textures_mib),
@@ -108,9 +116,10 @@ fn resource_presets() {
     s.preset("potato");
     assert_eq!(s.min_ahead(), 16);
     assert!(s.audio_only && !s.instance.is_empty());
-    assert_eq!(Settings::for_memory(None), Settings::default());
-    assert_eq!(Settings::for_memory(Some((8000, 3000))).height, 720);
-    assert!(Settings::for_memory(Some((4000, 300))).nano());
+    assert_eq!(Settings::for_memory(Some((8192, 4096)), 2).height, 480);
+    assert_eq!(Settings::for_memory(None, 2), Settings::default());
+    assert_eq!(Settings::for_memory(Some((8000, 3000)), 4).height, 720);
+    assert!(Settings::for_memory(Some((4000, 300)), 2).nano());
 }
 #[test]
 fn nano_round_trip() -> std::io::Result<()> {

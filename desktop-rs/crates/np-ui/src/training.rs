@@ -16,14 +16,24 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn exercise() -> Result<(), Box<dyn std::error::Error>> {
+    let report = std::env::var_os("NP_METRICS").is_some();
+    let snap = |stage: &str| {
+        if report {
+            println!("{stage} {:?}", np_core::metrics::sample());
+        }
+    };
+    snap("startup");
     let ctx = Context::default();
     browse::theme(&ctx);
-    let mut app = App::new(
-        &ctx,
-        Settings::default(),
-        Db::open(Path::new(":memory:"))?,
-        None,
-    )?;
+    snap("fonts");
+    let db = Db::open(Path::new(":memory:"))?;
+    snap("sqlite");
+    let mut settings = Settings::default();
+    if let Ok(profile) = std::env::var("NP_BENCH_PROFILE") {
+        settings.preset(&profile);
+    }
+    let mut app = App::new(&ctx, settings, db, None)?;
+    snap("workers");
     let videos=(0..36).map(|i|json!({"videoRenderer":{
         "videoId":format!("local{i}"),"title":{"simpleText":format!("Viaje por los Andes · Capítulo {i}")},
         "ownerText":{"simpleText":"Montaña"},"lengthText":{"simpleText":"12:30"}
@@ -42,15 +52,20 @@ fn exercise() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let item = np_extractor::info(
                     &json!({"videoDetails":{"videoId":"local"},"streamingData":{"adaptiveFormats":[
-                        {"url":"https://example.invalid/v","mimeType":"video/mp4; avc1","height":480},
+                        {"url":"https://example.invalid/v","mimeType":"video/mp4; avc1","height":360},
                         {"url":"https://example.invalid/a","mimeType":"audio/mp4","audioTrack":{"id":"es.or"}}
                     ]}}),
                 )?;
                 std::hint::black_box(np_player::select(&item.tracks, &app.s)?);
             }
         }
-        let size = egui::vec2(if frame % 2 == 0 { 1280. } else { 1100. }, 760.);
+        let size = if frame % 2 == 0 {
+            egui::vec2(1024., 600.)
+        } else {
+            egui::vec2(1366., 768.)
+        };
         let raw = egui::RawInput {
+            max_texture_side: Some(if app.s.nano() { 2048 } else { 8192 }),
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             ..Default::default()
         };
@@ -64,6 +79,18 @@ fn exercise() -> Result<(), Box<dyn std::error::Error>> {
                 app.watch(ui);
             }
         });
+        if report && matches!(frame, 0 | 3 | 12 | 89) {
+            let bytes: usize = ctx
+                .tex_manager()
+                .read()
+                .allocated()
+                .map(|(_, t)| t.bytes_used())
+                .sum();
+            println!(
+                "frame={frame} egui_texture_bytes={bytes} {:?}",
+                np_core::metrics::sample()
+            );
+        }
         out.textures_delta.clear();
         std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
     }

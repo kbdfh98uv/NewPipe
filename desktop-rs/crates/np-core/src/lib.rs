@@ -1,3 +1,4 @@
+pub mod metrics;
 mod resources;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -84,7 +85,7 @@ pub enum AudioRole {
 }
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Track {
-    pub url: String,
+    pub url: std::sync::Arc<str>,
     pub mime: String,
     pub height: u32,
     pub bitrate: u64,

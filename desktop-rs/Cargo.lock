@@ -1510,6 +1510,7 @@ dependencies = [
  "base64",
  "np-core",
  "rquickjs",
+ "serde",
  "serde_json",
  "ureq",
 ]

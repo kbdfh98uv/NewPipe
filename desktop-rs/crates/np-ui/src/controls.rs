@@ -155,7 +155,7 @@ impl Controls {
         settings: &np_core::Settings,
     ) -> Option<StreamInfo> {
         let source = &self.choices.item;
-        let eligible = |t: &Track| t.url != url && below.is_none_or(|h| t.height < h);
+        let eligible = |t: &Track| t.url.as_ref() != url && below.is_none_or(|h| t.height < h);
         if below.is_some() && !source.tracks.iter().any(|t| t.height > 0 && eligible(t)) {
             return None;
         }
@@ -182,6 +182,9 @@ impl Controls {
     pub fn toggle(&mut self, page: Page) {
         self.page = (self.page != Some(page)).then_some(page);
         self.message.clear();
+    }
+    pub fn subtitle_loading(&self) -> bool {
+        self.choices.loading_sub
     }
     pub fn manual_audio(&self) -> bool {
         self.choices.audio.is_some() || self.choices.native_audio.is_some()
@@ -377,35 +380,45 @@ impl App {
             .as_ref()
             .filter(|_| !settings.audio_only)
             .map(|s| s.id);
-        self.player = None;
-        self.player = match np_player::Player::open_at(&settings, &tracks, wid, pos) {
-            Ok(new) => Some(new),
-            Err(e) => {
-                self.failed = true;
-                self.status = format!("No se pudo abrir la pista · {e}");
-                self.controls.page = None;
-                self.player_snapshot = None;
-                return Err(e);
+        let reused = !self.controls.subtitle_loading()
+            && self
+                .player
+                .as_mut()
+                .is_some_and(|p| p.reload(&settings, &tracks, wid, pos, state.paused).is_ok());
+        if !reused {
+            self.player = None;
+            self.player = match np_player::Player::open_at(&settings, &tracks, wid, pos) {
+                Ok(new) => Some(new),
+                Err(e) => {
+                    self.failed = true;
+                    self.status = format!("No se pudo abrir la pista · {e}");
+                    self.controls.page = None;
+                    self.player_snapshot = None;
+                    return Err(e);
+                }
+            };
+            if state.paused {
+                self.mpv(&["set", "pause", "yes"]);
             }
-        };
-        if state.paused {
-            self.mpv(&["set", "pause", "yes"]);
-        }
-        self.mpv(&["set", "volume", &state.volume.to_string()]);
-        if state.muted {
-            self.mpv(&["set", "mute", "yes"]);
+            self.mpv(&["set", "volume", &state.volume.to_string()]);
+            if state.muted {
+                self.mpv(&["set", "mute", "yes"]);
+            }
         }
         self.controls.choices.height = height;
         self.controls.choices.audio = audio;
         self.controls.choices.native_audio = None;
         self.controls.choices.native_video = None;
         self.player_poll_at = None;
-        self.reusable = false;
+
         self.retry = Default::default();
         self.retry.position = pos;
         self.deadline = None;
         self.buffering_since = None;
-        self.selected_height = tracks.iter().find(|t| t.url == url).map_or(0, |t| t.height);
+        self.selected_height = tracks
+            .iter()
+            .find(|t| t.url.as_ref() == url)
+            .map_or(0, |t| t.height);
         self.fallback =
             (height.is_none() && audio.is_none() && !settings.audio_only).then(|| url.to_owned());
         self.controls.page = None;

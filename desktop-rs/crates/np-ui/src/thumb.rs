@@ -1,18 +1,22 @@
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, Ui};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
     path::Path,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant, SystemTime},
 };
 type Item = (String, Option<ColorImage>);
 pub struct Cache {
-    tx: mpsc::SyncSender<String>,
+    tx: mpsc::SyncSender<(String, Arc<AtomicBool>)>,
     rx: mpsc::Receiver<Item>,
-    pending: HashSet<String>,
+    pending: HashMap<String, (Arc<AtomicBool>, bool)>,
     failed: HashMap<String, Instant>,
     failed_order: VecDeque<String>,
     textures: VecDeque<(String, TextureHandle, Color32)>,
@@ -176,7 +180,11 @@ fn load(
     lock: &Mutex<u64>,
     max: u64,
     size: (u32, u32),
+    cancel: &AtomicBool,
 ) -> Option<ColorImage> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut h = DefaultHasher::new();
     url.hash(&mut h);
     let path = format!("{DIR}/{:016x}.npthumb", h.finish());
@@ -186,6 +194,9 @@ fn load(
         return Some(image);
     }
 
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let bytes = a
         .get(url)
         .call()
@@ -195,6 +206,9 @@ fn load(
         .limit(MAX_THUMB_BYTES as u64)
         .read_to_vec()
         .ok()?;
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let image = decode(&bytes, size)?;
 
     // Cache only verified images. A poisoned lock must not block display.
@@ -203,7 +217,8 @@ fn load(
 }
 impl Cache {
     pub fn new(ctx: Context, s: &np_core::Settings) -> std::io::Result<Self> {
-        let (tx, q) = mpsc::sync_channel::<String>(if s.nano() { 4 } else { 12 });
+        let (tx, q) =
+            mpsc::sync_channel::<(String, Arc<AtomicBool>)>(if s.nano() { 4 } else { 12 });
         let (out, rx) = mpsc::sync_channel(2);
         let q = Arc::new(Mutex::new(q));
         let size = if s.nano() {
@@ -231,8 +246,8 @@ impl Cache {
                             Ok(r) => r.recv(),
                             Err(_) => return,
                         };
-                        let Ok(url) = msg else { return };
-                        let img = load(&a, &url, &lock, disk, size);
+                        let Ok((url, cancel)) = msg else { return };
+                        let img = load(&a, &url, &lock, disk, size, &cancel);
                         if out.send((url, img)).is_err() {
                             return;
                         }
@@ -269,9 +284,23 @@ impl Cache {
             self.bytes -= old.byte_size();
         }
     }
+    pub fn finish_frame(&mut self) {
+        for (cancel, visible) in self.pending.values_mut() {
+            if !*visible {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            *visible = false;
+        }
+    }
     pub fn drain(&mut self, ctx: &Context) {
         while let Ok((url, img)) = self.rx.try_recv() {
-            self.pending.remove(&url);
+            if self
+                .pending
+                .remove(&url)
+                .is_some_and(|(ticket, _)| ticket.load(Ordering::Relaxed))
+            {
+                continue;
+            }
             if let Some(img) = img {
                 let cost = img.pixels().len() * 4;
                 if cost > self.cap {
@@ -304,7 +333,7 @@ impl Cache {
         self.textures.iter().find(|t| t.0 == url).map(|t| t.2)
     }
     pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) {
-        if self.cap == 0 || !supported_thumbnail_url(url) {
+        if !ui.is_rect_visible(rect) || self.cap == 0 || !supported_thumbnail_url(url) {
             return;
         }
         if let Some(i) = self.textures.iter().position(|p| p.0 == url)
@@ -320,11 +349,13 @@ impl Cache {
                 .corner_radius(11)
                 .paint_at(ui, rect);
             self.textures.push_back(item);
-        } else if !self.pending.contains(url)
-            && !self.is_failed(url)
-            && self.tx.try_send(url.into()).is_ok()
-        {
-            self.pending.insert(url.into());
+        } else if let Some((_, visible)) = self.pending.get_mut(url) {
+            *visible = true;
+        } else if !self.is_failed(url) {
+            let ticket = Arc::new(AtomicBool::new(false));
+            if self.tx.try_send((url.into(), ticket.clone())).is_ok() {
+                self.pending.insert(url.into(), (ticket, true));
+            }
         }
     }
 
@@ -376,6 +407,15 @@ fn texture_eviction() {
         cap: 16,
         disk: Default::default(),
     };
+    let cancel = Arc::new(AtomicBool::new(false));
+    c.pending.insert("old".into(), (cancel.clone(), true));
+    c.finish_frame();
+    assert!(!cancel.load(Ordering::Relaxed));
+    c.finish_frame();
+    assert!(cancel.load(Ordering::Relaxed));
+    out.send(("old".into(), None)).unwrap();
+    c.drain(&ctx);
+    assert!(!c.is_failed("old"));
     for key in 0..500 {
         out.send((
             key.to_string(),
