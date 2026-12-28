@@ -1,7 +1,5 @@
 name: Rust desktop
 on:
-  push:
-    branches: [rust-desktop]
   workflow_dispatch:
 permissions:
   contents: read
