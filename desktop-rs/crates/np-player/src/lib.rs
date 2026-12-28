@@ -133,7 +133,9 @@ fn youtube_cdn_headers_are_scoped() {
         include_str!("../../../extractors/youtube.js").contains(YOUTUBE_CDN_USER_AGENT),
         "mpv and the InnerTube extractor must use the same VISIONOS user-agent"
     );
-    assert!(is_youtube_cdn("https://RR1.GOOGLEVIDEO.COM:443/videoplayback"));
+    assert!(is_youtube_cdn(
+        "https://RR1.GOOGLEVIDEO.COM:443/videoplayback"
+    ));
     assert!(stream_network_options("https://invidious.example/api/v1/videos/abc").is_empty());
     assert!(!is_youtube_cdn(
         "https://googlevideo.com.attacker.example/video"

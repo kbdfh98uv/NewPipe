@@ -252,11 +252,7 @@ fn script_path() -> Result<std::path::PathBuf, String> {
 fn watch_data(html: &str, id: &str) -> Reply {
     let data = html
         .match_indices("ytInitialPlayerResponse")
-        .find_map(|(index, marker)| {
-            html[index + marker.len()..]
-                .trim_start()
-                .strip_prefix('=')
-        })
+        .find_map(|(index, marker)| html[index + marker.len()..].trim_start().strip_prefix('='))
         .ok_or("La página no contiene datos públicos de reproducción.")?;
     let v = serde_json::Deserializer::from_str(data)
         .into_iter::<V>()
