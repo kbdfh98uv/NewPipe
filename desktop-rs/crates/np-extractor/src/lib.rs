@@ -259,6 +259,10 @@ fn watch_data(html: &str, id: &str) -> Reply {
         .next()
         .ok_or("Faltan los datos del video.")?
         .map_err(|_| "Formato de página no compatible.")?;
+    player_reply(&v, id)
+}
+
+fn player_reply(v: &V, id: &str) -> Reply {
     let v = script("mapResponse", &script_path()?, "info", &v.to_string())?;
     let item = info(&v).map_err(|e| e.to_string())?;
     if item.id != id {
@@ -278,7 +282,47 @@ fn watch(id: &str) -> Reply {
         .limit(4 << 20)
         .read_to_string()
         .map_err(|e| e.to_string())?;
-    watch_data(&html, id)
+    // The player endpoint goes first; the page data is the backup.
+    player(id, visitor_data(&html).as_deref())
+        .or_else(|first| watch_data(&html, id).map_err(|_| first))
+}
+
+fn visitor_data(html: &str) -> Option<String> {
+    let (_, rest) = html.split_once("\"VISITOR_DATA\":")?;
+    serde_json::Deserializer::from_str(rest)
+        .into_iter::<String>()
+        .next()?
+        .ok()
+}
+#[test]
+fn reads_visitor_data() {
+    let page = r#"ytcfg.set({"VISITOR_DATA":"abc\u003d","x":1});"#;
+    assert_eq!(visitor_data(page).as_deref(), Some("abc="));
+    assert_eq!(visitor_data("consent"), None);
+}
+
+fn player(id: &str, visitor: Option<&str>) -> Reply {
+    let body = script("payload", &script_path()?, "info", id)?;
+    let client = &body["context"]["client"];
+    let mut request = agent()
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        // Numeric id of the VISIONOS client named in youtube.js.
+        .header("X-Youtube-Client-Name", "101")
+        .header("X-Youtube-Client-Version", string(&client["clientVersion"]))
+        .header("User-Agent", string(&client["userAgent"]))
+        .header("Origin", "https://www.youtube.com");
+    if let Some(visitor) = visitor {
+        request = request.header("X-Goog-Visitor-Id", visitor);
+    }
+    let v: V = request
+        .send_json(&body)
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .with_config()
+        .limit(8 << 20)
+        .read_json()
+        .map_err(|e| e.to_string())?;
+    player_reply(&v, id)
 }
 #[test]
 fn watch_only_public_matches() {
@@ -315,6 +359,9 @@ fn direct_commands() {
 }
 fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
     let (cmd, endpoint) = direct_command(cmd)?;
+    if cmd == "info" {
+        return watch(arg).map_err(|e| format!("YouTube · {e}"));
+    }
     let path = script_path()?;
     let body = script("payload", &path, cmd, arg)?;
     let mut response = agent
@@ -330,11 +377,10 @@ fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
         .read_json()
         .map_err(|e| e.to_string())?;
     let v = script("mapResponse", &path, cmd, &v.to_string())?;
-    if cmd != "info" && v["contents"].is_null() {
+    if v["contents"].is_null() {
         return Err("Respuesta sin contenido compatible".into());
     }
     Ok(match cmd {
-        "info" => json!(info(&v).map_err(|e| format!("YouTube · {e}"))?),
         "search" => json!(videos(&v["contents"])),
         _ => json!(channel(arg, &v)),
     })
@@ -613,7 +659,10 @@ pub fn public_order(preferred: &str) -> String {
 fn agent() -> &'static ureq::Agent {
     static HTTP: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
         ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(6)))
+            // Dead servers fail fast; slow but working ones may finish.
+            .timeout_connect(Some(Duration::from_secs(4)))
+            .timeout_recv_response(Some(Duration::from_secs(6)))
+            .timeout_global(Some(Duration::from_secs(20)))
             .max_idle_connections(3)
             .max_idle_connections_per_host(1)
             .build()
