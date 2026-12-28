@@ -52,7 +52,7 @@ fn thumbnail_urls_require_http_schemes_and_a_size_limit() {
 }
 fn prune(limit: u64) -> u64 {
     let mut files = Vec::new();
-    let mut total = 0;
+    let mut total: u64 = 0;
     for e in fs::read_dir(DIR).into_iter().flatten().flatten() {
         if e.path().extension().is_some_and(|s| s == "npthumb")
             && let Ok(m) = e.metadata()
@@ -192,7 +192,7 @@ fn load(
         .ok()?
         .body_mut()
         .with_config()
-        .limit(MAX_THUMB_BYTES)
+        .limit(MAX_THUMB_BYTES as u64)
         .read_to_vec()
         .ok()?;
     let image = decode(&bytes, size)?;
@@ -484,7 +484,7 @@ fn thumbnails_decode_to_the_requested_size() {
         .unwrap();
 
     let decoded = decode(encoded.get_ref(), (320, 180)).unwrap();
-    assert_eq!(decoded.size, [320, 180]);
+    assert_eq!(decoded.size(), [320, 180]);
 }
 
 #[test]
