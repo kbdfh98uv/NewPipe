@@ -76,3 +76,18 @@ playback.sh mide avance, descartes y hwdec-current durante diez segundos a cada 
 En la primera ejecución con dos procesadores lógicos o menos se mantiene 480p incluso con mucha RAM, salvo que corresponda Nano. Los ajustes guardados tienen prioridad. En Nano el atlas empieza con un ancho máximo de 2048, las miniaturas pendientes fuera de pantalla se cancelan entre etapas y el demuxer anticipa seis segundos. Durante la reproducción en primer plano, con menos de 256, 128 o 64 MiB disponibles, la caché de texturas se recorta a 2, 1 o 0 MiB respectivamente. Una petición de red ya iniciada puede tardar hasta el timeout. El perfil de VA-API se consulta fuera del hilo gráfico en Linux. En Windows se aprende del decodificador que comunica mpv durante la reproducción. Confirmar siempre hwdec-current y los cuadros descartados en el equipo real.
 
 Para JPEG grandes, el decodificador zune-jpeg ya incluido por image usa la menor escala IDCT nativa que cubra el recuadro. Un JPEG de 1280×720 se convierte a RGB de 160×90 en Nano, 43 200 bytes de salida frente a 2 764 800 bytes de RGB completo. Es una comparación del búfer de salida, no de la memoria total del decodificador. En JPEG incompatibles, PNG y WebP sigue vigente el camino limitado de image. La cancelación se comprueba también entre lecturas de hasta 16 KiB.
+
+## Aperturas repetidas y salida de vídeo
+
+En Linux con DISPLAY, Nano solicita OpenGL si libEGL está disponible. La interfaz ya usa OpenGL. Se mantiene el despachador EGL cargado porque descargarlo y volverlo a cargar interrumpió la imagen al undécimo vídeo con Mesa en Xvfb. NP_MPV_AUTO_GPU=1 conserva la elección automática de mpv. No se impone este cambio a Windows ni a los otros perfiles. En Nano con glibc se limita el número de arenas a una y el umbral mmap a 128 KiB si el usuario no fijó las variables correspondientes. En modo solo audio de Nano los límites de caché son 2 MiB por delante y hasta 1 MiB por detrás.
+
+El cliente de mpv se destruye al terminar. En Linux, a partir de la segunda apertura se conserva una referencia al módulo dinámico. Esto aumenta el RSS tras el segundo cierre porque quedan mapeadas bibliotecas. Su finalidad es evitar acumulación de memoria privada por cargas y descargas sucesivas. Las páginas limpias de archivos se pueden recuperar bajo presión. No se mantiene el decodificador ni una ventana de mpv en segundo plano. La presencia de libmpv en maps ya no indica por sí misma que haya reproducción activa.
+
+Prueba de la ventana X11 desde desktop-rs, con Xvfb, ImageMagick, ffmpeg con libx264, xdotool, util-linux y libmpv API 2.
+
+```sh
+cargo build --locked -p np-ui --features mpv
+CORES=0,1 NP_CYCLES=75 benchmarks/window.sh target/debug/np-ui >window.csv
+```
+
+Ajustar CORES según la afinidad disponible u omitirlo. El script rechaza la modalidad portable para proteger la biblioteca, crea una base temporal, sirve datos sintéticos por loopback y simula clics en una pantalla de 1024×600 con escala 1. Examina los colores del patrón central para detectar vídeo negro y comprueba que al cerrar vuelva la cantidad inicial de hilos. Guarda el CSV en la salida estándar y escribe la ubicación de las muestras adicionales en stderr. El límite de datos de 640 MiB del proceso no equivale a una máquina de 1 GB. Comparar crecimiento tras calentamiento con las demás aplicaciones gráficas cerradas. Private_Dirty es más útil que las páginas privadas totales cuando otros procesos comparten bibliotecas.
