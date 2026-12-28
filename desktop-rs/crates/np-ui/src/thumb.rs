@@ -22,6 +22,21 @@ pub struct Cache {
 const DIR: &str = "thumbnails";
 const FAILURE_TTL: Duration = Duration::from_secs(30);
 const MAX_FAILED_URLS: usize = 128;
+const MAX_THUMB_URL_LEN: usize = 16 * 1024;
+
+fn supported_thumbnail_url(url: &str) -> bool {
+    url.len() <= MAX_THUMB_URL_LEN
+        && (url.starts_with("https://") || url.starts_with("http://"))
+}
+
+#[test]
+fn thumbnail_urls_require_http_schemes_and_a_size_limit() {
+    assert!(supported_thumbnail_url("https://example.org/thumb.jpg"));
+    assert!(supported_thumbnail_url("http://example.org/thumb.jpg"));
+    assert!(!supported_thumbnail_url("httpmalformed://example.org/thumb.jpg"));
+    assert!(!supported_thumbnail_url("file:///tmp/thumb.jpg"));
+    assert!(!supported_thumbnail_url(&"x".repeat(MAX_THUMB_URL_LEN + 1)));
+}
 fn prune(limit: u64) -> u64 {
     let mut files = Vec::new();
     let mut total = 0;
@@ -99,7 +114,7 @@ fn cached(path: &Path, lock: &Mutex<u64>, size: (u32, u32)) -> Option<ColorImage
     }
 
     let mut bytes = Vec::with_capacity(length as usize);
-    if file
+    if (&file)
         .take(MAX_THUMB_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .is_err()
@@ -110,9 +125,7 @@ fn cached(path: &Path, lock: &Mutex<u64>, size: (u32, u32)) -> Option<ColorImage
     }
 
     if let Some(image) = decode(&bytes, size) {
-        if let Ok(file) = fs::File::open(path) {
-            let _ = file.set_modified(SystemTime::now());
-        }
+        let _ = file.set_modified(SystemTime::now());
         return Some(image);
     }
 
@@ -251,7 +264,7 @@ impl Cache {
         }
     }
     pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) {
-        if self.cap == 0 || !url.starts_with("http") {
+        if self.cap == 0 || !supported_thumbnail_url(url) {
             return;
         }
         if let Some(i) = self.textures.iter().position(|p| p.0 == url)
