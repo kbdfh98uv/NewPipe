@@ -14,6 +14,7 @@ pub struct Cache {
     rx: mpsc::Receiver<Item>,
     pending: HashSet<String>,
     failed: HashMap<String, Instant>,
+    failed_order: VecDeque<String>,
     textures: VecDeque<(String, TextureHandle)>,
     pub bytes: usize,
     cap: usize,
@@ -232,6 +233,7 @@ impl Cache {
             bytes: 0,
             pending: Default::default(),
             failed: Default::default(),
+            failed_order: Default::default(),
             textures: Default::default(),
             disk: lock,
             cap: usize::from(s.textures_mib.min(24)) << 20,
@@ -291,12 +293,20 @@ impl Cache {
     fn remember_failure(&mut self, url: String) {
         let now = Instant::now();
         self.failed.retain(|_, expires| *expires > now);
-        if self.failed.len() >= MAX_FAILED_URLS
-            && let Some(oldest) = self.failed.keys().next().cloned()
-        {
-            self.failed.remove(&oldest);
+        self.failed_order.retain(|key| self.failed.contains_key(key));
+
+        if self.failed.remove(&url).is_some() {
+            self.failed_order.retain(|key| key != &url);
+        } else if self.failed.len() >= MAX_FAILED_URLS {
+            while let Some(oldest) = self.failed_order.pop_front() {
+                if self.failed.remove(&oldest).is_some() {
+                    break;
+                }
+            }
         }
-        self.failed.insert(url, now + FAILURE_TTL);
+
+        self.failed.insert(url.clone(), now + FAILURE_TTL);
+        self.failed_order.push_back(url);
     }
 
     fn is_failed(&mut self, url: &str) -> bool {
@@ -304,6 +314,7 @@ impl Cache {
             Some(expires) if expires > Instant::now() => true,
             Some(_) => {
                 self.failed.remove(url);
+                self.failed_order.retain(|key| key != url);
                 false
             }
             None => false,
@@ -348,6 +359,7 @@ fn failed_urls_expire_and_can_be_retried() {
             "https://example.org/image.jpg".into(),
             Instant::now() - Duration::from_secs(1),
         )]),
+        failed_order: Default::default(),
         textures: Default::default(),
         bytes: 0,
         cap: 16,
@@ -370,6 +382,7 @@ fn failed_url_cooldown_is_active() {
             "https://example.org/image.jpg".into(),
             Instant::now() + FAILURE_TTL,
         )]),
+        failed_order: Default::default(),
         textures: Default::default(),
         bytes: 0,
         cap: 16,
@@ -377,6 +390,57 @@ fn failed_url_cooldown_is_active() {
     };
 
     assert!(cache.is_failed("https://example.org/image.jpg"));
+}
+
+#[test]
+fn failed_thumbnail_cache_evicts_the_oldest_entry() {
+    let (tx, _) = mpsc::sync_channel(1);
+    let (_, rx) = mpsc::sync_channel(1);
+    let mut cache = Cache {
+        tx,
+        rx,
+        pending: Default::default(),
+        failed: HashMap::new(),
+        failed_order: VecDeque::new(),
+        textures: Default::default(),
+        bytes: 0,
+        cap: 16,
+        disk: Default::default(),
+    };
+
+    for index in 0..=MAX_FAILED_URLS {
+        cache.remember_failure(format!("https://example.org/{index}.jpg"));
+    }
+
+    assert_eq!(cache.failed.len(), MAX_FAILED_URLS);
+    assert_eq!(cache.failed_order.len(), MAX_FAILED_URLS);
+    assert!(!cache.is_failed("https://example.org/0.jpg"));
+    assert!(cache.is_failed("https://example.org/128.jpg"));
+}
+
+#[test]
+fn repeated_thumbnail_failure_refreshes_without_duplicates() {
+    let (tx, _) = mpsc::sync_channel(1);
+    let (_, rx) = mpsc::sync_channel(1);
+    let mut cache = Cache {
+        tx,
+        rx,
+        pending: Default::default(),
+        failed: HashMap::new(),
+        failed_order: VecDeque::new(),
+        textures: Default::default(),
+        bytes: 0,
+        cap: 16,
+        disk: Default::default(),
+    };
+    let url = "https://example.org/retry.jpg".to_owned();
+
+    cache.remember_failure(url.clone());
+    cache.remember_failure(url.clone());
+
+    assert_eq!(cache.failed.len(), 1);
+    assert_eq!(cache.failed_order.len(), 1);
+    assert!(cache.is_failed(&url));
 }
 
 #[test]
