@@ -288,11 +288,14 @@ fn watch(id: &str) -> Reply {
         .limit(4 << 20)
         .read_to_string()
         .map_err(|e| e.to_string())?;
-    // Both values come from the same public watch page as pytube/yt-dlp.
+    // A player request without visitorData is rejected by YouTube.
     let visitor = visitor_data(&html);
-    let primary = innertube_api_key(&html)
-        .ok_or_else(|| "YouTube no publicó INNERTUBE_API_KEY en la página.".to_owned())
-        .and_then(|key| player(id, visitor.as_deref(), &key));
+    let api_key = innertube_api_key(&html);
+    let primary = match (visitor.as_deref(), api_key.as_deref()) {
+        (Some(visitor), Some(key)) => player(id, Some(visitor), key),
+        (None, _) => Err("YouTube no publicó VISITOR_DATA en la página.".into()),
+        (_, None) => Err("YouTube no publicó INNERTUBE_API_KEY en la página.".into()),
+    };
     primary.or_else(|first| watch_data(&html, id).map_err(|_| first))
 }
 
@@ -320,6 +323,9 @@ fn reads_visitor_data_and_api_key() {
     assert_eq!(innertube_api_key(page).as_deref(), Some("AIza-example"));
     assert_eq!(visitor_data("consent"), None);
     assert_eq!(innertube_api_key("consent"), None);
+    let spaced = r#"{"VISITOR_DATA" : "visitor", "INNERTUBE_API_KEY" : "key"}"#;
+    assert_eq!(visitor_data(spaced).as_deref(), Some("visitor"));
+    assert_eq!(innertube_api_key(spaced).as_deref(), Some("key"));
 }
 #[test]
 fn visionos_player_payload() {
