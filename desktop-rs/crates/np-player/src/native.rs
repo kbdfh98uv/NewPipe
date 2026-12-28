@@ -33,12 +33,16 @@ fn check(code: i32) -> Result<(), String> {
     }
 }
 unsafe extern "C" fn notify_wakeup(data: Handle) {
+    if data.is_null() {
+        return;
+    }
+
     // SAFETY: libmpv receives this pointer from Player::wake. The boxed
     // callback remains alive until mpv_terminate_destroy returns in Drop.
     let callback = unsafe { &*data.cast::<Box<dyn Fn() + Send + Sync>>() };
 
     // A Rust panic must never unwind through libmpv's C callback boundary.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback()));
 }
 
 impl Player {
