@@ -231,9 +231,10 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
         }
-        if self.player_diagnostics_at.is_none_or(|last| {
-            now.duration_since(last) >= std::time::Duration::from_secs(2)
-        }) {
+        if self
+            .player_diagnostics_at
+            .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(2))
+        {
             self.player_diagnostics_at = Some(now);
             if let Some(hw) = p.property("hwdec-current")
                 && matches!(
@@ -471,10 +472,7 @@ impl App {
         let current = format!("https://www.youtube.com/watch?v={}", item.id);
         let (seconds, progress_warning) = match self.db.progress(&current, None) {
             Ok(milliseconds) => (milliseconds.max(0) as f64 / 1000., None),
-            Err(error) => (
-                0.,
-                Some(format!("No se pudo leer el progreso: {error}")),
-            ),
+            Err(error) => (0., Some(format!("No se pudo leer el progreso: {error}"))),
         };
         let (url, audio) = np_player::select(&item.tracks, &self.s)?;
         if let Some(p) = &mut self.player

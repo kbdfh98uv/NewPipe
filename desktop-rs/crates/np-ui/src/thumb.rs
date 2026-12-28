@@ -26,8 +26,7 @@ const MAX_FAILED_URLS: usize = 128;
 const MAX_THUMB_URL_LEN: usize = 16 * 1024;
 
 fn supported_thumbnail_url(url: &str) -> bool {
-    url.len() <= MAX_THUMB_URL_LEN
-        && (url.starts_with("https://") || url.starts_with("http://"))
+    url.len() <= MAX_THUMB_URL_LEN && (url.starts_with("https://") || url.starts_with("http://"))
 }
 
 #[test]
@@ -45,7 +44,9 @@ fn thumbnail_decoder_rejects_excessive_dimensions() {
 fn thumbnail_urls_require_http_schemes_and_a_size_limit() {
     assert!(supported_thumbnail_url("https://example.org/thumb.jpg"));
     assert!(supported_thumbnail_url("http://example.org/thumb.jpg"));
-    assert!(!supported_thumbnail_url("httpmalformed://example.org/thumb.jpg"));
+    assert!(!supported_thumbnail_url(
+        "httpmalformed://example.org/thumb.jpg"
+    ));
     assert!(!supported_thumbnail_url("file:///tmp/thumb.jpg"));
     assert!(!supported_thumbnail_url(&"x".repeat(MAX_THUMB_URL_LEN + 1)));
 }
@@ -306,7 +307,8 @@ impl Cache {
     fn remember_failure(&mut self, url: String) {
         let now = Instant::now();
         self.failed.retain(|_, expires| *expires > now);
-        self.failed_order.retain(|key| self.failed.contains_key(key));
+        self.failed_order
+            .retain(|key| self.failed.contains_key(key));
 
         if self.failed.remove(&url).is_some() {
             self.failed_order.retain(|key| key != &url);

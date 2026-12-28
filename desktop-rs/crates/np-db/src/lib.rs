@@ -165,7 +165,9 @@ pub fn export(path: &Path, out: &Path) -> Result<()> {
         writer.finish()?;
     }
     archive.as_file().sync_all()?;
-    archive.persist_noclobber(out).map_err(|error| error.error)?;
+    archive
+        .persist_noclobber(out)
+        .map_err(|error| error.error)?;
     Ok(())
 }
 
@@ -186,10 +188,7 @@ fn export_never_overwrites_an_existing_backup() -> Result<()> {
 #[test]
 fn relative_database_path_uses_current_directory() {
     assert_eq!(parent_dir(Path::new("newpipe.db")), Path::new("."));
-    assert_eq!(
-        parent_dir(Path::new("data/newpipe.db")),
-        Path::new("data")
-    );
+    assert_eq!(parent_dir(Path::new("data/newpipe.db")), Path::new("data"));
 }
 
 #[test]

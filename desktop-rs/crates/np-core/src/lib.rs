@@ -24,7 +24,11 @@ fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
     }
 
-    let from: Vec<u16> = from.as_os_str().encode_wide().chain(iter::once(0)).collect();
+    let from: Vec<u16> = from
+        .as_os_str()
+        .encode_wide()
+        .chain(iter::once(0))
+        .collect();
     let to: Vec<u16> = to.as_os_str().encode_wide().chain(iter::once(0)).collect();
 
     // SAFETY: Both paths are NUL-terminated UTF-16 buffers that remain alive
@@ -136,7 +140,8 @@ impl Settings {
         s.disk_mib = s.disk_mib.min(100);
         s.ahead_mib = s.ahead_mib.clamp(16, 24);
         s.back_mib = s.back_mib.min(8);
-        s.hardware.retain(|codec| matches!(codec.as_str(), "av1" | "h264" | "vp9"));
+        s.hardware
+            .retain(|codec| matches!(codec.as_str(), "av1" | "h264" | "vp9"));
         s.hardware.sort_unstable();
         s.hardware.dedup();
         if !matches!(s.codec.as_str(), "h264" | "vp9") {
@@ -200,8 +205,10 @@ impl Settings {
 #[test]
 fn settings_save_replaces_existing_file() {
     let path = std::env::temp_dir().join(format!("np-save-{}.json", std::process::id()));
-    let mut first = Settings::default();
-    first.instance = "https://example.invalid".into();
+    let first = Settings {
+        instance: "https://example.invalid".into(),
+        ..Default::default()
+    };
     first.save(&path).unwrap();
 
     let replacement = Settings::default();

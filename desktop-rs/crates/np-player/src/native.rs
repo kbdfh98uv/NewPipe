@@ -89,9 +89,7 @@ impl Player {
             let set = *lib
                 .get::<SetOptionString>(b"mpv_set_option_string")
                 .map_err(err)?;
-            let initialize = *lib
-                .get::<Initialize>(b"mpv_initialize")
-                .map_err(err)?;
+            let initialize = *lib.get::<Initialize>(b"mpv_initialize").map_err(err)?;
             let command_fn = *lib.get::<Command>(b"mpv_command").map_err(err)?;
             let get_property_string = *lib
                 .get::<GetPropertyString>(b"mpv_get_property_string")
@@ -170,9 +168,7 @@ impl Player {
             .map_err(err)?;
         let mut ptrs: Vec<_> = a.iter().map(|s| s.as_ptr()).collect();
         ptrs.push(std::ptr::null());
-        unsafe {
-            check((self.command_fn)(self.h, ptrs.as_ptr()))
-        }
+        unsafe { check((self.command_fn)(self.h, ptrs.as_ptr())) }
     }
     pub fn property(&self, name: &str) -> Option<String> {
         unsafe {
