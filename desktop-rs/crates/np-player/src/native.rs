@@ -30,6 +30,7 @@ pub struct Player {
     wait_event: WaitEvent,
     observe: Observe,
     changed: std::cell::Cell<bool>,
+    audio_role: std::cell::Cell<AudioRole>,
     url: String,
     wake: Option<Box<Box<dyn Fn() + Send + Sync>>>,
     // Keep the DLL loaded until every player field has been dropped.
@@ -118,6 +119,13 @@ impl Player {
                 wait_event,
                 observe,
                 changed: Default::default(),
+                audio_role: std::cell::Cell::new(
+                    tracks
+                        .iter()
+                        .find(|t| t.url == audio.unwrap_or(url))
+                        .map(|t| t.role)
+                        .unwrap_or_default(),
+                ),
                 url: url.into(),
                 wake: None,
                 _lib: lib,
@@ -162,6 +170,49 @@ impl Player {
             Ok(p)
         }
     }
+    pub fn audio_role(&self) -> AudioRole {
+        self.audio_role.get()
+    }
+
+    // A manifest can expose additional languages only after the demuxer opens.
+    fn select_original(&self) -> Result<(), String> {
+        let count = self
+            .property("track-list/count")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut total = 0;
+        let mut dubbed = false;
+        for i in 0..count.min(256) {
+            let get = |key: &str| self.property(&format!("track-list/{i}/{key}"));
+            if get("type").as_deref() != Some("audio") {
+                continue;
+            }
+            total += 1;
+            let title = get("title").unwrap_or_default().to_lowercase();
+            if title.contains("dubbed") || title.contains("doblado") {
+                dubbed = true;
+                continue;
+            }
+            if (get("original").as_deref() == Some("yes")
+                || title
+                    .split(|c: char| !c.is_alphabetic())
+                    .any(|s| s == "original"))
+                && let Some(id) = get("id")
+            {
+                if get("selected").as_deref() != Some("yes") {
+                    self.command(&["set", "aid", &id])?;
+                }
+                self.audio_role.set(AudioRole::Original);
+                return Ok(());
+            }
+        }
+        if (total > 1 || dubbed) && self.audio_role.get() != AudioRole::Original {
+            self.command(&["set", "aid", "no"])?;
+            self.audio_role.set(AudioRole::Alternate);
+        }
+        Ok(())
+    }
+
     pub fn can_reuse(&self, next_url: &str) -> bool {
         same_network_policy(&self.url, next_url)
     }
@@ -201,6 +252,7 @@ impl Player {
         self.command(&["set", "pause", "no"])?;
         self.command(&["loadfile", url, "replace"])?;
         self.url = url.into();
+        self.audio_role.set(AudioRole::Unknown);
         Ok(())
     }
     pub fn resume(&self, pos: f64) -> Result<(), String> {
@@ -216,7 +268,14 @@ impl Player {
         }
         // MPV_FORMAT_NONE only signals changes. Never subscribe to time-pos
         // since that could wake the UI for every decoded frame.
-        for key in [c"pause", c"mute", c"speed", c"volume", c"duration"] {
+        for key in [
+            c"paused-for-cache",
+            c"pause",
+            c"mute",
+            c"speed",
+            c"volume",
+            c"duration",
+        ] {
             check(unsafe { (self.observe)(self.h, 1, key.as_ptr(), 0) })?;
         }
         let mut cb: Box<Box<dyn Fn() + Send + Sync>> = Box::new(Box::new(f));
@@ -248,7 +307,11 @@ impl Player {
                     0 => return Ok(None),
                     1 => return Ok(Some(Outcome::Closed)),
                     // FILE_LOADED, PLAYBACK_RESTART (including seeks), PROPERTY_CHANGE.
-                    8 | 21 | 22 => self.changed.set(true),
+                    8 => {
+                        self.select_original()?;
+                        self.changed.set(true);
+                    }
+                    21 | 22 => self.changed.set(true),
                     7 if !e.data.is_null() => {
                         let d = e.data.cast::<i32>();
                         if let Some(outcome) = end_file(*d, *d.add(1)) {

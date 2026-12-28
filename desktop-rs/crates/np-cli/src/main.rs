@@ -34,6 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     url: arg,
                     height: 0,
                     bitrate: 0,
+                    role: Default::default(),
                 }]
             } else {
                 serde_json::from_value::<np_core::StreamInfo>(fetch(&s, "info", &arg)?)?.tracks

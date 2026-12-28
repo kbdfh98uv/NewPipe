@@ -1,8 +1,18 @@
-use np_core::{Settings, Track};
+use np_core::{AudioRole, Settings, Track};
 pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a str>), String> {
+    let original = t.iter().any(|a| a.role == AudioRole::Original);
+    let eligible = |a: &Track| {
+        if original {
+            a.role == AudioRole::Original
+        } else {
+            a.role == AudioRole::Unknown
+        }
+    };
+    let muxed =
+        |v: &Track| v.mime.contains("mp4a") || v.mime.contains("opus") || v.mime.contains("vorbis");
     let audio = t
         .iter()
-        .filter(|x| x.mime.starts_with("audio/"))
+        .filter(|x| x.mime.starts_with("audio/") && eligible(x))
         .max_by_key(|x| x.bitrate)
         .map(|x| x.url.as_str());
     if s.audio_only
@@ -12,7 +22,14 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
     }
     let video = t
         .iter()
-        .filter(|x| x.height > 0 && x.height <= s.height)
+        .filter(|x| x.height > 0 && x.height <= s.height && x.role != AudioRole::Alternate)
+        .filter(|x| {
+            if muxed(x) {
+                eligible(x)
+            } else {
+                audio.is_some() || !original
+            }
+        })
         .max_by_key(|x| {
             let m = &x.mime;
             let av = m.contains("av01") || m.contains("av1");
@@ -29,17 +46,10 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
             )
         });
     if let Some(v) = video {
-        return Ok((
-            &v.url,
-            if v.mime.contains("mp4a") || v.mime.contains("opus") {
-                None
-            } else {
-                audio
-            },
-        ));
+        return Ok((&v.url, if muxed(v) { None } else { audio }));
     }
     t.iter()
-        .find(|x| x.mime.starts_with("application/"))
+        .find(|x| x.mime.starts_with("application/") && !original)
         .map(|x| (x.url.as_str(), None))
         .ok_or("Sin pista compatible con el límite".into())
 }
@@ -112,6 +122,11 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
     vec![
         ("hwdec", "auto-safe".into()),
         ("cache", "yes".into()),
+        ("cache-pause", "yes".into()),
+        ("cache-pause-initial", "yes".into()),
+        ("cache-pause-wait", "2".into()),
+        ("demuxer-readahead-secs", "12".into()),
+        ("framedrop", "vo".into()),
         ("idle", "yes".into()),
         (
             "force-window",
@@ -239,6 +254,7 @@ fn preferences() {
         url: m.into(),
         height: h,
         bitrate: 1,
+        role: Default::default(),
     };
     let t = [
         track("av01", 720),
@@ -305,6 +321,7 @@ fn caps() {
         url: m.into(),
         height: 720,
         bitrate: 1,
+        role: Default::default(),
     });
     assert_eq!(select(&t, &s).unwrap().0, "vp9");
     s.hardware.push("av1".into());
@@ -313,4 +330,32 @@ fn caps() {
     assert!(select(&t, &s).is_err());
     let mut r = Retry::default();
     assert_eq!((0..5).filter_map(|_| r.delay(-13)).count(), 3);
+}
+
+#[test]
+fn original_beats_dub_and_combined_video() {
+    let track = |url: &str, mime: &str, height, bitrate, role| Track {
+        url: url.into(),
+        mime: mime.into(),
+        height,
+        bitrate,
+        role,
+    };
+    let t = [
+        track("dub", "audio/mp4", 0, 256000, AudioRole::Alternate),
+        track("original", "audio/webm", 0, 64000, AudioRole::Original),
+        track(
+            "combined",
+            "video/mp4; avc1,mp4a",
+            720,
+            200000,
+            AudioRole::Unknown,
+        ),
+        track("video", "video/mp4; avc1", 480, 160000, AudioRole::Unknown),
+    ];
+    let mut s = Settings::default();
+    assert_eq!(select(&t, &s).unwrap(), ("video", Some("original")));
+    s.audio_only = true;
+    assert_eq!(select(&t, &s).unwrap(), ("original", None));
+    assert!(select(&t[..1], &s).is_err());
 }

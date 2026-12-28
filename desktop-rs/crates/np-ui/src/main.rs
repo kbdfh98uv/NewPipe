@@ -73,6 +73,10 @@ struct App {
     #[cfg(feature = "mpv")]
     player_poll_at: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
+    buffering_since: Option<std::time::Instant>,
+    #[cfg(feature = "mpv")]
+    selected_height: u32,
+    #[cfg(feature = "mpv")]
     player_diagnostics_at: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
     reusable: bool,
@@ -145,6 +149,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 player_snapshot: None,
                 #[cfg(feature = "mpv")]
                 player_poll_at: None,
+                #[cfg(feature = "mpv")]
+                buffering_since: None,
+                #[cfg(feature = "mpv")]
+                selected_height: 0,
                 #[cfg(feature = "mpv")]
                 player_diagnostics_at: None,
                 #[cfg(feature = "mpv")]
@@ -229,6 +237,11 @@ impl App {
             })
         {
             let mut state = player::State::read(p);
+            if !state.paused && p.property("paused-for-cache").as_deref() == Some("yes") {
+                self.buffering_since.get_or_insert(now);
+            } else {
+                self.buffering_since = None;
+            }
             // A seek leaves no position for a moment; keep showing the last one.
             state.position = state
                 .position
@@ -270,6 +283,35 @@ impl App {
             {
                 self.s.hardware.push(codec);
                 let _ = self.s.save(CONFIG.as_ref());
+            }
+        }
+        // A single downshift per video. Never change the saved quality preference.
+        if matches!(event, Ok(None))
+            && self.pending.is_none()
+            && !self.s.audio_only
+            && self
+                .buffering_since
+                .is_some_and(|since| now.duration_since(since).as_secs() >= 8)
+            && let Some(item) = self.fallback.as_mut()
+            && item
+                .tracks
+                .iter()
+                .any(|t| t.height > 0 && t.height < self.selected_height)
+        {
+            let height = self.selected_height;
+            item.tracks.retain(|t| t.height < height);
+            if np_player::select(&item.tracks, &self.s).is_ok()
+                && let Some(item) = self.fallback.take()
+            {
+                let _ = self
+                    .db
+                    .progress(&self.current, Some((self.retry.position * 1000.) as i64));
+                if let Err(error) = self.play(frame, item) {
+                    self.status = error;
+                    self.failed = true;
+                }
+                self.fallback = None;
+                return;
             }
         }
         match event {
@@ -514,6 +556,10 @@ impl App {
             && audio.is_none()
             && self.reusable
             && p.can_reuse(url)
+            && !item
+                .tracks
+                .iter()
+                .any(|t| t.role == np_core::AudioRole::Original)
             && !self.s.audio_only
         {
             p.replace(url, seconds)?;
@@ -527,6 +573,12 @@ impl App {
             )?);
             self.reusable = audio.is_none() && !self.s.audio_only;
         }
+        self.buffering_since = None;
+        self.selected_height = item
+            .tracks
+            .iter()
+            .find(|t| t.url == url)
+            .map_or(0, |t| t.height);
         self.player_diagnostics_at = None;
         self.player_snapshot = self.player.as_ref().map(player::State::read);
         self.player_poll_at = Some(std::time::Instant::now());
@@ -538,7 +590,11 @@ impl App {
         self.opened_audio = self.s.audio_only;
         let chosen = url.to_owned();
         let mut alt = item.tracks;
+        let verified = alt.iter().any(|t| t.role == np_core::AudioRole::Original);
         alt.retain(|t| t.url != chosen);
+        if verified && !alt.iter().any(|t| t.role == np_core::AudioRole::Original) {
+            alt.clear();
+        }
         self.fallback = if np_player::select(&alt, &self.s).is_ok() {
             Some(StreamInfo {
                 tracks: alt,

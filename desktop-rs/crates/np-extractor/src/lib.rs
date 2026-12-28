@@ -1,3 +1,4 @@
+mod audio;
 use np_core::{ChannelInfo, StreamInfo, Track};
 use serde_json::{Value as V, json};
 use std::{
@@ -144,6 +145,7 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
                         .and_then(|h| h.try_into().ok())
                         .unwrap_or_default(),
                     bitrate: t["bitrate"].as_u64().unwrap_or_default(),
+                    role: audio::role(t),
                 })
             }
         }
@@ -161,8 +163,20 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
                 mime: mime.into(),
                 height: 0,
                 bitrate: 0,
+                role: Default::default(),
             })
         }
+    }
+    if tracks
+        .iter()
+        .any(|t| t.role == np_core::AudioRole::Alternate)
+        && !tracks
+            .iter()
+            .any(|t| t.role == np_core::AudioRole::Original)
+    {
+        return Err(MediaError::Unavailable(
+            "Hay pistas alternativas pero no se identificó el audio original.".into(),
+        ));
     }
     if tracks.is_empty() {
         if ["formats", "adaptiveFormats"]
@@ -667,7 +681,7 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
             ("formatStreams", "formats"),
             ("adaptiveFormats", "adaptiveFormats"),
         ] {
-            data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"height":t["height"].as_u64().or_else(||["resolution","qualityLabel","size"].iter().find_map(|k|{let label=t[k].as_str()?.rsplit('x').next()?;label.split('p').next()?.parse::<u64>().ok()})),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
+            data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"audioTrack":t["audioTrack"],"xtags":t["xtags"],"height":t["height"].as_u64().or_else(||["resolution","qualityLabel","size"].iter().find_map(|k|{let label=t[k].as_str()?.rsplit('x').next()?;label.split('p').next()?.parse::<u64>().ok()})),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
         }
         let mut item = json!(
             info(&json!({"videoDetails":v,"streamingData":data})).map_err(|e| e.to_string())?

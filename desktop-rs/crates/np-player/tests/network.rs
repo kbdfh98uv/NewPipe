@@ -45,6 +45,7 @@ fn reconnect_local() {
             mime: "audio/wav".into(),
             height: 0,
             bitrate: 0,
+            role: Default::default(),
         }],
         None,
     )
@@ -85,6 +86,7 @@ fn position_appears_once_loaded() {
         mime: "audio/wav".into(),
         height: 0,
         bitrate: 0,
+        role: Default::default(),
     };
     let mut p = np_player::Player::open(&s, &[track], None).unwrap();
     let loaded = (0..200).any(|_| {

@@ -60,12 +60,21 @@ pub struct StreamInfo {
     pub detail: String,
     pub tracks: Vec<Track>,
 }
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AudioRole {
+    Original,
+    Alternate,
+    #[default]
+    Unknown,
+}
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Track {
     pub url: String,
     pub mime: String,
     pub height: u32,
     pub bitrate: u64,
+    #[serde(default)]
+    pub role: AudioRole,
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct ChannelInfo {

@@ -23,6 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     mime: "application/direct".into(),
                     height: 0,
                     bitrate: 0,
+                    role: Default::default(),
                 }],
                 None,
             )?);

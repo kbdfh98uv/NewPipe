@@ -322,6 +322,20 @@ impl App {
                     ))
                     .color(IDLE),
                 );
+                #[cfg(feature = "mpv")]
+                if ui.available_width() > 400.
+                    && let Some(player) = &self.player
+                {
+                    ui.small(if self.buffering_since.is_some() {
+                        "Cargando…"
+                    } else {
+                        match player.audio_role() {
+                            np_core::AudioRole::Original => "Audio original",
+                            np_core::AudioRole::Alternate => "Sin audio · original ambiguo",
+                            np_core::AudioRole::Unknown => "Audio sin identificar",
+                        }
+                    });
+                }
                 ui.add(Label::new(RichText::new(&self.video_title).strong()).truncate());
             }
         });
