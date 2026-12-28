@@ -136,6 +136,22 @@ impl Settings {
         }
 
         let mut s: Self = serde_json::from_slice(&raw)?;
+        // Retired providers must not silently opt private installations into public servers.
+        if s.instance
+            .split(',')
+            .any(|url| url.trim().starts_with("pt+"))
+        {
+            s.instance = s
+                .instance
+                .split(',')
+                .map(str::trim)
+                .filter(|url| !url.is_empty() && !url.starts_with("pt+"))
+                .collect::<Vec<_>>()
+                .join(",");
+            if s.instance.is_empty() {
+                s.direct_experimental = true;
+            }
+        }
         s.textures_mib = s.textures_mib.min(24);
         s.disk_mib = s.disk_mib.min(100);
         s.ahead_mib = s.ahead_mib.clamp(16, 24);
@@ -268,4 +284,29 @@ pub fn portable() -> io::Result<()> {
         std::env::set_current_dir(dir)?
     }
     Ok(())
+}
+
+#[test]
+fn migrate_old_providers() {
+    let path = std::env::temp_dir().join(format!("np-provider-{}.json", std::process::id()));
+    for (old, expected, direct) in [
+        ("pt+https://old.example", "", true),
+        (
+            "pt+https://old.example, https://video.example",
+            "https://video.example",
+            false,
+        ),
+        ("", "", false),
+    ] {
+        Settings {
+            instance: old.into(),
+            ..Settings::default()
+        }
+        .save(&path)
+        .unwrap();
+        let settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.instance, expected);
+        assert_eq!(settings.direct_experimental, direct);
+    }
+    fs::remove_file(path).unwrap();
 }

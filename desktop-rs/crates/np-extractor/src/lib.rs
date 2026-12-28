@@ -317,12 +317,16 @@ fn player_reply(v: &V, id: &str) -> Reply {
 
 fn watch(id: &str) -> Reply {
     // Use the same browser identity as the player request to obtain visitorData.
-    let body = player_payload(id, None)?;
-    let user_agent = string(&body["context"]["client"]["userAgent"]);
+    let body = player_payload(id, None);
+    let user_agent = body
+        .as_ref()
+        .ok()
+        .and_then(|v| v["context"]["client"]["userAgent"].as_str())
+        .unwrap_or("NewPipe-Desktop");
     let html = agent()
         .get("https://www.youtube.com/watch")
         .query("v", id)
-        .header("User-Agent", user_agent.as_str())
+        .header("User-Agent", user_agent)
         .header("Accept", "text/html,application/xhtml+xml")
         .header("Accept-Language", "es-419,es;q=0.9,en;q=0.8")
         .call()
@@ -332,7 +336,7 @@ fn watch(id: &str) -> Reply {
         .limit(8 << 20)
         .read_to_string()
         .map_err(|e| youtube_http_error("watch", e))?;
-    watch_reply_with_payload(&html, id, Some(body))
+    watch_reply(&html, id, body)
 }
 
 fn youtube_http_error(stage: &str, error: ureq::Error) -> String {
@@ -342,31 +346,24 @@ fn youtube_http_error(stage: &str, error: ureq::Error) -> String {
     }
 }
 
-#[cfg(test)]
-fn watch_reply(html: &str, id: &str) -> Reply {
-    let body = if visitor_data(html).is_some() && innertube_api_key(html).is_some() {
-        match player_payload(id, None) {
-            Ok(body) => Some(body),
-            Err(first) => return watch_data(html, id).map_err(|_| first),
+fn watch_reply(html: &str, id: &str, body: Reply) -> Reply {
+    let mut body = match body {
+        Ok(body) if body["context"]["client"].is_object() => body,
+        Ok(_) => {
+            return watch_data(html, id).map_err(|_| "youtube.js · context.client inválido".into());
         }
-    } else {
-        None
+        Err(error) => return watch_data(html, id).map_err(|_| error),
     };
-    watch_reply_with_payload(html, id, body)
-}
-
-fn watch_reply_with_payload(html: &str, id: &str, body: Option<V>) -> Reply {
     // A player request without visitorData is rejected by YouTube.
     let visitor = visitor_data(html);
     let api_key = innertube_api_key(html);
-    let primary = match (visitor.as_deref(), api_key.as_deref(), body) {
-        (Some(visitor), Some(key), Some(mut body)) => {
+    let primary = match (visitor.as_deref(), api_key.as_deref()) {
+        (Some(visitor), Some(key)) => {
             body["context"]["client"]["visitorData"] = json!(visitor);
             player_request(id, &body, key)
         }
-        (None, _, _) => Err("YouTube no publicó VISITOR_DATA en la página.".into()),
-        (_, None, _) => Err("YouTube no publicó INNERTUBE_API_KEY en la página.".into()),
-        (_, _, None) => Err("No se pudo preparar la solicitud de YouTube.".into()),
+        (None, _) => Err("YouTube no publicó VISITOR_DATA en la página.".into()),
+        (_, None) => Err("YouTube no publicó INNERTUBE_API_KEY en la página.".into()),
     };
     primary.or_else(|first| watch_data(html, id).map_err(|_| first))
 }
@@ -484,13 +481,26 @@ fn watch_only_public_matches() {
 
     // If InnerTube configuration is unavailable, keep the public page fallback.
     let public_page = r#"var ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"url":"https://example.org/video.mp4","mimeType":"video/mp4","height":360}]}};"#;
-    let fallback = watch_reply(public_page, "abc").unwrap();
+    for payload in [
+        Err("payload inválido".into()),
+        Ok(json!({"context":{"client":7}})),
+    ] {
+        assert_eq!(
+            watch_reply(public_page, "abc", payload).unwrap()["id"],
+            "abc"
+        );
+    }
+    assert_eq!(
+        watch_reply("consent", "abc", Err("payload inválido".into())).unwrap_err(),
+        "payload inválido"
+    );
+    let fallback = watch_reply(public_page, "abc", player_payload("abc", None)).unwrap();
     assert_eq!(
         fallback["tracks"][0]["url"],
         "https://example.org/video.mp4"
     );
     assert!(
-        watch_reply("consent", "abc")
+        watch_reply("consent", "abc", player_payload("abc", None))
             .unwrap_err()
             .contains("VISITOR_DATA")
     );
@@ -601,6 +611,9 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Re
         _ => return Err("Comando o ID no válido".into()),
     };
     let v: V = req
+        .config()
+        .timeout_global(Some(Duration::from_secs(4)))
+        .build()
         .call()
         .map_err(|e| match e {
             ureq::Error::StatusCode(code) => format!("HTTP {code}"),
@@ -823,7 +836,7 @@ fn agent() -> &'static ureq::Agent {
             // Dead servers fail fast; slow but working ones may finish.
             .timeout_connect(Some(Duration::from_secs(4)))
             .timeout_recv_response(Some(Duration::from_secs(6)))
-            .timeout_global(Some(Duration::from_secs(20)))
+            .timeout_global(Some(Duration::from_secs(8)))
             .max_idle_connections(3)
             .max_idle_connections_per_host(1)
             .build()
@@ -919,7 +932,7 @@ fn hybrid_routes() {
     );
     s.direct_experimental = true;
     assert!(route(&s, "info", "").is_empty());
-    s.instance = "pt+https://example.org".into();
+    s.instance = "https://example.org".into();
     for cmd in ["search", "info", "channel"] {
         assert_eq!(route(&s, cmd, ""), s.instance)
     }
