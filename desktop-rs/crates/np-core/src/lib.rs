@@ -1,5 +1,12 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct StreamInfo {
     pub id: String,
@@ -85,9 +92,69 @@ impl Settings {
         Ok(s)
     }
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        fs::write(path, serde_json::to_vec_pretty(self)?)
+        let data = serde_json::to_vec_pretty(self)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+
+        let mut candidate = None;
+        for _ in 0..32 {
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let temporary = parent.join(format!(
+                ".np-settings-{}-{sequence}.tmp",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+            {
+                Ok(file) => {
+                    candidate = Some((file, temporary));
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        let Some((mut file, temporary)) = candidate else {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "No se pudo reservar un archivo temporal para los ajustes",
+            ));
+        };
+        let written = file.write_all(&data).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(error) = written {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        if let Err(error) = fs::rename(&temporary, path) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        if let Ok(directory) = fs::File::open(parent) {
+            let _ = directory.sync_all();
+        }
+        Ok(())
     }
 }
+#[test]
+fn settings_save_replaces_existing_file() {
+    let path = std::env::temp_dir().join(format!("np-save-{}.json", std::process::id()));
+    let mut first = Settings::default();
+    first.instance = "https://example.invalid".into();
+    first.save(&path).unwrap();
+
+    let replacement = Settings::default();
+    replacement.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).unwrap(), replacement);
+
+    fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn limits() {
     let p = std::env::temp_dir().join(format!("np-{}.json", std::process::id()));
