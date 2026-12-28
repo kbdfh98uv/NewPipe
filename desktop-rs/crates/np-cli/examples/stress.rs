@@ -31,6 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 .into(),
                 height: if audio.is_some() { 360 } else { 0 },
+                fps: 0,
                 bitrate: 0,
                 label: String::new(),
                 role: Default::default(),
@@ -40,6 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     url: a.clone(),
                     mime: "audio/mp4".into(),
                     height: 0,
+                    fps: 0,
                     bitrate: 0,
                     label: String::new(),
                     role: Default::default(),

@@ -1,6 +1,6 @@
 # VoltTube · Cliente nativo de YouTube
 
-Prototipo nativo GPL-3.0-or-later. egui/eframe con glow y libmpv API 2 por carga dinámica. El perfil potato limita el demuxer a 16 MiB delante y 8 detrás, las texturas a 8 MiB y el disco a 100 MiB. La resolución inicial es 480p con preferencia por H.264 y reproducción automática desactivada. Se respetan los ajustes guardados.
+Prototipo nativo GPL-3.0-or-later. egui/eframe con glow y libmpv API 2 por carga dinámica. El perfil potato limita el demuxer a 16 MiB delante y 8 detrás, las texturas a 8 MiB y el disco a 100 MiB. Se respetan los ajustes guardados. La reproducción automática empieza desactivada.
 
 ## Arch Linux x86_64
 
@@ -132,3 +132,19 @@ La caché del reproductor espera dos segundos de contenido para recuperarse. Si 
 Los comentarios se consultan bajo demanda mediante Invidious. «Ver respuestas» carga el hilo en la misma instancia cuando proporciona una continuación. Solo se conserva una página de respuestas a la vez. Pulsá una marca como 4:11 o 1:04:11 para saltar al instante indicado. Los emojis son monocromos y algunos compuestos se muestran por separado.
 
 Pulsá el nombre o la inicial de un autor para ver su canal cuando haya un identificador disponible. Podés suscribirte en el perfil, debajo del video, desde los tres puntos del resultado o con clic derecho sobre el nombre en comentarios. La suscripción se guarda localmente en newpipe.db. No modifica tu cuenta de YouTube. Las iniciales sustituyen a las fotos para evitar descargas adicionales.
+
+### Equipos con poca memoria
+
+Para usar **Nano** en una instalación existente, abrí Ajustes, elegí Nano, guardá y reiniciá VoltTube. Podés conservar tu base de datos. El perfil mantiene el proveedor, la preferencia de solo audio y la aceleración detectada. Al elegir un perfil se restablece la preferencia por H.264. El tamaño de la ventana y las cachés se aplican al reiniciar.
+
+| Perfil | Límite inicial | Texturas | Búfer delante / detrás |
+|---|---:|---:|---:|
+| Nano | 360p | 4 MiB | 8 / 2 MiB |
+| Potato | 480p | 8 MiB | 16 / 8 MiB |
+| Normal | 720p | 16 MiB | 20 / 8 MiB |
+
+Si falta settings.json se elige Nano hasta 1536 MiB de RAM total o con menos de 384 MiB disponibles. Normal se selecciona desde 7168 MiB totales y 2048 MiB disponibles. En los demás casos se usa Potato. Se usa la memoria informada por el SO, sin interpretar cuotas de contenedores.
+
+Nano abre una ventana de 960 × 540, limita las miniaturas a 160 × 90 y emplea un trabajador de imágenes y uno para el feed. Prioriza pistas de hasta 30 fps cuando conoce la frecuencia. El límite de resolución es para pistas explícitas. Los manifiestos pueden seleccionar otras calidades. Si hay pausas con una conexión irregular, aumentá el búfer delantero a 12 o 16 MiB. Si falta la calidad elegida, podés subir el límite o activar solo audio.
+
+La meta de 1 GB total sigue pendiente de verificación en equipos reales. El presupuesto de texturas y el del demuxer no limitan la memoria total del proceso. Ver docs/BUDGETS.md.

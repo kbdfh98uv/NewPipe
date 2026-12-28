@@ -45,6 +45,9 @@ fn memory_mib() -> Option<(u64, u64)> {
 }
 
 impl Settings {
+    pub fn low_memory(&self) -> bool {
+        self.nano() && memory_mib().is_some_and(|(_, free)| free < 128)
+    }
     pub fn nano(&self) -> bool {
         self.profile == "nano"
     }

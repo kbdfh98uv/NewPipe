@@ -37,6 +37,7 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
             let h = m.contains("avc") || m.contains("h264");
             let vp = m.contains("vp9") || m.contains("vp09");
             (
+                !s.nano() || x.fps <= 30,
                 av && has("av1"),
                 h && has("h264") || vp && has("vp9"),
                 h || vp,
@@ -51,7 +52,12 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
     t.iter()
         .find(|x| x.mime.starts_with("application/") && !original)
         .map(|x| (x.url.as_str(), None))
-        .ok_or("Sin pista compatible con el límite".into())
+        .ok_or_else(|| {
+            format!(
+                "Sin pista compatible con {}p. Probá otra calidad en Ajustes o activá Solo audio.",
+                s.height
+            )
+        })
 }
 #[cfg(feature = "mpv")]
 const YOUTUBE_CDN_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
@@ -262,6 +268,7 @@ fn preferences() {
         mime: m.into(),
         url: m.into(),
         height: h,
+        fps: 0,
         bitrate: 1,
         label: String::new(),
         role: Default::default(),
@@ -333,6 +340,7 @@ fn caps() {
         mime: m.into(),
         url: m.into(),
         height: 720,
+        fps: 0,
         bitrate: 1,
         label: String::new(),
         role: Default::default(),
@@ -352,6 +360,7 @@ fn original_beats_dub_and_combined_video() {
         url: url.into(),
         mime: mime.into(),
         height,
+        fps: 0,
         bitrate,
         label: String::new(),
         role,
@@ -390,4 +399,22 @@ fn nano_limits_survive_player_options() {
         opts.iter()
             .any(|(k, v)| *k == "vd-lavc-threads" && matches!(v.as_str(), "1" | "2"))
     );
+}
+
+#[test]
+fn nano_prefers_lower_frame_rate_without_excluding_available_video() {
+    let mut s = Settings::default();
+    s.preset("nano");
+    let tracks = [30, 60].map(|fps| Track {
+        url: fps.to_string(),
+        mime: "video/mp4; avc1".into(),
+        height: 360,
+        fps,
+        bitrate: fps.into(),
+        role: AudioRole::Unknown,
+        label: String::new(),
+    });
+    assert_eq!(select(&tracks, &s).unwrap().0, "30");
+    assert_eq!(select(&tracks[1..], &s).unwrap().0, "60");
+    assert_eq!(select(&tracks, &Settings::default()).unwrap().0, "60");
 }

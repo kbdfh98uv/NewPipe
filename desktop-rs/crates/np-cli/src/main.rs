@@ -34,6 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     mime: "application/direct".into(),
                     url: arg,
                     height: 0,
+                    fps: 0,
                     bitrate: 0,
                     label: String::new(),
                     role: Default::default(),

@@ -89,6 +89,8 @@ pub struct Track {
     pub height: u32,
     pub bitrate: u64,
     #[serde(default)]
+    pub fps: u32,
+    #[serde(default)]
     pub role: AudioRole,
     #[serde(default)]
     pub label: String,

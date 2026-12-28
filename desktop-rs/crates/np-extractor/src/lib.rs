@@ -154,6 +154,10 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
                         .as_u64()
                         .and_then(|h| h.try_into().ok())
                         .unwrap_or_default(),
+                    fps: t["fps"]
+                        .as_u64()
+                        .and_then(|n| n.try_into().ok())
+                        .unwrap_or_default(),
                     bitrate: t["bitrate"].as_u64().unwrap_or_default(),
                     label: audio::label(t),
                     role: audio::role(t),
@@ -173,6 +177,7 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
                 url: url.into(),
                 mime: mime.into(),
                 height: 0,
+                fps: 0,
                 bitrate: 0,
                 label: String::new(),
                 role: Default::default(),
@@ -743,7 +748,7 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
             ("formatStreams", "formats"),
             ("adaptiveFormats", "adaptiveFormats"),
         ] {
-            data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"audioTrack":t["audioTrack"],"xtags":t["xtags"],"height":t["height"].as_u64().or_else(||["resolution","qualityLabel","size"].iter().find_map(|k|{let label=t[k].as_str()?.rsplit('x').next()?;label.split('p').next()?.parse::<u64>().ok()})),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
+            data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"audioTrack":t["audioTrack"],"xtags":t["xtags"],"fps":t["fps"],"height":t["height"].as_u64().or_else(||["resolution","qualityLabel","size"].iter().find_map(|k|{let label=t[k].as_str()?.rsplit('x').next()?;label.split('p').next()?.parse::<u64>().ok()})),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
         }
         let details = json!({"videoId":v["videoId"],"author":v["author"],"title":v["title"],"authorId":v["authorId"],"channelId":v["channelId"],"thumbnail":v["thumbnail"]});
         let item = json!(

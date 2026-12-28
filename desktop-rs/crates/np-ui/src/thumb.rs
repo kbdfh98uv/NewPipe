@@ -261,6 +261,14 @@ impl Cache {
     pub fn disk_bytes(&self) -> Option<u64> {
         self.disk.try_lock().ok().map(|v| *v)
     }
+    pub fn trim_to(&mut self, budget: usize) {
+        while self.bytes > budget {
+            let Some((_, old, _)) = self.textures.pop_front() else {
+                break;
+            };
+            self.bytes -= old.byte_size();
+        }
+    }
     pub fn drain(&mut self, ctx: &Context) {
         while let Ok((url, img)) = self.rx.try_recv() {
             self.pending.remove(&url);
@@ -269,13 +277,7 @@ impl Cache {
                 if cost > self.cap {
                     continue;
                 }
-                while self.bytes + cost > self.cap {
-                    if let Some((_, old, _)) = self.textures.pop_front() {
-                        self.bytes -= old.byte_size()
-                    } else {
-                        break;
-                    }
-                }
+                self.trim_to(self.cap - cost);
                 self.bytes += cost;
                 let accent = img
                     .pixels()
@@ -384,6 +386,8 @@ fn texture_eviction() {
     }
     assert_eq!(c.bytes, 16);
     assert_eq!(c.textures[0].0, "499");
+    c.trim_to(0);
+    assert!(c.textures.is_empty() && c.bytes == 0);
 }
 #[test]
 fn failed_urls_expire_and_can_be_retried() {

@@ -319,6 +319,10 @@ impl App {
             .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(2))
         {
             self.player_diagnostics_at = Some(now);
+            // Only reclaim offscreen thumbnails. No wakeups just for pressure.
+            if self.tab == 3 && self.cache.bytes > 1 << 20 && self.s.low_memory() {
+                self.cache.trim_to(1 << 20);
+            }
             if let Some(hw) = p.property("hwdec-current")
                 && matches!(
                     hw.as_str(),
@@ -669,6 +673,9 @@ impl App {
         };
         self.status = progress_warning.unwrap_or_else(|| item.title.clone());
         self.opened_audio = self.s.audio_only;
+        if self.s.nano() {
+            self.cache.trim_to(2 << 20);
+        }
         self.fallback = Some(url.to_owned());
         self.current = current;
         self.retry.position = seconds;
