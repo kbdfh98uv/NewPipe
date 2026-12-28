@@ -95,7 +95,75 @@ const MAX_IMAGE_WIDTH: u32 = 1920;
 const MAX_IMAGE_HEIGHT: u32 = 1080;
 const MAX_IMAGE_ALLOC: u64 = 12 << 20;
 
+// Choose the smallest native IDCT that still covers the fitted thumbnail.
+// Other JPEG variants fall back to the same limited decoder as PNG and WebP.
+fn reduced_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<image::RgbImage> {
+    use zune_jpeg::{
+        JpegDecoder, JpegScale,
+        zune_core::{colorspace::ColorSpace, options::DecoderOptions},
+    };
+    let opts = DecoderOptions::default()
+        .set_max_width(MAX_IMAGE_WIDTH as usize)
+        .set_max_height(MAX_IMAGE_HEIGHT as usize)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(std::io::Cursor::new(bytes), opts);
+    decoder.decode_headers().ok()?;
+    let scale = [
+        JpegScale::Eighth,
+        JpegScale::Quarter,
+        JpegScale::ThreeEighths,
+        JpegScale::Half,
+        JpegScale::FiveEighths,
+        JpegScale::ThreeQuarters,
+        JpegScale::SevenEighths,
+    ]
+    .into_iter()
+    .find(|&s| {
+        decoder
+            .scaled_dimensions(s)
+            .is_some_and(|(w, h)| w >= size.0 as usize || h >= size.1 as usize)
+    })?;
+    let (w, h) = decoder.scaled_dimensions(scale)?;
+    let len = decoder.scaled_output_buffer_size(scale)?;
+    if len != w * h * 3 || len > MAX_IMAGE_ALLOC as usize {
+        return None;
+    }
+    let mut rgb = vec![0; len];
+    decoder.decode_scaled_into(scale, &mut rgb).ok()?;
+    image::RgbImage::from_raw(w as u32, h as u32, rgb)
+}
+#[test]
+fn reduced_jpeg_keeps_colors_and_aspect() {
+    let mut encoded = Vec::new();
+    let src = image::RgbImage::from_pixel(1280, 720, image::Rgb([194, 76, 28]));
+    image::codecs::jpeg::JpegEncoder::new(&mut encoded)
+        .encode_image(&src)
+        .unwrap();
+    let im = reduced_jpeg(&encoded, (160, 90)).unwrap();
+    assert_eq!(im.dimensions(), (160, 90));
+    let c = im.get_pixel(3, 3);
+    assert!(c[0] > 180 && c[1] < 90 && c[2] < 40);
+    assert_eq!(
+        decode(&encoded, (320, 180)).unwrap().resolution(),
+        [320, 180]
+    );
+}
 fn decode(bytes: &[u8], size: (u32, u32)) -> Option<ColorImage> {
+    if bytes.starts_with(&[0xff, 0xd8])
+        && let Some(rgb) = reduced_jpeg(bytes, size)
+    {
+        let rgb = if rgb.width() > size.0 || rgb.height() > size.1 {
+            image::DynamicImage::ImageRgb8(rgb)
+                .thumbnail(size.0, size.1)
+                .into_rgb8()
+        } else {
+            rgb
+        };
+        return Some(ColorImage::from_rgb(
+            [rgb.width() as usize, rgb.height() as usize],
+            rgb.as_raw(),
+        ));
+    }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -197,15 +265,24 @@ fn load(
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let bytes = a
-        .get(url)
-        .call()
-        .ok()?
+    let mut response = a.get(url).call().ok()?;
+    let mut stream = response
         .body_mut()
         .with_config()
         .limit(MAX_THUMB_BYTES as u64)
-        .read_to_vec()
-        .ok()?;
+        .reader();
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 16384];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
     if cancel.load(Ordering::Relaxed) {
         return None;
     }

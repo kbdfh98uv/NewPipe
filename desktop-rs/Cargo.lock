@@ -1538,6 +1538,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "x11-dl",
+ "zune-jpeg",
 ]
 
 [[package]]

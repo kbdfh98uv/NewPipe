@@ -13,6 +13,7 @@ np-core={path="../np-core"}
 raw-window-handle="0.6.2"
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "x11", "default_fonts"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+zune-jpeg = "0.5.19"
 serde_json = "1.0.157"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls", "json"] }
 tempfile = "3.27.0"
