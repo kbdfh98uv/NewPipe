@@ -72,6 +72,23 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ("input-vo-keyboard", "yes".into()),
     ]
 }
+/// Compares against the last saved position, not the previous frame.
+pub fn progress_due(saved: f64, position: f64) -> bool {
+    (position - saved).abs() >= 2.
+}
+#[test]
+fn progress_accumulates_between_frames() {
+    let mut saved = 0.;
+    let mut writes = 0;
+    for frame in 1..=10 {
+        let position = f64::from(frame) * 0.5;
+        if progress_due(saved, position) {
+            saved = position;
+            writes += 1;
+        }
+    }
+    assert_eq!((writes, saved), (2, 4.));
+}
 #[cfg(feature = "mpv")]
 mod native;
 #[cfg(feature = "mpv")]

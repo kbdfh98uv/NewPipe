@@ -37,6 +37,9 @@ struct App {
 
     #[cfg(feature = "mpv")]
     retry: np_player::Retry,
+    /// Last position written to the database, in seconds.
+    #[cfg(feature = "mpv")]
+    saved: f64,
     #[cfg(feature = "mpv")]
     deadline: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
@@ -112,6 +115,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(feature = "mpv")]
                 retry: Default::default(),
                 #[cfg(feature = "mpv")]
+                saved: 0.,
+                #[cfg(feature = "mpv")]
                 deadline: None,
                 #[cfg(feature = "mpv")]
                 probe: None,
@@ -180,8 +185,9 @@ impl App {
                 let _ = std::fs::write(LAST_SERVER, &server);
                 self.preferred = server;
             }
-            if (self.retry.position - pos).abs() >= 2. && !self.current.is_empty() {
+            if np_player::progress_due(self.saved, pos) && !self.current.is_empty() {
                 let _ = self.db.progress(&self.current, Some((pos * 1000.) as i64));
+                self.saved = pos;
             }
             self.retry.position = pos;
             if p.property("pause").as_deref() == Some("no") {
@@ -441,6 +447,7 @@ impl App {
         };
         self.current = current;
         self.retry.position = seconds;
+        self.saved = seconds;
         self.db
             .record(
                 &item.title,
