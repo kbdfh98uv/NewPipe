@@ -43,6 +43,45 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
         .map(|x| (x.url.as_str(), None))
         .ok_or("Sin pista compatible con el límite".into())
 }
+const YOUTUBE_CDN_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+fn is_youtube_cdn(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme, "http" | "https") {
+        return false;
+    }
+    let authority = rest
+        .split(|c| matches!(c, '/' | '?' | '#'))
+        .next()
+        .unwrap_or("");
+    let host = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    host.eq_ignore_ascii_case("googlevideo.com")
+        || host.to_ascii_lowercase().ends_with(".googlevideo.com")
+}
+
+/// HTTP headers expected by YouTube's Google Video CDN.
+fn stream_network_options(url: &str) -> Vec<(&'static str, String)> {
+    if !is_youtube_cdn(url) {
+        return Vec::new();
+    }
+    vec![
+        ("user-agent", YOUTUBE_CDN_USER_AGENT.into()),
+        ("referrer", "https://www.youtube.com/".into()),
+        (
+            "http-header-fields",
+            "Origin: https://www.youtube.com".into(),
+        ),
+    ]
+}
+
 pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
     vec![
         ("hwdec", "auto-safe".into()),
@@ -75,6 +114,22 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
 /// Compares against the last saved position, not the previous frame.
 pub fn progress_due(saved: f64, position: f64) -> bool {
     (position - saved).abs() >= 2.
+}
+#[test]
+fn youtube_cdn_headers_are_scoped() {
+    let headers = stream_network_options(
+        "https://rr1---sn-a5mekn6l.googlevideo.com/videoplayback",
+    );
+    assert_eq!(headers.len(), 3);
+    assert!(headers.iter().any(|(key, value)| {
+        *key == "user-agent" && value.contains("Safari/605.1.15")
+    }));
+    assert!(headers.iter().any(|(key, value)| {
+        *key == "referrer" && value == "https://www.youtube.com/"
+    }));
+    assert!(stream_network_options("https://invidious.example/api/v1/videos/abc").is_empty());
+    assert!(!is_youtube_cdn("https://googlevideo.com.attacker.example/video"));
+    assert!(!is_youtube_cdn("file:///tmp/video.mp4"));
 }
 #[test]
 fn progress_accumulates_between_frames() {

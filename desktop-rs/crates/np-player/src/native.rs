@@ -75,6 +75,7 @@ impl Player {
                 )
                 .map_err(err)?;
             let mut opts = options(s);
+            opts.extend(stream_network_options(url));
             if seconds > 0. {
                 opts.push(("start", seconds.to_string()));
             }
