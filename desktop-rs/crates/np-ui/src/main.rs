@@ -429,12 +429,13 @@ impl App {
             self.surface.as_ref().map(|s| s.id)
         };
         let current = format!("https://www.youtube.com/watch?v={}", item.id);
-        let seconds = self
-            .db
-            .progress(&current, None)
-            .map_err(|e| e.to_string())?
-            .max(0) as f64
-            / 1000.;
+        let (seconds, progress_warning) = match self.db.progress(&current, None) {
+            Ok(milliseconds) => (milliseconds.max(0) as f64 / 1000., None),
+            Err(error) => (
+                0.,
+                Some(format!("No se pudo leer el progreso: {error}")),
+            ),
+        };
         let (url, audio) = np_player::select(&item.tracks, &self.s)?;
         if let Some(p) = &mut self.player
             && audio.is_none()
@@ -457,7 +458,7 @@ impl App {
         self.deadline = None;
         self.tab = 3;
         self.video_title = item.title.clone();
-        self.status = item.title.clone();
+        self.status = progress_warning.unwrap_or_else(|| item.title.clone());
         self.opened_audio = self.s.audio_only;
         let chosen = url.to_owned();
         let mut alt = item.tracks;
@@ -476,13 +477,14 @@ impl App {
         self.current = current;
         self.retry.position = seconds;
         self.saved = seconds;
-        self.db
-            .record(
-                &item.title,
-                &format!("https://www.youtube.com/watch?v={}", item.id),
-                None,
-            )
-            .map_err(|e| e.to_string())
+        if let Err(error) = self.db.record(
+            &item.title,
+            &format!("https://www.youtube.com/watch?v={}", item.id),
+            None,
+        ) {
+            self.status = format!("{} · Historial no guardado: {error}", item.title);
+        }
+        Ok(())
     }
     fn library(&mut self, ui: &mut Ui, subs: bool) {
         if !subs {
