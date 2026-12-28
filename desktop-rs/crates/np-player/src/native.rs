@@ -198,6 +198,9 @@ impl Player {
         self.command(&["loadfile", &self.url, "replace"])
     }
     pub fn wake(&mut self, f: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
+        if self.h.is_null() {
+            return Err("El reproductor no está inicializado".into());
+        }
         if self.wake.is_some() {
             return Ok(());
         }
@@ -217,7 +220,11 @@ impl Player {
         unsafe {
             let mut delay = timeout;
             loop {
-                let e = &*(self.wait_event)(self.h, delay);
+                let event = (self.wait_event)(self.h, delay);
+                if event.is_null() {
+                    return Err("libmpv devolvió un evento nulo".into());
+                }
+                let e = &*event;
                 delay = 0.;
                 match e.id {
                     0 => return Ok(None),
