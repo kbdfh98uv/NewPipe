@@ -168,8 +168,9 @@ impl Player {
     pub fn replace(&mut self, url: &str, seconds: f64) -> Result<(), String> {
         self.command(&["set", "start", &seconds.to_string()])?;
         self.command(&["set", "pause", "no"])?;
+        self.command(&["loadfile", url, "replace"])?;
         self.url = url.into();
-        self.command(&["loadfile", url, "replace"])
+        Ok(())
     }
     pub fn resume(&self, pos: f64) -> Result<(), String> {
         self.command(&["set", "start", &pos.to_string()])?;
