@@ -1,5 +1,11 @@
 name: Rust desktop
 on:
+  push:
+    branches: [rust-desktop]
+    paths: ['desktop-rs/**', '.github/workflows/rust-desktop.yml']
+  pull_request:
+    branches: [rust-desktop]
+    paths: ['desktop-rs/**', '.github/workflows/rust-desktop.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +22,8 @@ jobs:
       - run: cargo fmt --check
   native:
     needs: format
+    env:
+      PACKAGE: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[desktop-release]')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -42,10 +50,10 @@ jobs:
         if: runner.os == 'Linux'
         run: NP_TEST_HEADLESS=1 timeout 90 cargo test --locked -p np-player --features mpv --test network -- --ignored
       - name: Linux portable
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.PACKAGE == 'true'
         run: NP_PORTABLE=1 bash packaging/linux/build.sh
       - name: Windows portable with verified x64 mpv
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.PACKAGE == 'true'
         shell: pwsh
         run: |
           $url='https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z'
@@ -55,6 +63,7 @@ jobs:
           $dll=Get-ChildItem mpv -Recurse -Filter libmpv-2.dll | Select-Object -First 1
           ./packaging/windows/package.ps1 -MpvDll $dll.FullName -Portable
       - name: Smoke and package
+        if: env.PACKAGE == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -74,6 +83,7 @@ jobs:
             tar czf desktop-linux.tar.gz -C target/package .
           fi
       - uses: actions/upload-artifact@v4
+        if: env.PACKAGE == 'true'
         with:
           name: newpipe-${{ matrix.target }}
           path: ${{ runner.os == 'Windows' && 'desktop-rs/target/package' || 'desktop-rs/desktop-linux.tar.gz' }}

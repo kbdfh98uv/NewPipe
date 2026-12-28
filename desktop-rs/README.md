@@ -101,3 +101,9 @@ En Ajustes se puede activar **YouTube directo (experimental)** y guardar. Si fal
 ### Navegación
 
 Elegí un tema en Inicio o buscá con Ctrl+K y Enter. La portada se dibuja localmente y las consultas empiezan al elegir un tema o enviar una búsqueda. Abrí el video con su miniatura o título. El menú de tres puntos permite guardarlo en Favoritos o añadirlo a la cola. El logotipo vuelve a la portada. Ajustes está a la derecha del buscador.
+
+### Actualización y verificación
+
+El cliente se centra en YouTube. Si una configuración anterior contiene entradas `pt+`, se descartan al cargar. Se conservan las instancias Invidious restantes. Si solo había PeerTube, se selecciona YouTube directo para evitar activar servidores públicos sin que el usuario lo elija. Se puede volver al modo automático en Ajustes. Guardar aplica la migración al archivo. La biblioteca original se conserva.
+
+Los cambios de escritorio en `rust-desktop` ejecutan formato, Clippy y pruebas de Linux y Windows automáticamente. Para solicitar los paquetes portátiles, incluí `[desktop-release]` en el mensaje del último commit del push. El flujo también admite `workflow_dispatch` si GitHub lo habilita en la rama predeterminada.
