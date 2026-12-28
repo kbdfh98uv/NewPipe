@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, Read},
     path::Path,
+    time::Duration,
 };
 use tempfile::NamedTempFile;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -14,6 +15,8 @@ pub enum List {
     History,
 }
 pub struct Db(Connection);
+
+const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn parent_dir(path: &Path) -> &Path {
     path.parent()
@@ -65,6 +68,7 @@ impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let new = !path.exists();
         let c = Connection::open(path)?;
+        c.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
         if new {
             c.execute_batch(include_str!("v9.sql"))?
         }
@@ -126,10 +130,12 @@ pub fn import(zip: &Path, path: &Path) -> Result<()> {
         return Err("DB >512 MiB".into());
     }
     let mut src = Connection::open(tmp.path()).map_err(|_| BackupError::Corrupt)?;
+    src.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
     migrate(&mut src)?;
     src.execute_batch("PRAGMA trusted_schema=OFF")?;
     validate(&src).map_err(|_| BackupError::Corrupt)?;
     let mut dst = Connection::open(path)?;
+    dst.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
     rusqlite::backup::Backup::new(&src, &mut dst)?.run_to_completion(
         256,
         std::time::Duration::from_millis(10),
@@ -139,6 +145,7 @@ pub fn import(zip: &Path, path: &Path) -> Result<()> {
 }
 pub fn export(path: &Path, out: &Path) -> Result<()> {
     let src = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    src.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
     validate(&src).map_err(|_| BackupError::Corrupt)?;
 
     let snapshot = NamedTempFile::new()?;
