@@ -20,7 +20,6 @@ struct Event {
 type WaitEvent = unsafe extern "C" fn(Handle, f64) -> *const Event;
 
 pub struct Player {
-    _lib: Library,
     h: Handle,
     destroy: Destroy,
     command_fn: Command,
@@ -30,6 +29,8 @@ pub struct Player {
     wait_event: WaitEvent,
     url: String,
     wake: Option<Box<Box<dyn Fn() + Send + Sync>>>,
+    // Keep the DLL loaded until every player field has been dropped.
+    _lib: Library,
 }
 impl Drop for Player {
     fn drop(&mut self) {
@@ -106,7 +107,6 @@ impl Player {
                 return Err("mpv_create".into());
             }
             let p = Self {
-                _lib: lib,
                 h,
                 destroy,
                 command_fn,
@@ -116,6 +116,7 @@ impl Player {
                 wait_event,
                 url: url.into(),
                 wake: None,
+                _lib: lib,
             };
             let mut opts = options(s);
             opts.extend(stream_network_options(url));
