@@ -251,8 +251,12 @@ fn script_path() -> Result<std::path::PathBuf, String> {
 // Only deserialize the public JSON object. Never evaluate page scripts.
 fn watch_data(html: &str, id: &str) -> Reply {
     let data = html
-        .split_once("ytInitialPlayerResponse")
-        .and_then(|(_, rest)| rest.trim_start().strip_prefix('='))
+        .match_indices("ytInitialPlayerResponse")
+        .find_map(|(index, marker)| {
+            html[index + marker.len()..]
+                .trim_start()
+                .strip_prefix('=')
+        })
         .ok_or("La página no contiene datos públicos de reproducción.")?;
     let v = serde_json::Deserializer::from_str(data)
         .into_iter::<V>()
@@ -390,7 +394,7 @@ fn watch_only_public_matches() {
     );
     assert!(watch_data(page, "xyz").is_err());
     assert!(watch_data("consent", "abc").is_err());
-    let unprefixed = r#"ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"streamingData":{"hlsManifestUrl":"https://example.org/live.m3u8"}};"#;
+    let unprefixed = r#"var note = "ytInitialPlayerResponse"; ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"streamingData":{"hlsManifestUrl":"https://example.org/live.m3u8"}};"#;
     assert_eq!(
         watch_data(unprefixed, "abc").unwrap()["tracks"][0]["url"],
         "https://example.org/live.m3u8"
