@@ -54,10 +54,7 @@ fn is_youtube_cdn(url: &str) -> bool {
     if !matches!(scheme, "http" | "https") {
         return false;
     }
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = authority
         .rsplit('@')
         .next()
