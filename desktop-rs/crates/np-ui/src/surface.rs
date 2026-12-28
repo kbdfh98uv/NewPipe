@@ -3,6 +3,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11_dl::xlib;
 pub struct Surface {
     pub id: u64,
+    /// Last placement sent to the window system.
+    placed: std::cell::Cell<Option<Option<[i32; 4]>>>,
     #[cfg(target_os = "linux")]
     x: xlib::Xlib,
     #[cfg(target_os = "linux")]
@@ -26,7 +28,12 @@ impl Surface {
             }
             let id = (x.XCreateSimpleWindow)(display, parent, 0, 0, 1, 1, 0, 0, 0);
             (x.XSync)(display, 0);
-            Ok(Self { id, x, display })
+            Ok(Self {
+                id,
+                placed: Default::default(),
+                x,
+                display,
+            })
         }
         #[cfg(windows)]
         unsafe {
@@ -50,10 +57,17 @@ impl Surface {
             if id == 0 {
                 return Err(std::io::Error::last_os_error().to_string());
             }
-            Ok(Self { id: id as u64 })
+            Ok(Self {
+                id: id as u64,
+                placed: Default::default(),
+            })
         }
     }
     pub fn place(&self, rect: Option<[i32; 4]>) {
+        // Moving the child on every UI frame repaints it over the video.
+        if self.placed.replace(Some(rect)) == Some(rect) {
+            return;
+        }
         unsafe {
             #[cfg(target_os = "linux")]
             {
