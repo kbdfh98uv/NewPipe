@@ -288,15 +288,19 @@ fn watch(id: &str) -> Reply {
         .limit(4 << 20)
         .read_to_string()
         .map_err(|e| e.to_string())?;
+    watch_reply(&html, id)
+}
+
+fn watch_reply(html: &str, id: &str) -> Reply {
     // A player request without visitorData is rejected by YouTube.
-    let visitor = visitor_data(&html);
-    let api_key = innertube_api_key(&html);
+    let visitor = visitor_data(html);
+    let api_key = innertube_api_key(html);
     let primary = match (visitor.as_deref(), api_key.as_deref()) {
         (Some(visitor), Some(key)) => player(id, Some(visitor), key),
         (None, _) => Err("YouTube no publicó VISITOR_DATA en la página.".into()),
         (_, None) => Err("YouTube no publicó INNERTUBE_API_KEY en la página.".into()),
     };
-    primary.or_else(|first| watch_data(&html, id).map_err(|_| first))
+    primary.or_else(|first| watch_data(html, id).map_err(|_| first))
 }
 
 fn config_string(html: &str, key: &str) -> Option<String> {
@@ -385,6 +389,14 @@ fn watch_only_public_matches() {
     );
     assert!(watch_data(page, "xyz").is_err());
     assert!(watch_data("consent", "abc").is_err());
+
+    // If InnerTube configuration is unavailable, keep the public page fallback.
+    let public_page = r#"var ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"url":"https://example.org/video.mp4","mimeType":"video/mp4","height":360}]}};"#;
+    let fallback = watch_reply(public_page, "abc").unwrap();
+    assert_eq!(fallback["tracks"][0]["url"], "https://example.org/video.mp4");
+    assert!(watch_reply("consent", "abc")
+        .unwrap_err()
+        .contains("VISITOR_DATA"));
     assert!(watch_data(r#"var ytInitialPlayerResponse={"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"signatureCipher":"x"}]}};"#,"abc").is_err());
 }
 
