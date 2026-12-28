@@ -210,23 +210,29 @@ impl App {
             .player_poll_at
             .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_millis(500))
         {
-            self.player_snapshot = Some(player::State::read(p));
+            let mut state = player::State::read(p);
+            // A seek leaves no position for a moment; keep showing the last one.
+            state.position = state
+                .position
+                .or(self.player_snapshot.and_then(|old| old.position));
+            self.player_snapshot = Some(state);
             self.player_poll_at = Some(now);
         }
         if let Some(state) = self.player_snapshot {
-            let pos = state.position;
-            if pos > 0.
-                && let Some(server) = self.candidate.take()
-                && server != self.preferred
-            {
-                let _ = std::fs::write(LAST_SERVER, &server);
-                self.preferred = server;
+            if let Some(pos) = state.position {
+                if pos > 0.
+                    && let Some(server) = self.candidate.take()
+                    && server != self.preferred
+                {
+                    let _ = std::fs::write(LAST_SERVER, &server);
+                    self.preferred = server;
+                }
+                if np_player::progress_due(self.saved, pos) && !self.current.is_empty() {
+                    let _ = self.db.progress(&self.current, Some((pos * 1000.) as i64));
+                    self.saved = pos;
+                }
+                self.retry.position = pos;
             }
-            if np_player::progress_due(self.saved, pos) && !self.current.is_empty() {
-                let _ = self.db.progress(&self.current, Some((pos * 1000.) as i64));
-                self.saved = pos;
-            }
-            self.retry.position = pos;
             if !state.paused {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
@@ -283,6 +289,9 @@ impl App {
             Ok(Some(np_player::Outcome::Ended)) => {
                 self.status = "Fin de la reproducción".into();
                 let _ = self.db.progress(&self.current, Some(0));
+                // The cached position would write the progress back.
+                self.player_snapshot = None;
+                self.player_poll_at = None;
                 self.jump(ctx, self.cursor + 1);
             }
             Ok(Some(np_player::Outcome::Closed)) => {

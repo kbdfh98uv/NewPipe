@@ -182,6 +182,14 @@ impl Player {
             Some(result)
         }
     }
+    /// Seconds into the current file, or `None` while it is not loaded.
+    pub fn position(&self) -> Option<f64> {
+        position_of(
+            self.property("path").as_deref(),
+            &self.url,
+            self.property("time-pos").as_deref(),
+        )
+    }
     pub fn replace(&mut self, url: &str, seconds: f64) -> Result<(), String> {
         self.command(&["set", "start", &seconds.to_string()])?;
         self.command(&["set", "pause", "no"])?;

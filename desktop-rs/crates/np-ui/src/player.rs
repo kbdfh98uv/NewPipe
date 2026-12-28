@@ -42,7 +42,8 @@ enum Action {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct State {
-    pub(super) position: f64,
+    /// `None` until mpv reports it for the current file.
+    pub(super) position: Option<f64>,
     pub(super) duration: f64,
     pub(super) volume: f64,
     pub(super) paused: bool,
@@ -61,7 +62,7 @@ impl State {
     pub(super) fn read(player: &np_player::Player) -> Self {
         let number = |name| parse_number(player.property(name));
         Self {
-            position: number("time-pos").unwrap_or_default().max(0.),
+            position: player.position(),
             duration: number("duration").unwrap_or_default().max(0.),
             volume: number("volume").unwrap_or(100.).clamp(0., 130.),
             paused: player.property("pause").as_deref() == Some("yes"),
@@ -244,7 +245,7 @@ fn seek_bar(ui: &mut Ui, state: &State) -> Option<f64> {
         .filter(|_| known)
         .map(|p| f64::from(((p.x - rect.left()) / rect.width()).clamp(0., 1.)));
     let fraction = pointed.unwrap_or(if known {
-        (state.position / state.duration).clamp(0., 1.)
+        (state.position.unwrap_or_default() / state.duration).clamp(0., 1.)
     } else {
         0.
     });
@@ -325,7 +326,7 @@ impl App {
                 ui.label(
                     RichText::new(format!(
                         "{} / {}",
-                        clock(state.position),
+                        clock(state.position.unwrap_or_default()),
                         clock(state.duration)
                     ))
                     .color(IDLE),
@@ -444,6 +445,7 @@ impl App {
         }
         for action in actions {
             self.apply(&ctx, action);
+            ctx.request_repaint();
         }
 
         (shows_video && video.width() > 1. && video.height() > 1.).then(|| {
@@ -495,10 +497,14 @@ impl App {
 
     fn mpv(&mut self, args: &[&str]) {
         #[cfg(feature = "mpv")]
-        if let Some(p) = &self.player
-            && let Err(e) = p.command(args)
         {
-            self.status = e;
+            if let Some(p) = &self.player
+                && let Err(e) = p.command(args)
+            {
+                self.status = e;
+            }
+            // Read the new state on the next frame, not up to 500 ms later.
+            self.player_poll_at = None;
         }
         #[cfg(not(feature = "mpv"))]
         let _ = args;

@@ -54,3 +54,45 @@ fn reconnect_local() {
     assert!(worker.is_finished());
     worker.join().unwrap();
 }
+
+#[test]
+#[ignore = "Requires libmpv API 2 and NP_TEST_HEADLESS=1"]
+fn position_appears_once_loaded() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/long.wav", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in l.incoming() {
+            let Ok(mut s) = stream else { return };
+            let mut b = [0; 4096];
+            let _ = s.read(&mut b);
+            // Ten seconds of silence, 8 kHz mono 16 bit.
+            let mut wav = b"RIFF\x24\x71\x02\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\x71\x02\0".to_vec();
+            wav.resize(44 + 160_000, 0);
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                wav.len()
+            );
+            let _ = s.write_all(&wav);
+        }
+    });
+    let s = np_core::Settings {
+        audio_only: true,
+        ..Default::default()
+    };
+    let track = np_core::Track {
+        url,
+        mime: "audio/wav".into(),
+        height: 0,
+        bitrate: 0,
+    };
+    let p = np_player::Player::open(&s, &[track], None).unwrap();
+    let loaded = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        p.position().is_some()
+    });
+    assert!(
+        loaded,
+        "mpv never reported a position for the requested file"
+    );
+}

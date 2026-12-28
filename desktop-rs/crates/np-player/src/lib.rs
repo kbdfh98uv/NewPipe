@@ -209,6 +209,24 @@ fn quit_is_not_end_of_file() {
     assert_eq!(end_file(2, 0), None);
     assert_eq!(end_file(5, 0), None);
 }
+/// A position counts only when it belongs to the requested file. While mpv
+/// loads there is none, which is not the same as zero.
+pub fn position_of(path: Option<&str>, url: &str, time_pos: Option<&str>) -> Option<f64> {
+    if path != Some(url) {
+        return None;
+    }
+    time_pos?
+        .parse::<f64>()
+        .ok()
+        .filter(|t| t.is_finite() && *t >= 0.)
+}
+#[test]
+fn loading_has_no_position() {
+    assert_eq!(position_of(Some("a"), "a", Some("12.5")), Some(12.5));
+    assert_eq!(position_of(Some("a"), "a", None), None);
+    assert_eq!(position_of(None, "a", Some("12.5")), None);
+    assert_eq!(position_of(Some("old"), "a", Some("12.5")), None);
+}
 #[cfg(feature = "mpv")]
 mod native;
 #[cfg(feature = "mpv")]
