@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Player screen. The video is a native child window that covers anything egui
+//! draws there, so every control lives below it.
+#![cfg_attr(not(feature = "mpv"), allow(dead_code))]
+use super::App;
+use eframe::egui::*;
+
+const ACCENT: Color32 = Color32::from_rgb(255, 45, 76);
+const IDLE: Color32 = Color32::from_rgb(165, 165, 174);
+const TILE: Color32 = Color32::from_rgb(37, 37, 41);
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Previous,
+    Back,
+    Play,
+    Pause,
+    Forward,
+    Next,
+    Volume,
+    Muted,
+    Headphones,
+    Comments,
+    Expand,
+    Shrink,
+}
+
+enum Action {
+    Previous,
+    Next,
+    Pause,
+    Seek(f64),
+    SeekTo(f64),
+    Mute,
+    Speed,
+    Volume(f64),
+    VolumeBy(i32),
+    Audio,
+    Comments,
+    Full,
+}
+
+#[derive(Default)]
+struct State {
+    position: f64,
+    duration: f64,
+    volume: f64,
+    paused: bool,
+    muted: bool,
+    fast: bool,
+}
+
+fn clock(seconds: f64) -> String {
+    let n = seconds.max(0.) as u64;
+    if n >= 3600 {
+        format!("{}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
+    } else {
+        format!("{}:{:02}", n / 60, n % 60)
+    }
+}
+#[test]
+fn clock_formats() {
+    assert_eq!(clock(-1.), "0:00");
+    assert_eq!(clock(62.9), "1:02");
+    assert_eq!(clock(3661.), "1:01:01");
+}
+
+fn triangle(p: &Painter, c: Pos2, w: f32, h: f32, color: Color32) {
+    // A negative width points to the left.
+    p.add(Shape::convex_polygon(
+        vec![
+            c + vec2(-w / 2., -h / 2.),
+            c + vec2(w / 2., 0.),
+            c + vec2(-w / 2., h / 2.),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+fn paint(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    let bar = |x: f32, w: f32, h: f32| {
+        p.rect_filled(
+            Rect::from_center_size(c + vec2(x, 0.), vec2(w, h)),
+            1,
+            color,
+        );
+    };
+    let line = |points: &[(f32, f32)]| {
+        p.add(Shape::line(
+            points.iter().map(|&(x, y)| c + vec2(x, y)).collect(),
+            stroke,
+        ));
+    };
+    match icon {
+        Icon::Play => triangle(p, c + vec2(1.5, 0.), 13., 16., color),
+        Icon::Pause => {
+            bar(-4., 4., 15.);
+            bar(4., 4., 15.);
+        }
+        Icon::Previous => {
+            bar(-6., 3., 13.);
+            triangle(p, c + vec2(2., 0.), -11., 13., color);
+        }
+        Icon::Next => {
+            bar(6., 3., 13.);
+            triangle(p, c + vec2(-2., 0.), 11., 13., color);
+        }
+        Icon::Back => {
+            triangle(p, c + vec2(-4., 0.), -8., 12., color);
+            triangle(p, c + vec2(4., 0.), -8., 12., color);
+        }
+        Icon::Forward => {
+            triangle(p, c + vec2(-4., 0.), 8., 12., color);
+            triangle(p, c + vec2(4., 0.), 8., 12., color);
+        }
+        Icon::Volume | Icon::Muted => {
+            bar(-7., 4., 7.);
+            p.add(Shape::convex_polygon(
+                [(-6., -3.5), (0., -8.), (0., 8.), (-6., 3.5)]
+                    .map(|(x, y)| c + vec2(x, y))
+                    .to_vec(),
+                color,
+                Stroke::NONE,
+            ));
+            if matches!(icon, Icon::Muted) {
+                line(&[(3., -4.), (10., 4.)]);
+                line(&[(10., -4.), (3., 4.)]);
+            } else {
+                line(&[(3., -4.), (5., 0.), (3., 4.)]);
+                line(&[(6., -7.), (10., 0.), (6., 7.)]);
+            }
+        }
+        Icon::Headphones => {
+            line(&[
+                (-8., 3.),
+                (-8., -2.),
+                (-5., -7.),
+                (0., -9.),
+                (5., -7.),
+                (8., -2.),
+                (8., 3.),
+            ]);
+            for x in [-6.5, 6.5] {
+                p.rect_filled(
+                    Rect::from_center_size(c + vec2(x, 4.), vec2(4., 8.)),
+                    2,
+                    color,
+                );
+            }
+        }
+        Icon::Comments => {
+            p.rect_stroke(
+                Rect::from_center_size(c + vec2(0., -1.), vec2(19., 13.)),
+                3,
+                stroke,
+                StrokeKind::Inside,
+            );
+            line(&[(-4., 5.), (-5., 9.), (1., 5.)]);
+        }
+        Icon::Expand => {
+            for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+                line(&[(x * 3., y * 8.), (x * 8., y * 8.), (x * 8., y * 3.)]);
+            }
+        }
+        Icon::Shrink => {
+            for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+                line(&[(x * 3., y * 8.), (x * 3., y * 3.), (x * 8., y * 3.)]);
+            }
+        }
+    }
+}
+
+fn button(
+    ui: &mut Ui,
+    tip: &str,
+    primary: bool,
+    draw: impl FnOnce(&Painter, Pos2, Color32),
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(36., 36.), Sense::click());
+    let enabled = ui.is_enabled();
+    let hot = enabled && (response.hovered() || response.has_focus());
+    let painter = ui.painter();
+    if primary {
+        let fill = if hot { Color32::WHITE } else { ACCENT };
+        painter.circle_filled(rect.center(), 18., if enabled { fill } else { TILE });
+    } else if hot {
+        painter.circle_filled(rect.center(), 18., TILE);
+    }
+    let color = match (enabled, primary, hot) {
+        (false, ..) => Color32::from_gray(80),
+        (true, true, true) => ACCENT,
+        (true, true, false) | (true, false, true) => Color32::WHITE,
+        (true, false, false) => Color32::from_gray(214),
+    };
+    draw(painter, rect.center(), color);
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tip)
+        .clicked()
+}
+
+fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> bool {
+    button(ui, tip, false, |p, c, color| paint(p, c, icon, color))
+}
+
+/// Returns the new position when the person clicks or finishes dragging.
+fn seek_bar(ui: &mut Ui, state: &State) -> Option<f64> {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 16.), Sense::click_and_drag());
+    let known = state.duration > 0.;
+    let pointed = response
+        .interact_pointer_pos()
+        .filter(|_| known)
+        .map(|p| f64::from(((p.x - rect.left()) / rect.width()).clamp(0., 1.)));
+    let fraction = pointed.unwrap_or(if known {
+        (state.position / state.duration).clamp(0., 1.)
+    } else {
+        0.
+    });
+    let hot = response.hovered() || response.dragged();
+    let height = if hot { 6. } else { 4. };
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), height));
+    let x = track.left() + track.width() * fraction as f32;
+    let painter = ui.painter();
+    painter.rect_filled(track, 3, Color32::from_gray(62));
+    painter.rect_filled(
+        Rect::from_min_max(track.min, pos2(x, track.bottom())),
+        3,
+        ACCENT,
+    );
+    if hot && known {
+        painter.circle_filled(pos2(x, track.center().y), 7., ACCENT);
+    }
+    let released = response.clicked() || response.drag_stopped();
+    pointed.filter(|_| released).map(|f| f * state.duration)
+}
+
+impl App {
+    fn player_state(&self) -> Option<State> {
+        #[cfg(feature = "mpv")]
+        {
+            let p = self.player.as_ref()?;
+            let number = |name| p.property(name).and_then(|s| s.parse::<f64>().ok());
+            let yes = |name| p.property(name).as_deref() == Some("yes");
+            Some(State {
+                position: number("time-pos").unwrap_or_default(),
+                duration: number("duration").unwrap_or_default(),
+                volume: number("volume").unwrap_or(100.),
+                paused: yes("pause"),
+                muted: yes("mute"),
+                fast: number("speed").is_some_and(|s| s > 1.),
+            })
+        }
+        #[cfg(not(feature = "mpv"))]
+        None
+    }
+
+    /// Draws the screen and returns where the video window goes, in pixels.
+    pub fn player_view(&mut self, ui: &mut Ui) -> Option<[i32; 4]> {
+        let ctx = ui.ctx().clone();
+        let state = self.player_state();
+        let loaded = state.is_some();
+        let state = state.unwrap_or_default();
+        if loaded && !state.paused {
+            // One tick per second moves the clock without a busy loop.
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        let area = ui.available_rect_before_wrap();
+        let video = Rect::from_min_max(
+            area.min,
+            pos2(area.right(), (area.bottom() - 108.).max(area.top())),
+        );
+        ui.allocate_rect(video, Sense::hover());
+        ui.painter().rect_filled(video, 10, Color32::BLACK);
+        let shows_video = loaded && !self.s.audio_only;
+        if !shows_video && video.height() > 60. {
+            let color = Color32::from_gray(110);
+            paint(ui.painter(), video.center(), Icon::Headphones, color);
+            ui.painter().text(
+                video.center() + vec2(0., 28.),
+                Align2::CENTER_CENTER,
+                if loaded {
+                    "Solo audio"
+                } else {
+                    "Elegí un video para reproducir"
+                },
+                FontId::proportional(14.),
+                color,
+            );
+        }
+
+        let mut actions = Vec::new();
+        if let Some(position) = ui.add_enabled_ui(loaded, |ui| seek_bar(ui, &state)).inner {
+            actions.push(Action::SeekTo(position));
+        }
+        ui.horizontal(|ui| {
+            if loaded {
+                ui.label(
+                    RichText::new(format!(
+                        "{} / {}",
+                        clock(state.position),
+                        clock(state.duration)
+                    ))
+                    .color(IDLE),
+                );
+                ui.add(Label::new(RichText::new(&self.video_title).strong()).truncate());
+            }
+        });
+        let wide = ui.available_width() >= 620.;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            ui.add_enabled_ui(self.cursor > 0 && !self.queue.is_empty(), |ui| {
+                if icon_button(ui, Icon::Previous, "Anterior") {
+                    actions.push(Action::Previous);
+                }
+            });
+            ui.add_enabled_ui(loaded, |ui| {
+                if icon_button(ui, Icon::Back, "Retroceder 5 s (←)") {
+                    actions.push(Action::Seek(-5.));
+                }
+                let (icon, tip) = if state.paused {
+                    (Icon::Play, "Reproducir (espacio)")
+                } else {
+                    (Icon::Pause, "Pausar (espacio)")
+                };
+                if button(ui, tip, true, |p, c, color| paint(p, c, icon, color)) {
+                    actions.push(Action::Pause);
+                }
+                if icon_button(ui, Icon::Forward, "Avanzar 5 s (→)") {
+                    actions.push(Action::Seek(5.));
+                }
+            });
+            ui.add_enabled_ui(self.cursor + 1 < self.queue.len(), |ui| {
+                if icon_button(ui, Icon::Next, "Siguiente") {
+                    actions.push(Action::Next);
+                }
+            });
+            ui.add_enabled_ui(loaded, |ui| {
+                let icon = if state.muted {
+                    Icon::Muted
+                } else {
+                    Icon::Volume
+                };
+                if icon_button(ui, icon, "Silencio (M) · volumen (↑ ↓)") {
+                    actions.push(Action::Mute);
+                }
+                if wide {
+                    let mut volume = state.volume;
+                    ui.spacing_mut().slider_width = 90.;
+                    if ui
+                        .add(Slider::new(&mut volume, 0.0..=130.0).show_value(false))
+                        .changed()
+                    {
+                        actions.push(Action::Volume(volume));
+                    }
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (icon, tip) = if self.full {
+                    (Icon::Shrink, "Salir de pantalla completa (F)")
+                } else {
+                    (Icon::Expand, "Pantalla completa (F)")
+                };
+                if icon_button(ui, icon, tip) {
+                    actions.push(Action::Full);
+                }
+                ui.add_enabled_ui(!self.queue.is_empty(), |ui| {
+                    if icon_button(ui, Icon::Comments, "Comentarios") {
+                        actions.push(Action::Comments);
+                    }
+                });
+                ui.add_enabled_ui(loaded, |ui| {
+                    let tint = self.s.audio_only;
+                    if button(ui, "Solo audio (A)", false, |p, c, color| {
+                        paint(p, c, Icon::Headphones, if tint { ACCENT } else { color })
+                    }) {
+                        actions.push(Action::Audio);
+                    }
+                    let text = if state.fast { "1,5×" } else { "1×" };
+                    if button(ui, "Velocidad (S)", false, |p, c, color| {
+                        p.text(
+                            c,
+                            Align2::CENTER_CENTER,
+                            text,
+                            FontId::proportional(13.),
+                            if state.fast { ACCENT } else { color },
+                        );
+                    }) {
+                        actions.push(Action::Speed);
+                    }
+                });
+            });
+        });
+
+        if !ctx.egui_wants_keyboard_input() {
+            ui.input(|i| {
+                if i.key_pressed(Key::F) || self.full && i.key_pressed(Key::Escape) {
+                    actions.push(Action::Full);
+                }
+                if loaded {
+                    for (key, action) in [
+                        (Key::Space, Action::Pause),
+                        (Key::M, Action::Mute),
+                        (Key::S, Action::Speed),
+                        (Key::A, Action::Audio),
+                        (Key::ArrowLeft, Action::Seek(-5.)),
+                        (Key::ArrowRight, Action::Seek(5.)),
+                        (Key::ArrowDown, Action::VolumeBy(-5)),
+                        (Key::ArrowUp, Action::VolumeBy(5)),
+                    ] {
+                        if i.key_pressed(key) {
+                            actions.push(action);
+                        }
+                    }
+                }
+            });
+        }
+        for action in actions {
+            self.apply(&ctx, action);
+        }
+
+        (shows_video && video.width() > 1. && video.height() > 1.).then(|| {
+            [video.left(), video.top(), video.width(), video.height()]
+                .map(|n| (n * ctx.pixels_per_point()) as i32)
+        })
+    }
+
+    fn apply(&mut self, ctx: &Context, action: Action) {
+        match action {
+            Action::Previous => {
+                if let Some(index) = self.cursor.checked_sub(1) {
+                    self.jump(ctx, index);
+                }
+            }
+            Action::Next => self.jump(ctx, self.cursor + 1),
+            Action::Comments => {
+                if let Some(id) = self.queue.get(self.cursor).cloned() {
+                    self.request(ctx, "comments", id);
+                }
+            }
+            Action::Full => {
+                self.full = !self.full;
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.full));
+            }
+            Action::Pause => self.mpv(&["cycle", "pause"]),
+            Action::Mute => self.mpv(&["cycle", "mute"]),
+            Action::Speed => self.mpv(&["cycle-values", "speed", "1.5", "1"]),
+            Action::Seek(by) => self.mpv(&["seek", &by.to_string()]),
+            Action::SeekTo(to) => self.mpv(&["seek", &to.to_string(), "absolute"]),
+            Action::Volume(to) => self.mpv(&["set", "volume", &to.to_string()]),
+            Action::VolumeBy(by) => self.mpv(&["add", "volume", &by.to_string()]),
+            Action::Audio => {
+                self.s.audio_only = !self.s.audio_only;
+                #[cfg(feature = "mpv")]
+                if !self.s.audio_only
+                    && self.opened_audio
+                    && let Some(id) = self.queue.get(self.cursor).cloned()
+                {
+                    // Opened without a video track: ask for the tracks again.
+                    self.request(ctx, "info", id);
+                    return;
+                }
+                let video = if self.s.audio_only { "no" } else { "auto" };
+                self.mpv(&["set", "vid", video]);
+            }
+        }
+    }
+
+    fn mpv(&mut self, args: &[&str]) {
+        #[cfg(feature = "mpv")]
+        if let Some(p) = &self.player
+            && let Err(e) = p.command(args)
+        {
+            self.status = e;
+        }
+        #[cfg(not(feature = "mpv"))]
+        let _ = args;
+    }
+}

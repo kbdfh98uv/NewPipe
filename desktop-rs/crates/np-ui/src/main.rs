@@ -3,6 +3,7 @@ use np_core::{Settings, StreamInfo};
 use np_db::{Db, List};
 use std::{path::Path, sync::mpsc};
 mod browse;
+mod player;
 #[cfg(feature = "mpv")]
 mod surface;
 mod thumb;
@@ -667,20 +668,26 @@ impl eframe::App for App {
         if focus {
             self.tab = 0
         }
-        egui::Panel::bottom("navigation")
-            .exact_size(62.)
-            .resizable(false)
-            .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(19, 19, 22)))
-            .show(ui, |ui| self.nav(ui));
+        let immersive = self.full && self.tab == 3;
+        if !immersive {
+            egui::Panel::bottom("navigation")
+                .exact_size(62.)
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(19, 19, 22)))
+                .show(ui, |ui| self.nav(ui));
+        }
         let margin = if ui.available_width() < 720. { 12 } else { 24 };
         egui::Frame::NONE
             .fill(egui::Color32::from_rgb(15, 15, 17))
             .inner_margin(egui::Margin::symmetric(margin, 0))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                self.header(ui, focus);
-                ui.add_space(14.);
-                if self.tab != 0 {
+                if !immersive {
+                    self.header(ui, focus);
+                    ui.add_space(14.);
+                }
+                // The player shows the video title under the video instead.
+                if !matches!(self.tab, 0 | 3) {
                     ui.heading(
                         [
                             "Inicio",
@@ -692,10 +699,7 @@ impl eframe::App for App {
                     );
                 }
                 if !self.status.is_empty()
-                    && (self.tab == 3
-                        || self.failed
-                        || self.pending.is_some()
-                        || self.status != self.video_title)
+                    && (self.failed || self.pending.is_some() || self.status != self.video_title)
                 {
                     ui.label(&self.status);
                     if self.failed
@@ -728,7 +732,7 @@ impl eframe::App for App {
                         }
                     }
                 }
-                if matches!(self.tab, 3 | 4) {
+                if matches!(self.tab, 3 | 4) && !immersive {
                     ui.collapsing("Diagnóstico", |ui| {
                         ui.label(format!(
                             "Instancia {} · AV1 {} · Disco {} KiB · Pico {}",
@@ -773,77 +777,10 @@ impl eframe::App for App {
                         egui::ScrollArea::vertical().show(ui, |ui| self.library(ui, self.tab == 1));
                     }
                     3 => {
-                        ui.horizontal_wrapped(|ui| {
-                            for (name, idx) in [
-                                ("Anterior", self.cursor.checked_sub(1)),
-                                ("Siguiente", Some(self.cursor + 1)),
-                            ] {
-                                if ui.button(name).clicked()
-                                    && let Some(i) = idx
-                                {
-                                    self.jump(&ctx, i)
-                                }
-                            }
-                            if ui.button("Comentarios").clicked()
-                                && let Some(id) = self.queue.get(self.cursor)
-                            {
-                                self.request(&ctx, "comments", id.clone())
-                            }
-                            if ui.button("Pantalla completa · F").clicked()
-                                || !ctx.egui_wants_keyboard_input()
-                                    && ui.input(|i| i.key_pressed(Key::F))
-                            {
-                                self.full = !self.full;
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.full))
-                            }
-                            #[cfg(feature = "mpv")]
-                            if let Some(p) = &self.player {
-                                for (label, key, args) in [
-                                    ("Silencio", Key::M, &["cycle", "mute"][..]),
-                                    ("1,5×", Key::S, &["cycle-values", "speed", "1.5", "1"]),
-                                    ("Pausa", Key::Space, &["cycle", "pause"][..]),
-                                    ("−5s", Key::ArrowLeft, &["seek", "-5"]),
-                                    ("+5s", Key::ArrowRight, &["seek", "5"]),
-                                    ("Vol−", Key::ArrowDown, &["add", "volume", "-5"]),
-                                    ("Vol+", Key::ArrowUp, &["add", "volume", "5"]),
-                                ] {
-                                    if (ui.button(label).clicked()
-                                        || !ctx.egui_wants_keyboard_input()
-                                            && ui.input(|i| i.key_pressed(key)))
-                                        && let Err(e) = p.command(args)
-                                    {
-                                        self.status = e
-                                    }
-                                }
-                                if ui.button("Audio · A").clicked()
-                                    || !ctx.egui_wants_keyboard_input()
-                                        && ui.input(|i| i.key_pressed(Key::A))
-                                {
-                                    self.s.audio_only = !self.s.audio_only;
-                                    if !self.s.audio_only
-                                        && self.opened_audio
-                                        && let Some(id) = self.queue.get(self.cursor)
-                                    {
-                                        self.request(&ctx, "info", id.clone());
-                                        return;
-                                    }
-                                    let _ = p.command(&[
-                                        "set",
-                                        "vid",
-                                        if self.s.audio_only { "no" } else { "auto" },
-                                    ]);
-                                }
-                            }
-                        });
+                        let _video = self.player_view(ui);
                         #[cfg(feature = "mpv")]
-                        if self.player.is_some() && !self.s.audio_only {
-                            let r = ui.available_rect_before_wrap();
-                            if r.width() > 1. && r.height() > 1. {
-                                rect = Some(
-                                    [r.left(), r.top(), r.width(), r.height()]
-                                        .map(|n| (n * ctx.pixels_per_point()) as i32),
-                                );
-                            }
+                        {
+                            rect = _video;
                         }
                     }
                     _ => {
