@@ -119,7 +119,7 @@ fn player_reuse_requires_matching_network_policy() {
 }
 
 pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
-    vec![
+    let mut opts = vec![
         ("hwdec", "auto-safe".into()),
         ("cache", "yes".into()),
         ("cache-pause", "yes".into()),
@@ -134,7 +134,7 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ),
         (
             "demuxer-max-bytes",
-            format!("{}MiB", s.ahead_mib.clamp(16, 24)),
+            format!("{}MiB", s.ahead_mib.clamp(s.min_ahead(), 24)),
         ),
         (
             "demuxer-max-back-bytes",
@@ -150,7 +150,16 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ),
         ("input-default-bindings", "yes".into()),
         ("input-vo-keyboard", "yes".into()),
-    ]
+    ];
+    if s.nano() {
+        opts.push((
+            "vd-lavc-threads",
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get().min(2))
+                .to_string(),
+        ));
+    }
+    opts
 }
 /// Compares against the last saved position, not the previous frame.
 pub fn progress_due(saved: f64, position: f64) -> bool {
@@ -364,4 +373,21 @@ fn original_beats_dub_and_combined_video() {
     s.audio_only = true;
     assert_eq!(select(&t, &s).unwrap(), ("original", None));
     assert!(select(&t[..1], &s).is_err());
+}
+#[cfg(feature = "mpv")]
+#[test]
+fn nano_limits_survive_player_options() {
+    let mut s = Settings::default();
+    s.preset("nano");
+    let opts = options(&s);
+    for (key, value) in [
+        ("demuxer-max-bytes", "8MiB"),
+        ("demuxer-max-back-bytes", "2MiB"),
+    ] {
+        assert!(opts.contains(&(key, value.into())));
+    }
+    assert!(
+        opts.iter()
+            .any(|(k, v)| *k == "vd-lavc-threads" && matches!(v.as_str(), "1" | "2"))
+    );
 }

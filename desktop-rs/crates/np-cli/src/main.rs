@@ -28,6 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "mpv")]
         {
             let s = np_core::Settings::load(std::path::Path::new("settings.json"))?;
+            s.configure_allocator();
             let tracks = if arg.starts_with("https://") || arg.starts_with("http://") {
                 vec![np_core::Track {
                     mime: "application/direct".into(),

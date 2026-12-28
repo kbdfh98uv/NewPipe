@@ -5,7 +5,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let audio = std::env::args().nth(2);
     let mut settings = Settings::default();
     if std::env::var_os("NP_STRESS_NANO").is_some() {
-        settings.profile = "nano".into();
+        settings.preset("nano");
+        settings.configure_allocator();
     }
     let mut db = np_db::Db::open("stress.db".as_ref())?;
     let mut player = None;
@@ -49,7 +50,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             p.command(&["loadfile", &url, "replace"])?;
         }
         let p = player.as_ref().ok_or("player")?;
-        std::thread::sleep(std::time::Duration::from_millis(700));
+        std::thread::sleep(std::time::Duration::from_millis(650));
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if p.property("width").is_some() {
+                break;
+            }
+        }
         if p.property("width").is_none() {
             return Err("sin vídeo".into());
         }

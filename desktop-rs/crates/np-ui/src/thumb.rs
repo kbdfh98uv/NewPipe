@@ -203,14 +203,19 @@ fn load(
 }
 impl Cache {
     pub fn new(ctx: Context, s: &np_core::Settings) -> std::io::Result<Self> {
-        let (tx, q) = mpsc::sync_channel::<String>(12);
+        let (tx, q) = mpsc::sync_channel::<String>(if s.nano() { 4 } else { 12 });
         let (out, rx) = mpsc::sync_channel(2);
         let q = Arc::new(Mutex::new(q));
-        let size = dimensions(s.textures_mib);
+        let size = if s.nano() {
+            dimensions(s.textures_mib).min((160, 90))
+        } else {
+            dimensions(s.textures_mib)
+        };
         let disk = u64::from(s.disk_mib.min(100)) << 20;
         let _ = fs::create_dir_all(DIR);
         let lock = Arc::new(Mutex::new(prune(disk)));
-        for _ in 0..2 {
+        let workers = if s.nano() { 1 } else { 2 };
+        for _ in 0..workers {
             let (ctx, q, out, lock) = (ctx.clone(), q.clone(), out.clone(), lock.clone());
             let worker = std::thread::Builder::new()
                 .name("np-thumbnail".into())

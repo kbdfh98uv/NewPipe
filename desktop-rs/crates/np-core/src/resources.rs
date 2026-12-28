@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::Settings;
+
+#[cfg(target_os = "linux")]
+fn memory_mib() -> Option<(u64, u64)> {
+    let data = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let mib = |key: &str| {
+        data.lines()
+            .find_map(|line| line.strip_prefix(key))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+            .map(|n| n / 1024)
+    };
+    Some((mib("MemTotal:")?, mib("MemAvailable:")?))
+}
+#[cfg(windows)]
+fn memory_mib() -> Option<(u64, u64)> {
+    #[repr(C)]
+    struct Status {
+        length: u32,
+        load: u32,
+        total: u64,
+        available: u64,
+        other: [u64; 5],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
+    }
+    let mut s = Status {
+        length: std::mem::size_of::<Status>() as u32,
+        load: 0,
+        total: 0,
+        available: 0,
+        other: [0; 5],
+    };
+    // MEMORYSTATUSEX has two DWORDs and seven DWORDLONGs.
+    (unsafe { GlobalMemoryStatusEx(&mut s) } != 0).then_some((s.total >> 20, s.available >> 20))
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+fn memory_mib() -> Option<(u64, u64)> {
+    None
+}
+
+impl Settings {
+    pub fn nano(&self) -> bool {
+        self.profile == "nano"
+    }
+    pub fn min_ahead(&self) -> u8 {
+        if self.nano() { 8 } else { 16 }
+    }
+    pub fn preset(&mut self, profile: &str) {
+        let (name, height, textures, ahead, back) = match profile {
+            "nano" => ("nano", 360, 4, 8, 2),
+            "normal" => ("normal", 720, 16, 20, 8),
+            _ => ("potato", 480, 8, 16, 8),
+        };
+        self.profile = name.into();
+        self.height = height;
+        self.textures_mib = textures;
+        self.ahead_mib = ahead;
+        self.back_mib = back;
+        self.codec = "h264".into();
+    }
+    pub(crate) fn initial() -> Self {
+        Self::for_memory(memory_mib())
+    }
+    fn for_memory(memory: Option<(u64, u64)>) -> Self {
+        let mut s = Self::default();
+        if let Some((total, available)) = memory {
+            if total <= 1536 || available < 384 {
+                s.preset("nano");
+            } else if total >= 7168 && available >= 2048 {
+                s.preset("normal");
+            }
+        }
+        s
+    }
+    /// Invoke once at startup, before graphics, network or decoder workers.
+    pub fn configure_allocator(&self) {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if self.nano() && std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            unsafe extern "C" {
+                fn mallopt(param: i32, value: i32) -> i32;
+            }
+            // glibc M_ARENA_MAX. Limit fragmentation across short-lived decoder threads.
+            unsafe {
+                mallopt(-8, 2);
+            }
+        }
+    }
+}
+#[test]
+fn resource_presets() {
+    let mut s = Settings::for_memory(Some((1024, 600)));
+    assert!(s.nano());
+    assert_eq!(
+        (s.height, s.ahead_mib, s.back_mib, s.textures_mib),
+        (360, 8, 2, 4)
+    );
+    s.instance = "http://localhost".into();
+    s.audio_only = true;
+    s.preset("potato");
+    assert_eq!(s.min_ahead(), 16);
+    assert!(s.audio_only && !s.instance.is_empty());
+    assert_eq!(Settings::for_memory(None), Settings::default());
+    assert_eq!(Settings::for_memory(Some((8000, 3000))).height, 720);
+    assert!(Settings::for_memory(Some((4000, 300))).nano());
+}
+#[test]
+fn nano_round_trip() -> std::io::Result<()> {
+    let file = std::env::temp_dir().join(format!("volt-nano-{}.json", std::process::id()));
+    let mut s = Settings::default();
+    s.preset("nano");
+    s.height = 720;
+    s.save(&file)?;
+    let read = Settings::load(&file)?;
+    std::fs::remove_file(file)?;
+    assert_eq!(s, read);
+    Ok(())
+}

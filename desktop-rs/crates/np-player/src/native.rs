@@ -43,6 +43,15 @@ pub struct Player {
 impl Drop for Player {
     fn drop(&mut self) {
         unsafe { (self.destroy)(self.h) }
+        // On glibc the decoder and graphics threads can leave large unused
+        // arenas. Return free pages only on teardown, never while decoding.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        unsafe {
+            unsafe extern "C" {
+                fn malloc_trim(pad: usize) -> i32;
+            }
+            malloc_trim(0);
+        }
     }
 }
 fn err(e: impl ToString) -> String {
@@ -148,7 +157,7 @@ impl Player {
                 opts.push(("hwdec", "no".into()));
                 opts.push(("ao", "null".into()));
             }
-            opts.push(("vo", "gpu".into()));
+            opts.push(("vo", if s.audio_only { "null" } else { "gpu" }.into()));
             if let Some(w) = wid {
                 opts.push(("wid", w.to_string()))
             }

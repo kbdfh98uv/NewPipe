@@ -1,3 +1,4 @@
+mod resources;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -149,7 +150,7 @@ impl Settings {
         let file = match fs::File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self::default());
+                return Ok(Self::initial());
             }
             Err(error) => return Err(error),
         };
@@ -181,7 +182,7 @@ impl Settings {
         }
         s.textures_mib = s.textures_mib.min(24);
         s.disk_mib = s.disk_mib.min(100);
-        s.ahead_mib = s.ahead_mib.clamp(16, 24);
+        s.ahead_mib = s.ahead_mib.clamp(s.min_ahead(), 24);
         s.back_mib = s.back_mib.min(8);
         s.hardware
             .retain(|codec| matches!(codec.as_str(), "av1" | "h264" | "vp9"));

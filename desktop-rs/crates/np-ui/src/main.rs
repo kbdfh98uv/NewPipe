@@ -115,6 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     np_core::portable()?;
     let start = std::env::var_os("NP_TIMING").map(|_| std::time::Instant::now());
     let s = Settings::load(Path::new(CONFIG))?;
+    s.configure_allocator();
     let db = Db::open(Path::new("newpipe.db"))?;
     eframe::run_native(
         "VoltTube",
@@ -122,7 +123,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             renderer: eframe::Renderer::Glow,
             viewport: egui::ViewportBuilder::default()
                 .with_icon(browse::app_icon())
-                .with_inner_size([1152., 780.])
+                .with_inner_size(if s.nano() {
+                    [960., 540.]
+                } else {
+                    [1152., 780.]
+                })
                 .with_min_inner_size([390., 260.]),
             ..Default::default()
         },
@@ -799,7 +804,20 @@ impl App {
         }
     }
     fn settings(&mut self, ui: &mut Ui) {
-        ui.heading("Potato");
+        ui.heading("Perfil de recursos");
+        ui.horizontal_wrapped(|ui| {
+            for (key, name) in [
+                ("nano", "Nano · 1 GB"),
+                ("potato", "Potato"),
+                ("normal", "Normal"),
+            ] {
+                if ui.selectable_label(self.s.profile == key, name).clicked() {
+                    self.s.preset(key);
+                }
+            }
+        });
+        ui.small("Guardá y reiniciá para aplicar todos los cambios.");
+        ui.heading("Biblioteca");
         ui.horizontal_wrapped(|ui| {
             ui.text_edit_singleline(&mut self.backup);
             if ui.button("Importar ZIP").clicked() {
@@ -878,7 +896,9 @@ impl App {
                 ui.small(server);
             }
         });
-        ui.add(egui::Slider::new(&mut self.s.ahead_mib, 16..=24).text("Demux MiB"));
+        let min = self.s.min_ahead();
+        ui.add(egui::Slider::new(&mut self.s.back_mib, 0..=8).text("Retroceso MiB"));
+        ui.add(egui::Slider::new(&mut self.s.ahead_mib, min..=24).text("Demux MiB"));
         ui.add(egui::Slider::new(&mut self.s.textures_mib, 1..=24).text("Texturas MiB"));
         ui.add(egui::Slider::new(&mut self.s.disk_mib, 0..=100).text("Disco MiB"));
         if ui
