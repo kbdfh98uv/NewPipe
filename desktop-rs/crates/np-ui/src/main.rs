@@ -10,6 +10,15 @@ mod thumb;
 const CONFIG: &str = "settings.json";
 type Reply = Result<serde_json::Value, String>;
 const LAST_SERVER: &str = "playback-server.txt";
+const MAX_QUEUE_ITEMS: usize = 256;
+
+fn append_queue(queue: &mut Vec<String>, cursor: &mut usize, id: String) {
+    if queue.len() >= MAX_QUEUE_ITEMS {
+        queue.remove(0);
+    }
+    *cursor = queue.len();
+    queue.push(id);
+}
 struct App {
     video_title: String,
     topic: Option<usize>,
@@ -381,8 +390,7 @@ impl App {
             let item: StreamInfo = serde_json::from_value(v).map_err(|e| e.to_string())?;
             self.comments.clear();
             if self.queue.get(self.cursor) != Some(&item.id) {
-                self.cursor = self.queue.len();
-                self.queue.push(item.id.clone())
+                append_queue(&mut self.queue, &mut self.cursor, item.id.clone());
             }
             #[cfg(feature = "mpv")]
             {
@@ -844,4 +852,19 @@ fn never_repeat_failed_servers() {
     assert_eq!(remaining("a,b,c", "b").as_deref(), Some("c"));
     assert_eq!(remaining("a,b,c", "c").as_deref(), Some(""));
     assert_eq!(remaining("a,b,c", "unknown"), None);
+}
+
+#[test]
+fn playback_queue_is_bounded() {
+    let mut queue = Vec::new();
+    let mut cursor = 0;
+
+    for index in 0..MAX_QUEUE_ITEMS + 3 {
+        append_queue(&mut queue, &mut cursor, index.to_string());
+    }
+
+    assert_eq!(queue.len(), MAX_QUEUE_ITEMS);
+    assert_eq!(queue.first().map(String::as_str), Some("3"));
+    assert_eq!(queue.last().map(String::as_str), Some("258"));
+    assert_eq!(cursor, MAX_QUEUE_ITEMS - 1);
 }

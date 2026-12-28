@@ -61,7 +61,7 @@ fn prune(limit: u64) -> u64 {
                 m.len(),
                 e.path(),
             ));
-            total += m.len()
+            total = total.saturating_add(m.len())
         }
     }
     if total <= limit {
@@ -73,7 +73,7 @@ fn prune(limit: u64) -> u64 {
             break;
         }
         if fs::remove_file(path).is_ok() {
-            total -= n
+            total = total.saturating_sub(n)
         }
     }
     total
@@ -345,6 +345,7 @@ fn texture_eviction() {
         bytes: 0,
         pending: Default::default(),
         failed: Default::default(),
+        failed_order: Default::default(),
         textures: Default::default(),
         cap: 16,
         disk: Default::default(),
