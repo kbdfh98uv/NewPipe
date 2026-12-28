@@ -3,6 +3,13 @@ use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_void};
 type Handle = *mut c_void;
 type Destroy = unsafe extern "C" fn(Handle);
+type SetOptionString = unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> i32;
+type Initialize = unsafe extern "C" fn(Handle) -> i32;
+type Command = unsafe extern "C" fn(Handle, *const *const c_char) -> i32;
+type GetPropertyString = unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char;
+type MpvFree = unsafe extern "C" fn(Handle);
+type WakeupCallback = unsafe extern "C" fn(Handle);
+type SetWakeupCallback = unsafe extern "C" fn(Handle, WakeupCallback, Handle);
 #[repr(C)]
 struct Event {
     id: i32,
@@ -10,10 +17,17 @@ struct Event {
     userdata: u64,
     data: Handle,
 }
+type WaitEvent = unsafe extern "C" fn(Handle, f64) -> *const Event;
+
 pub struct Player {
-    lib: Library,
+    _lib: Library,
     h: Handle,
     destroy: Destroy,
+    command_fn: Command,
+    get_property_string: GetPropertyString,
+    free: MpvFree,
+    set_wakeup_callback: SetWakeupCallback,
+    wait_event: WaitEvent,
     url: String,
     wake: Option<Box<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -68,25 +82,41 @@ impl Player {
             let lib = Library::new(&path)
                 .map_err(|e| format!("No se pudo cargar {}: {e}", path.display()))?;
             let destroy = *lib.get::<Destroy>(b"mpv_terminate_destroy").map_err(err)?;
-            let h = lib
+            let create = *lib
                 .get::<unsafe extern "C" fn() -> Handle>(b"mpv_create")
-                .map_err(err)?();
+                .map_err(err)?;
+            let set = *lib
+                .get::<SetOptionString>(b"mpv_set_option_string")
+                .map_err(err)?;
+            let initialize = *lib
+                .get::<Initialize>(b"mpv_initialize")
+                .map_err(err)?;
+            let command_fn = *lib.get::<Command>(b"mpv_command").map_err(err)?;
+            let get_property_string = *lib
+                .get::<GetPropertyString>(b"mpv_get_property_string")
+                .map_err(err)?;
+            let free = *lib.get::<MpvFree>(b"mpv_free").map_err(err)?;
+            let set_wakeup_callback = *lib
+                .get::<SetWakeupCallback>(b"mpv_set_wakeup_callback")
+                .map_err(err)?;
+            let wait_event = *lib.get::<WaitEvent>(b"mpv_wait_event").map_err(err)?;
+
+            let h = create();
             if h.is_null() {
                 return Err("mpv_create".into());
             }
             let p = Self {
-                lib,
+                _lib: lib,
                 h,
                 destroy,
+                command_fn,
+                get_property_string,
+                free,
+                set_wakeup_callback,
+                wait_event,
                 url: url.into(),
                 wake: None,
             };
-            let set = p
-                .lib
-                .get::<unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> i32>(
-                    b"mpv_set_option_string",
-                )
-                .map_err(err)?;
             let mut opts = options(s);
             opts.extend(stream_network_options(url));
             if seconds > 0. {
@@ -122,10 +152,7 @@ impl Player {
                 ))
                 .map_err(|e| format!("{k}: {e}"))?
             }
-            check(p
-                .lib
-                .get::<unsafe extern "C" fn(Handle) -> i32>(b"mpv_initialize")
-                .map_err(err)?(h))?;
+            check(initialize(h))?;
             p.command(&["loadfile", url])?;
             Ok(p)
         }
@@ -143,30 +170,19 @@ impl Player {
         let mut ptrs: Vec<_> = a.iter().map(|s| s.as_ptr()).collect();
         ptrs.push(std::ptr::null());
         unsafe {
-            check(self
-                .lib
-                .get::<unsafe extern "C" fn(Handle, *const *const c_char) -> i32>(b"mpv_command")
-                .map_err(err)?(self.h, ptrs.as_ptr()))
+            check((self.command_fn)(self.h, ptrs.as_ptr()))
         }
     }
     pub fn property(&self, name: &str) -> Option<String> {
         unsafe {
-            let free = self
-                .lib
-                .get::<unsafe extern "C" fn(Handle)>(b"mpv_free")
-                .ok()?;
-            let p = self
-                .lib
-                .get::<unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char>(
-                    b"mpv_get_property_string",
-                )
-                .ok()?(self.h, CString::new(name).ok()?.as_ptr());
-            if p.is_null() {
+            let name = CString::new(name).ok()?;
+            let value = (self.get_property_string)(self.h, name.as_ptr());
+            if value.is_null() {
                 return None;
             }
-            let v = CStr::from_ptr(p).to_string_lossy().into_owned();
-            free(p.cast());
-            Some(v)
+            let result = CStr::from_ptr(value).to_string_lossy().into_owned();
+            (self.free)(value.cast());
+            Some(result)
         }
     }
     pub fn replace(&mut self, url: &str, seconds: f64) -> Result<(), String> {
@@ -187,11 +203,7 @@ impl Player {
         let mut cb: Box<Box<dyn Fn() + Send + Sync>> = Box::new(Box::new(f));
         // Stable callback storage remains alive through terminate_destroy.
         unsafe {
-            self.lib
-                .get::<unsafe extern "C" fn(Handle, unsafe extern "C" fn(Handle), Handle)>(
-                    b"mpv_set_wakeup_callback",
-                )
-                .map_err(err)?(
+            (self.set_wakeup_callback)(
                 self.h,
                 notify_wakeup,
                 (&mut *cb as *mut Box<dyn Fn() + Send + Sync>).cast(),
@@ -202,13 +214,9 @@ impl Player {
     }
     pub fn event(&self, timeout: f64) -> Result<Option<Outcome>, String> {
         unsafe {
-            let wait = self
-                .lib
-                .get::<unsafe extern "C" fn(Handle, f64) -> *const Event>(b"mpv_wait_event")
-                .map_err(err)?;
             let mut delay = timeout;
             loop {
-                let e = &*wait(self.h, delay);
+                let e = &*(self.wait_event)(self.h, delay);
                 delay = 0.;
                 match e.id {
                     0 => return Ok(None),
