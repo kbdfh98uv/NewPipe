@@ -272,9 +272,15 @@ fn player_reply(v: &V, id: &str) -> Reply {
 }
 
 fn watch(id: &str) -> Reply {
+    // Use the same browser identity as the player request to obtain visitorData.
+    let body = player_payload(id, None)?;
+    let user_agent = string(&body["context"]["client"]["userAgent"]);
     let html = agent()
         .get("https://www.youtube.com/watch")
         .query("v", id)
+        .header("User-Agent", &user_agent)
+        .header("Accept", "text/html,application/xhtml+xml")
+        .header("Accept-Language", "es-419,es;q=0.9,en;q=0.8")
         .call()
         .map_err(|e| e.to_string())?
         .body_mut()
@@ -282,7 +288,7 @@ fn watch(id: &str) -> Reply {
         .limit(4 << 20)
         .read_to_string()
         .map_err(|e| e.to_string())?;
-    // The player endpoint goes first; the page data is the backup.
+    // The player endpoint goes first; the public watch data is the backup.
     player(id, visitor_data(&html).as_deref())
         .or_else(|first| watch_data(&html, id).map_err(|_| first))
 }
@@ -301,8 +307,31 @@ fn reads_visitor_data() {
     assert_eq!(visitor_data("consent"), None);
 }
 
+#[test]
+fn visionos_player_payload() {
+    let body = player_payload("abc", Some("visitor-token")).unwrap();
+    assert_eq!(body["videoId"], "abc");
+    assert_eq!(body["context"]["client"]["clientName"], "VISIONOS");
+    assert_eq!(body["context"]["client"]["visitorData"], "visitor-token");
+    assert_eq!(
+        body["playbackContext"]["contentPlaybackContext"]["html5Preference"],
+        "HTML5_PREF_WANTS"
+    );
+    assert_eq!(body["contentCheckOk"], true);
+    assert_eq!(body["racyCheckOk"], true);
+}
+
+fn player_payload(id: &str, visitor: Option<&str>) -> Result<V, String> {
+    let mut body = script("payload", &script_path()?, "info", id)?;
+    // YouTube expects visitorData inside context.client, not only as an HTTP header.
+    if let Some(visitor) = visitor {
+        body["context"]["client"]["visitorData"] = json!(visitor);
+    }
+    Ok(body)
+}
+
 fn player(id: &str, visitor: Option<&str>) -> Reply {
-    let body = script("payload", &script_path()?, "info", id)?;
+    let body = player_payload(id, visitor)?;
     let client = &body["context"]["client"];
     let mut request = agent()
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
@@ -310,7 +339,8 @@ fn player(id: &str, visitor: Option<&str>) -> Reply {
         .header("X-Youtube-Client-Name", "101")
         .header("X-Youtube-Client-Version", string(&client["clientVersion"]))
         .header("User-Agent", string(&client["userAgent"]))
-        .header("Origin", "https://www.youtube.com");
+        .header("Origin", "https://www.youtube.com")
+        .header("Accept", "application/json");
     if let Some(visitor) = visitor {
         request = request.header("X-Goog-Visitor-Id", visitor);
     }

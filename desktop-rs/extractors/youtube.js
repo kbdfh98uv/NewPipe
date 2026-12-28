@@ -14,7 +14,11 @@ function payload(cmd, arg) {
                 userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
                 osName: "visionOS", osVersion: "26.5.23O471", hl: "es"
             }},
-            videoId: arg, contentCheckOk: true, racyCheckOk: true
+            videoId: arg,
+            playbackContext: {
+                contentPlaybackContext: {html5Preference: "HTML5_PREF_WANTS"}
+            },
+            contentCheckOk: true, racyCheckOk: true
         });
         case "channel": return JSON.stringify({context, browseId: arg, params: "EgZ2aWRlb3PyBgQKAjoA"});
     }
