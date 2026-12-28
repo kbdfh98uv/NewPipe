@@ -37,20 +37,6 @@ fn retry_instance() {
     }
 }
 #[test]
-fn peer() {
-    let u = server(
-        200,
-        r#"{"name":"test","files":[{"fileUrl":"https://example.org/test","resolution":{"id":480}}],"streamingPlaylists":[{"playlistUrl":"https://example.org/hls"}]}"#,
-    );
-    assert_eq!(
-        query(format!("pt+{u}"), "info")["tracks"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-}
-#[test]
 fn invalid_js() {
     let p = std::env::temp_dir().join(format!("np-script-{}.js", std::process::id()));
     for src in [

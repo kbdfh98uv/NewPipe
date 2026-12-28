@@ -19,7 +19,7 @@ El hilo de UI consume eventos de eframe. Las respuestas despiertan la UI con req
 
 ## Persistencia y recursos
 
-Los respaldos 2–8 se migran en una copia temporal mediante la secuencia SQL de Migrations.kt antes de validar Room 9 y copiar con la API backup. Los esquemas de prueba se leen del checkout Android sin modificarlo. Las versiones futuras se rechazan. La caché del feed usa un archivo aparte y conserva la última actualización manual, hasta 32 canales y diez elementos por canal. No mezclar proveedores en el mismo directorio de datos. Los enlaces del historial y las suscripciones usan todavía convenciones de YouTube, incluso con PeerTube.
+Los respaldos 2–8 se migran en una copia temporal mediante la secuencia SQL de Migrations.kt antes de validar Room 9 y copiar con la API backup. Los esquemas de prueba se leen del checkout Android sin modificarlo. Las versiones futuras se rechazan. La caché del feed usa un archivo aparte y conserva la última actualización manual, hasta 32 canales y diez elementos por canal. No mezclar proveedores en el mismo directorio de datos. El cliente es solo para YouTube, directo o a través de Invidious.
 
 SQLite usa 512 KiB como objetivo de caché por conexión principal, temporales en archivo y mmap desactivado. QuickJS se crea por operación con 24 MiB y 200 ms. Las texturas se reducen a 320×180 y se conservan como TextureHandle. La interfaz usa las fuentes integradas de egui y Open Sans Bold para títulos.
 

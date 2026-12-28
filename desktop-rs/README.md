@@ -86,7 +86,7 @@ Registrar desde el inicio hasta el primer cuadro, luego dejar 60 s sin interacci
 
 Descomprimir en una carpeta escribible. El marcador portable junto al binario hace que ambos programas usen su directorio para datos, cachés y rutas relativas. Sin marcador usan el directorio de trabajo. En Linux crear el paquete portátil con NP_PORTABLE=1 bash packaging/linux/build.sh. Los paquetes requieren las bibliotecas gráficas de su plataforma.
 
-En Ajustes o NP_INSTANCE usar una URL Invidious, hasta tres separadas por comas para conmutación, o pt+https://servidor para PeerTube. Cada instancia configurada puede recibir las consultas al fallar la anterior. Usar servidores de confianza. CLI admite search:2 TEXTO, playlist ID y comments ID con Invidious. PeerTube admite search, channel e info. El feed se actualiza desde Suscripciones. La cola dura la sesión. M silencia y S alterna velocidad. La importación reemplaza la biblioteca y requiere confirmación en UI.
+En Ajustes o NP_INSTANCE usar una URL Invidious, hasta tres separadas por comas para conmutación. Cada instancia configurada puede recibir las consultas al fallar la anterior. Usar servidores de confianza. CLI admite search:2 TEXTO, playlist ID y comments ID con Invidious. El feed se actualiza desde Suscripciones. La cola dura la sesión. M silencia y S alterna velocidad. La importación reemplaza la biblioteca y requiere confirmación en UI.
 
 La interfaz conserva el último punto de reproducción de forma aproximada. El tiempo exacto de reanudación y la recuperación de red en servidores no buscables no están garantizados. Las pruebas sintéticas no garantizan disponibilidad ni compatibilidad actual con cada instancia.
 

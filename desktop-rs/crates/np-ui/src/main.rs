@@ -597,7 +597,9 @@ impl App {
             ui.label("Proveedor personalizado activo.");
         }
         ui.collapsing("Servidores y privacidad", |ui| {
-            ui.label("Dejá vacío para el modo automático. Podés usar Invidious o pt+https://… para PeerTube.");
+            ui.label(
+                "Dejá vacío para el modo automático. Podés usar hasta tres instancias Invidious.",
+            );
             ui.text_edit_singleline(&mut self.s.instance);
             for server in np_extractor::PUBLIC {
                 ui.small(server);

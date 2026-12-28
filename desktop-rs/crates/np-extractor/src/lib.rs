@@ -466,18 +466,11 @@ fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str) -> Reply {
     let (cmd, p) = cmd.split_once(':').unwrap_or((cmd, "1"));
     let page = p.parse::<u32>().unwrap_or(1).clamp(1, 1000);
     let mut errors = Vec::with_capacity(3);
-    for base in bases.split(',').map(str::trim).take(3) {
-        let (peer, url) = base
-            .strip_prefix("pt+")
-            .map_or((false, base), |s| (true, s));
+    for url in bases.split(',').map(str::trim).take(3) {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err("URL de instancia no válida".into());
         }
-        match if peer {
-            peertube(a, url, cmd, arg, page)
-        } else {
-            invidious(a, url, cmd, arg, page)
-        } {
+        match invidious(a, url, cmd, arg, page) {
             Ok(mut v) => {
                 if v.is_object() {
                     v["instance"] = json!(url)
@@ -497,50 +490,6 @@ fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str) -> Reply {
         }
     }
     Err(errors.join(" · "))
-}
-fn peertube(a: &ureq::Agent, url: &str, cmd: &str, arg: &str, page: u32) -> Reply {
-    let base = url.trim_end_matches('/');
-    let root = format!("{base}/api/v1");
-    if cmd != "search" && (arg.contains("..") || arg.contains(['/', '?', '#'])) {
-        return Err("ID no válido".into());
-    }
-    let req = match cmd {
-        "info" => a.get(format!("{root}/videos/{arg}")),
-        "channel" => a.get(format!("{root}/video-channels/{arg}/videos")),
-        "search" => a.get(format!("{root}/search/videos")).query("search", arg),
-        _ => return Err("Acción no disponible en PeerTube".into()),
-    };
-    let v: V = req
-        .query("start", ((page - 1) * 20).to_string())
-        .query("count", "20")
-        .call()
-        .map_err(|e| e.to_string())?
-        .body_mut()
-        .with_config()
-        .limit(8 << 20)
-        .read_json()
-        .map_err(|e| e.to_string())?;
-    if cmd == "info" {
-        let mut tracks = vec![];
-        for file in v["files"].as_array().into_iter().flatten().chain(
-            v["streamingPlaylists"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|p| p["files"].as_array().into_iter().flatten()),
-        ) {
-            tracks.push(json!({"url":file["fileUrl"],"height":file["resolution"]["id"],"mimeType":"video/mp4"}))
-        }
-        let mut item=json!(info(&json!({"videoDetails":{"videoId":arg,"title":v["name"]},"streamingData":{"formats":tracks,"hlsManifestUrl":v["streamingPlaylists"][0]["playlistUrl"]}})).map_err(|e|e.to_string())?);
-        item["metadata"] = v;
-        return Ok(item);
-    }
-    let rows:Vec<_>=v["data"].as_array().ok_or("Lista PeerTube inválida")?.iter().filter(|x|x["uuid"].is_string()).map(|x|json!({"id":x["uuid"],"title":x["name"],"author":string(&x["channel"]["displayName"]),"duration":duration(&x["duration"]),"published":x["publishedAt"],"thumbnail":format!("{base}{}",string(&x["thumbnailPath"])),"tracks":[]})).collect();
-    Ok(if cmd == "channel" {
-        json!({"name":arg,"videos":rows,"id":arg})
-    } else {
-        json!(rows)
-    })
 }
 impl Pool {
     pub fn feed(&self, ids: &str) -> Reply {
