@@ -7,6 +7,42 @@ use std::{
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(windows))]
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    use std::{iter, os::windows::ffi::OsStrExt};
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+
+    let from: Vec<u16> = from.as_os_str().encode_wide().chain(iter::once(0)).collect();
+    let to: Vec<u16> = to.as_os_str().encode_wide().chain(iter::once(0)).collect();
+
+    // SAFETY: Both paths are NUL-terminated UTF-16 buffers that remain alive
+    // for the call. MoveFileExW does not retain either pointer.
+    let result = unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct StreamInfo {
     pub id: String,
@@ -131,7 +167,7 @@ impl Settings {
             let _ = fs::remove_file(&temporary);
             return Err(error);
         }
-        if let Err(error) = fs::rename(&temporary, path) {
+        if let Err(error) = replace_file(&temporary, path) {
             let _ = fs::remove_file(&temporary);
             return Err(error);
         }
