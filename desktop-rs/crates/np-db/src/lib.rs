@@ -140,12 +140,39 @@ pub fn import(zip: &Path, path: &Path) -> Result<()> {
 pub fn export(path: &Path, out: &Path) -> Result<()> {
     let src = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     validate(&src).map_err(|_| BackupError::Corrupt)?;
-    let tmp = NamedTempFile::new()?;
-    src.backup("main", tmp.path(), None::<fn(rusqlite::backup::Progress)>)?;
-    let mut z = zip::ZipWriter::new(File::create_new(out)?);
-    z.start_file("newpipe.db", zip::write::SimpleFileOptions::default())?;
-    io::copy(&mut File::open(tmp.path())?, &mut z)?;
-    z.finish()?;
+
+    let snapshot = NamedTempFile::new()?;
+    src.backup(
+        "main",
+        snapshot.path(),
+        None::<fn(rusqlite::backup::Progress)>,
+    )?;
+
+    // Build the archive beside its destination, then publish it in one rename.
+    // A failed write never leaves a partial backup at the user-visible path.
+    let mut archive = NamedTempFile::new_in(parent_dir(out))?;
+    {
+        let mut writer = zip::ZipWriter::new(archive.as_file_mut());
+        writer.start_file("newpipe.db", zip::write::SimpleFileOptions::default())?;
+        io::copy(&mut File::open(snapshot.path())?, &mut writer)?;
+        writer.finish()?;
+    }
+    archive.as_file().sync_all()?;
+    archive.persist_noclobber(out).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[test]
+fn export_never_overwrites_an_existing_backup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("newpipe.db");
+    let backup = dir.path().join("existing.zip");
+
+    let _db = Db::open(&database)?;
+    std::fs::write(&backup, b"keep this file")?;
+
+    assert!(export(&database, &backup).is_err());
+    assert_eq!(std::fs::read(&backup)?, b"keep this file");
     Ok(())
 }
 
