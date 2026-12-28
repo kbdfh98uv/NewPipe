@@ -31,6 +31,17 @@ fn supported_thumbnail_url(url: &str) -> bool {
 }
 
 #[test]
+fn thumbnail_decoder_rejects_excessive_dimensions() {
+    let source = image::RgbaImage::new(MAX_IMAGE_WIDTH + 1, 1);
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(source)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+
+    assert!(decode(encoded.get_ref(), (320, 180)).is_none());
+}
+
+#[test]
 fn thumbnail_urls_require_http_schemes_and_a_size_limit() {
     assert!(supported_thumbnail_url("https://example.org/thumb.jpg"));
     assert!(supported_thumbnail_url("http://example.org/thumb.jpg"));
@@ -75,15 +86,17 @@ fn dimensions(mib: u8) -> (u32, u32) {
 }
 
 const MAX_THUMB_BYTES: usize = 2 << 20;
-const MAX_IMAGE_ALLOC: u64 = 16 << 20;
+const MAX_IMAGE_WIDTH: u32 = 1920;
+const MAX_IMAGE_HEIGHT: u32 = 1080;
+const MAX_IMAGE_ALLOC: u64 = 12 << 20;
 
 fn decode(bytes: &[u8], size: (u32, u32)) -> Option<ColorImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(2048);
-    limits.max_image_height = Some(2048);
+    limits.max_image_width = Some(MAX_IMAGE_WIDTH);
+    limits.max_image_height = Some(MAX_IMAGE_HEIGHT);
     limits.max_alloc = Some(MAX_IMAGE_ALLOC);
     reader.limits(limits);
 
