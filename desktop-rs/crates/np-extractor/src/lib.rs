@@ -292,13 +292,29 @@ fn watch_only_public_matches() {
     assert!(watch_data(r#"var ytInitialPlayerResponse={"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"signatureCipher":"x"}]}};"#,"abc").is_err());
 }
 
+/// What direct YouTube can do, as (script command, InnerTube endpoint).
+fn direct_command(cmd: &str) -> Result<(&'static str, &'static str), String> {
+    Err(match cmd {
+        "search" | "search:1" => return Ok(("search", "search")),
+        "info" => return Ok(("info", "player")),
+        "channel" => return Ok(("channel", "browse")),
+        "comments" | "playlist" => {
+            "Requiere Invidious: desactivá «YouTube directo» o configurá una instancia"
+        }
+        _ if cmd.starts_with("search:") => "La paginación requiere una instancia Invidious",
+        _ => "Comando desconocido",
+    }
+    .into())
+}
+#[test]
+fn direct_commands() {
+    assert_eq!(direct_command("search:1"), Ok(("search", "search")));
+    for cmd in ["search:2", "comments", "playlist"] {
+        assert!(direct_command(cmd).unwrap_err().contains("Invidious"));
+    }
+}
 fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
-    let endpoint = match cmd {
-        "search" => "search",
-        "info" => "player",
-        "channel" => "browse",
-        _ => return Err("Comando desconocido".into()),
-    };
+    let (cmd, endpoint) = direct_command(cmd)?;
     let path = script_path()?;
     let body = script("payload", &path, cmd, arg)?;
     let mut response = agent
