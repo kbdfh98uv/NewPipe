@@ -150,12 +150,15 @@ impl App {
         if let Some(rx) = &self.probe
             && let Ok(v) = rx.try_recv()
         {
-            self.s.hardware = v;
             self.probe = None;
-            self.status = if self.s.hardware.is_empty() {
-                "Sin perfiles confirmados. Se comprobará el decodificador durante la reproducción."
-                    .into()
+            // An empty probe (Windows, no vainfo) must not erase learned codecs.
+            self.status = if v.is_empty() {
+                format!(
+                    "No se detectaron perfiles. Se conservan los confirmados: {:?}",
+                    self.s.hardware
+                )
             } else {
+                self.s.hardware = v;
                 format!("Perfiles {:?}", self.s.hardware)
             };
             if let Err(e) = self.s.save(CONFIG.as_ref()) {
