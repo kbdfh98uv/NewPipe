@@ -246,10 +246,7 @@ impl App {
             Ok(Some(np_player::Outcome::Ended)) => {
                 self.status = "Fin de la reproducción".into();
                 let _ = self.db.progress(&self.current, Some(0));
-                if self.cursor + 1 < self.queue.len() {
-                    self.cursor += 1;
-                    self.request(ctx, "info", self.queue[self.cursor].clone())
-                }
+                self.jump(ctx, self.cursor + 1);
             }
             Ok(Some(np_player::Outcome::Closed)) => {
                 // The mpv core is gone: keep the saved position and do not advance.
@@ -264,6 +261,15 @@ impl App {
         }
     }
 
+    /// Moves the queue cursor only if the video can be requested now.
+    fn jump(&mut self, ctx: &Context, index: usize) {
+        if self.pending.is_none()
+            && let Some(id) = self.queue.get(index).cloned()
+        {
+            self.cursor = index;
+            self.request(ctx, "info", id);
+        }
+    }
     fn request(&mut self, ctx: &Context, cmd: &str, arg: String) {
         let base = np_extractor::route(&self.s, cmd, &self.preferred);
         self.request_from(ctx, cmd, arg, base)
@@ -488,8 +494,7 @@ impl App {
             }
             for i in 0..self.queue.len() {
                 if ui.button(&self.queue[i]).clicked() {
-                    self.cursor = i;
-                    self.request(ui.ctx(), "info", self.queue[i].clone())
+                    self.jump(ui.ctx(), i)
                 }
             }
         }
@@ -775,10 +780,8 @@ impl eframe::App for App {
                             ] {
                                 if ui.button(name).clicked()
                                     && let Some(i) = idx
-                                    && i < self.queue.len()
                                 {
-                                    self.cursor = i;
-                                    self.request(&ctx, "info", self.queue[i].clone())
+                                    self.jump(&ctx, i)
                                 }
                             }
                             if ui.button("Comentarios").clicked()
