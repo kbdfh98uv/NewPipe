@@ -1,25 +1,27 @@
 use eframe::egui::{ColorImage, Context, TextureHandle, Ui};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
     path::Path,
     sync::{Arc, Mutex, mpsc},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 type Item = (String, Option<ColorImage>);
 pub struct Cache {
     tx: mpsc::SyncSender<String>,
     rx: mpsc::Receiver<Item>,
     pending: HashSet<String>,
-    failed: VecDeque<String>,
+    failed: HashMap<String, Instant>,
     textures: VecDeque<(String, TextureHandle)>,
     pub bytes: usize,
     cap: usize,
     disk: Arc<Mutex<u64>>,
 }
 const DIR: &str = "thumbnails";
+const FAILURE_TTL: Duration = Duration::from_secs(30);
+const MAX_FAILED_URLS: usize = 128;
 fn prune(limit: u64) -> u64 {
     let mut files = Vec::new();
     let mut total = 0;
@@ -237,10 +239,7 @@ impl Cache {
                 self.textures
                     .push_back((url, ctx.load_texture("thumb", img, Default::default())));
             } else {
-                self.failed.push_back(url);
-                if self.failed.len() > 128 {
-                    self.failed.pop_front();
-                }
+                self.remember_failure(url);
             }
         }
     }
@@ -262,10 +261,32 @@ impl Cache {
                 .paint_at(ui, rect);
             self.textures.push_back(item);
         } else if !self.pending.contains(url)
-            && !self.failed.iter().any(|x| x == url)
+            && !self.is_failed(url)
             && self.tx.try_send(url.into()).is_ok()
         {
             self.pending.insert(url.into());
+        }
+    }
+
+    fn remember_failure(&mut self, url: String) {
+        let now = Instant::now();
+        self.failed.retain(|_, expires| *expires > now);
+        if self.failed.len() >= MAX_FAILED_URLS
+            && let Some(oldest) = self.failed.keys().next().cloned()
+        {
+            self.failed.remove(&oldest);
+        }
+        self.failed.insert(url, now + FAILURE_TTL);
+    }
+
+    fn is_failed(&mut self, url: &str) -> bool {
+        match self.failed.get(url).copied() {
+            Some(expires) if expires > Instant::now() => true,
+            Some(_) => {
+                self.failed.remove(url);
+                false
+            }
+            None => false,
         }
     }
 }
@@ -295,6 +316,49 @@ fn texture_eviction() {
     assert_eq!(c.bytes, 16);
     assert_eq!(c.textures[0].0, "499");
 }
+#[test]
+fn failed_urls_expire_and_can_be_retried() {
+    let (tx, _) = mpsc::sync_channel(1);
+    let (_, rx) = mpsc::sync_channel(1);
+    let mut cache = Cache {
+        tx,
+        rx,
+        pending: Default::default(),
+        failed: HashMap::from([(
+            "https://example.org/image.jpg".into(),
+            Instant::now() - Duration::from_secs(1),
+        )]),
+        textures: Default::default(),
+        bytes: 0,
+        cap: 16,
+        disk: Default::default(),
+    };
+
+    assert!(!cache.is_failed("https://example.org/image.jpg"));
+    assert!(cache.failed.is_empty());
+}
+
+#[test]
+fn failed_url_cooldown_is_active() {
+    let (tx, _) = mpsc::sync_channel(1);
+    let (_, rx) = mpsc::sync_channel(1);
+    let mut cache = Cache {
+        tx,
+        rx,
+        pending: Default::default(),
+        failed: HashMap::from([(
+            "https://example.org/image.jpg".into(),
+            Instant::now() + FAILURE_TTL,
+        )]),
+        textures: Default::default(),
+        bytes: 0,
+        cap: 16,
+        disk: Default::default(),
+    };
+
+    assert!(cache.is_failed("https://example.org/image.jpg"));
+}
+
 #[test]
 fn corrupt_cache_entries_are_removed() {
     let dir = std::env::temp_dir().join(format!("np-thumb-cache-{}", std::process::id()));
