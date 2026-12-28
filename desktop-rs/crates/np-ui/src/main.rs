@@ -492,6 +492,8 @@ impl App {
             )?);
             self.reusable = audio.is_none() && !self.s.audio_only;
         }
+        self.player_snapshot = self.player.as_ref().map(player::State::read);
+        self.player_poll_at = Some(std::time::Instant::now());
         self.retry = Default::default();
         self.deadline = None;
         self.tab = 3;

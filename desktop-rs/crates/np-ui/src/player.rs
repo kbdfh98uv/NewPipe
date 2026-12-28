@@ -42,12 +42,12 @@ enum Action {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct State {
-    position: f64,
-    duration: f64,
-    volume: f64,
-    paused: bool,
-    muted: bool,
-    fast: bool,
+    pub(super) position: f64,
+    pub(super) duration: f64,
+    pub(super) volume: f64,
+    pub(super) paused: bool,
+    pub(super) muted: bool,
+    pub(super) fast: bool,
 }
 
 fn parse_number(value: Option<String>) -> Option<f64> {
