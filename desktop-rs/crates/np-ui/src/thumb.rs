@@ -3,6 +3,8 @@ use std::{
     collections::{HashSet, VecDeque},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
+    io::Read,
+    path::Path,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, SystemTime},
 };
@@ -51,7 +53,88 @@ fn prune(limit: u64) -> u64 {
 // its own visible tiles and scheduling another decode on every repaint.
 fn dimensions(mib: u8) -> (u32, u32) {
     let units = ((f64::from(mib) * 1048576. / (60. * 4. * 16. * 9.)).sqrt() as u32).clamp(1, 20);
-    (units * 16, units * 9)
+ const MAX_THUMB_BYTES: usize = 2 << 20;
+const MAX_IMAGE_ALLOC: u64 = 16 << 20;
+
+fn decode(bytes: &[u8], size: (u32, u32)) -> Option<ColorImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+    reader.limits(limits);
+
+    let image = reader.decode().ok()?.thumbnail(size.0, size.1).into_rgba8();
+    Some(ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.as_raw(),
+    ))
+}
+
+fn discard_cache(path: &Path, lock: &Mutex<u64>) {
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    if fs::remove_file(path).is_ok()
+        && let Ok(mut used) = lock.lock()
+    {
+        *used = used.saturating_sub(metadata.len());
+    }
+}
+
+fn cached(path: &Path, lock: &Mutex<u64>, size: (u32, u32)) -> Option<ColorImage> {
+    let file = fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    if length > MAX_THUMB_BYTES as u64 {
+        drop(file);
+        discard_cache(path, lock);
+        return None;
+    }
+
+    let mut bytes = Vec::with_capacity(length as usize);
+    if file
+        .take(MAX_THUMB_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > MAX_THUMB_BYTES
+    {
+        discard_cache(path, lock);
+        return None;
+    }
+
+    if let Some(image) = decode(&bytes, size) {
+        if let Ok(file) = fs::File::open(path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        return Some(image);
+    }
+
+    // A corrupt or unsupported cache entry must not poison this URL forever.
+    discard_cache(path, lock);
+    None
+}
+
+fn store(path: &Path, bytes: &[u8], lock: &Mutex<u64>, max: u64) {
+    let length = bytes.len() as u64;
+    if length > max {
+        return;
+    }
+    let Ok(mut used) = lock.lock() else {
+        return;
+    };
+    if *used > max - length {
+        // Evict a batch to amortize directory scans at capacity.
+        *used = prune((max - length).min(max * 95 / 100));
+    }
+    if *used <= max - length {
+        if fs::write(path, bytes).is_ok() {
+            *used += length;
+        } else {
+            *used = prune(max);
+        }
+    }
 }
 
 fn load(
@@ -64,50 +147,27 @@ fn load(
     let mut h = DefaultHasher::new();
     url.hash(&mut h);
     let path = format!("{DIR}/{:016x}.npthumb", h.finish());
-    let bytes = if let Ok(f) = fs::File::open(&path) {
-        let _ = f.set_modified(SystemTime::now());
-        if f.metadata().ok()?.len() > 2 << 20 {
-            return None;
-        }
-        fs::read(path).ok()?
-    } else {
-        let bytes = a
-            .get(url)
-            .call()
-            .ok()?
-            .body_mut()
-            .with_config()
-            .limit(2 << 20)
-            .read_to_vec()
-            .ok()?;
-        let mut used = lock.lock().ok()?;
-        let n = bytes.len() as u64;
-        if n <= max {
-            if *used > max - n {
-                // Evict a batch to amortize directory scans at capacity.
-                *used = prune((max - n).min(max * 95 / 100));
-            }
-            if *used <= max - n {
-                if fs::write(path, &bytes).is_ok() {
-                    *used += n;
-                } else {
-                    *used = prune(max);
-                }
-            }
-        }
-        bytes
-    };
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
+    let path = Path::new(&path);
+
+    if let Some(image) = cached(path, lock, size) {
+        return Some(image);
+    }
+
+    let bytes = a
+        .get(url)
+        .call()
+        .ok()?
+        .body_mut()
+        .with_config()
+        .limit(MAX_THUMB_BYTES)
+        .read_to_vec()
         .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(2048);
-    limits.max_image_height = Some(2048);
-    limits.max_alloc = Some(16 << 20);
-    reader.limits(limits);
-    let img = reader.decode().ok()?.thumbnail(size.0, size.1).into_rgba8();
-    Some(ColorImage::from_rgba_unmultiplied(
-        [img.width() as usize, img.height() as usize],
+    let image = decode(&bytes, size)?;
+
+    // Cache only verified images. A poisoned lock must not block display.
+    store(path, &bytes, lock, max);
+    Some(image)
+}usize],
         &img,
     ))
 }
@@ -235,6 +295,34 @@ fn texture_eviction() {
     assert_eq!(c.bytes, 16);
     assert_eq!(c.textures[0].0, "499");
 }
+#[test]
+fn corrupt_cache_entries_are_removed() {
+    let dir = std::env::temp_dir().join(format!("np-thumb-cache-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("corrupt.npth");
+    fs::write(&path, b"not an image").unwrap();
+
+    let used = Mutex::new(11);
+    assert!(cached(&path, &used, (320, 180)).is_none());
+    assert!(!path.exists());
+    assert_eq!(*used.lock().unwrap(), 0);
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn thumbnails_decode_to_the_requested_size() {
+    let source = image::RgbaImage::from_pixel(640, 360, image::Rgba([20, 40, 60, 255]));
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(source)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+
+    let decoded = decode(encoded.get_ref(), (320, 180)).unwrap();
+    assert_eq!(decoded.size, [320, 180]);
+}
+
 #[test]
 fn page_fits_texture_budget() {
     for mib in 1..=24 {
