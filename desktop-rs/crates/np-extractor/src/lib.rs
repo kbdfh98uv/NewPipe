@@ -190,6 +190,7 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
     Ok(StreamInfo {
         id: id.into(),
         title: string(&d["title"]),
+        author: string(&d["author"]),
         thumbnail: thumb(d),
         tracks,
         ..Default::default()
@@ -639,6 +640,9 @@ fn invidious(a: &ureq::Agent, base: &str, cmd: &str, arg: &str, page: u32) -> Re
         .read_json()
         .map_err(|e| e.to_string())?;
     if cmd == "comments" {
+        if !v["comments"].is_array() {
+            return Err("Comentarios no disponibles".into());
+        }
         return Ok(v);
     }
     if cmd == "playlist" {

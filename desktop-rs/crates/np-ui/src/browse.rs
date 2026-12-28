@@ -1,9 +1,9 @@
 use super::App;
 use eframe::egui::*;
-const BG: Color32 = Color32::from_rgb(15, 15, 17);
+const BG: Color32 = Color32::from_gray(15);
 const MUTED: Color32 = Color32::from_rgb(165, 165, 174);
-const ACCENT: Color32 = Color32::from_rgb(255, 45, 76);
-const TILE: Color32 = Color32::from_rgb(37, 37, 41);
+const ACCENT: Color32 = Color32::from_rgb(255, 0, 51);
+const TILE: Color32 = Color32::from_gray(39);
 const TOPICS: [&str; 9] = [
     "Música",
     "Videojuegos",
@@ -16,7 +16,7 @@ const TOPICS: [&str; 9] = [
     "Arte",
 ];
 const NAV: [&str; 4] = ["Inicio", "Suscripciones", "Biblioteca", "Reproductor"];
-fn bold(size: f32) -> FontId {
+pub(super) fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 pub fn theme(ctx: &Context) {
@@ -111,7 +111,14 @@ fn icon(p: &Painter, c: Pos2, i: usize, col: Color32) {
         }
     }
 }
-fn label(p: &Painter, r: Rect, t: &str, font: FontId, col: Color32, lines: usize) -> f32 {
+pub(super) fn label(
+    p: &Painter,
+    r: Rect,
+    t: &str,
+    font: FontId,
+    col: Color32,
+    lines: usize,
+) -> f32 {
     let mut job = text::LayoutJob::simple(t.to_owned(), font, col, r.width());
     job.wrap.max_rows = lines;
     job.wrap.overflow_character = Some('…');
@@ -174,9 +181,93 @@ impl App {
             );
         }
     }
+    pub fn sidebar(&mut self, ui: &mut Ui) {
+        let expanded = self.expanded;
+        let width = if expanded { 204. } else { 72. };
+        Panel::left("desktop-nav")
+            .exact_size(width)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::NONE)
+            .show(ui, |ui| {
+                ui.add_space(12.);
+                for (i, name) in NAV.iter().chain(std::iter::once(&"Ajustes")).enumerate() {
+                    let (r, hit) = ui.allocate_exact_size(
+                        vec2(width - 10., if expanded { 42. } else { 68. }),
+                        Sense::click(),
+                    );
+                    let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
+                    if hit.clicked() {
+                        if self.tab == 0 && i == 0 {
+                            self.home();
+                        } else {
+                            self.tab = i;
+                        }
+                    }
+                    if self.tab == i || hit.hovered() || hit.has_focus() {
+                        ui.painter().rect_filled(
+                            r,
+                            11,
+                            if hit.hovered() {
+                                Color32::from_gray(55)
+                            } else {
+                                TILE
+                            },
+                        );
+                    }
+                    let pos = if expanded {
+                        r.left_center() + vec2(24., 0.)
+                    } else {
+                        r.center() - vec2(0., 10.)
+                    };
+                    icon(ui.painter(), pos, i, Color32::WHITE);
+                    let (pos, align, size) = if expanded {
+                        (pos + vec2(29., 0.), Align2::LEFT_CENTER, 14.)
+                    } else {
+                        (r.center() + vec2(0., 14.), Align2::CENTER_CENTER, 10.)
+                    };
+                    ui.painter().text(
+                        pos,
+                        align,
+                        if !expanded && i == 1 {
+                            "Canales"
+                        } else {
+                            *name
+                        },
+                        FontId::proportional(size),
+                        Color32::WHITE,
+                    );
+                }
+            });
+    }
+
     pub fn header(&mut self, ui: &mut Ui, focus: bool) {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
-        let center = r.left_center() + vec2(18., 0.);
+        let desktop = ui.ctx().content_rect().width() >= 900.;
+        let inset = if desktop { 55. } else { 0. };
+        if desktop {
+            let c = r.left_center() + vec2(22., 0.);
+            let hit = ui
+                .interact(
+                    Rect::from_center_size(c, Vec2::splat(40.)),
+                    ui.scope_id().with("menu"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if hit.clicked() {
+                self.expanded = !self.expanded;
+            }
+            if hit.hovered() {
+                ui.painter().circle_filled(c, 20., TILE);
+            }
+            for y in [-6., 0., 6.] {
+                ui.painter().line_segment(
+                    [c + vec2(-10., y), c + vec2(10., y)],
+                    Stroke::new(1.7, Color32::WHITE),
+                );
+            }
+        }
+        let center = r.left_center() + vec2(18. + inset, 0.);
         let p = ui.painter().clone();
         p.rect_filled(Rect::from_center_size(center, vec2(36., 26.)), 8, ACCENT);
         play(&p, center, 7., Color32::WHITE);
@@ -190,7 +281,10 @@ impl App {
                 Color32::WHITE,
             );
         }
-        let logo = Rect::from_min_size(r.min, vec2(if wide { 143. } else { 40. }, 62.));
+        let logo = Rect::from_min_size(
+            r.min + vec2(inset, 0.),
+            vec2(if wide { 143. } else { 40. }, 62.),
+        );
         if ui
             .interact(logo, ui.scope_id().with("home"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
@@ -224,7 +318,7 @@ impl App {
         }
         settings.on_hover_text("Ajustes");
         let width = if wide {
-            (r.width() - 316.).min(540.)
+            (r.width() - 316. - 2. * inset).min(640.)
         } else {
             r.width() - 108.
         };
@@ -238,11 +332,22 @@ impl App {
         p.rect(
             bar,
             19,
-            Color32::from_rgb(27, 27, 30),
+            Color32::from_gray(18),
             Stroke::new(1., stroke),
             StrokeKind::Inside,
         );
-        let search = bar.right_center() - vec2(22., 0.);
+        let mut lens = bar.shrink(1.);
+        lens.min.x = lens.max.x - if wide { 62. } else { 42. };
+        p.rect_filled(
+            lens,
+            CornerRadius {
+                ne: 19,
+                se: 19,
+                ..Default::default()
+            },
+            Color32::from_gray(38),
+        );
+        let search = lens.center();
         let button = ui
             .interact(
                 Rect::from_center_size(search, vec2(42., 38.)),
@@ -261,11 +366,14 @@ impl App {
             },
         );
         let input = ui.put(
-            Rect::from_min_max(bar.min + vec2(16., 7.), bar.max - vec2(44., 6.)),
+            Rect::from_min_max(
+                bar.min + vec2(16., 7.),
+                bar.max - vec2(lens.width() + 6., 6.),
+            ),
             TextEdit::singleline(&mut self.q)
                 .id(id)
                 .frame(Frame::NONE)
-                .hint_text("Buscar videos")
+                .hint_text("Buscar")
                 .font(FontId::proportional(16.)),
         );
         if focus {
@@ -497,7 +605,7 @@ impl App {
 fn columns(width: f32) -> usize {
     ((width + 18.) / 335.).floor().clamp(1., 5.) as usize
 }
-fn rgb(c: u32) -> Color32 {
+pub(super) fn rgb(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 fn poster(p: &Painter, r: Rect, i: usize, hover: bool) {

@@ -7,6 +7,7 @@ mod player;
 #[cfg(feature = "mpv")]
 mod surface;
 mod thumb;
+mod watch;
 const CONFIG: &str = "settings.json";
 type Reply = Result<serde_json::Value, String>;
 const LAST_SERVER: &str = "playback-server.txt";
@@ -29,6 +30,7 @@ fn append_queue(queue: &mut Vec<String>, cursor: &mut usize, id: String) {
 }
 struct App {
     video_title: String,
+    channel_name: String,
     topic: Option<usize>,
     generation: u64,
     preferred: String,
@@ -54,7 +56,8 @@ struct App {
     backup: String,
     confirm: Option<bool>,
     active: String,
-    comments: String,
+    comments: watch::Discussion,
+    expanded: bool,
 
     #[cfg(feature = "mpv")]
     retry: np_player::Retry,
@@ -117,6 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             browse::theme(&cc.egui_ctx);
             Ok(Box::new(App {
                 video_title: String::new(),
+                channel_name: String::new(),
                 topic: None,
                 generation: 0,
                 preferred: std::fs::read_to_string(LAST_SERVER).unwrap_or_default(),
@@ -140,7 +144,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 backup: "newpipe.zip".into(),
                 confirm: None,
                 active: String::new(),
-                comments: String::new(),
+                comments: Default::default(),
+                expanded: false,
 
                 start,
                 #[cfg(feature = "mpv")]
@@ -479,23 +484,11 @@ impl App {
             .or_else(|| v.get(0).and_then(|x| x["instance"].as_str()))
             .unwrap_or(&self.s.instance)
             .to_string();
-        if cmd == "comments" {
-            self.comments = v["comments"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .take(10)
-                .filter_map(|x| x["content"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.tab = 2;
-            return Ok(());
-        }
         if cmd == "info" {
             #[cfg(feature = "mpv")]
             let rest = v["_remaining"].as_str().map(str::to_owned);
             let item: StreamInfo = serde_json::from_value(v).map_err(|e| e.to_string())?;
-            self.comments.clear();
+            self.comments = Default::default();
             let id = item.id.clone();
             #[cfg(feature = "mpv")]
             {
@@ -585,7 +578,17 @@ impl App {
         self.retry = Default::default();
         self.deadline = None;
         self.tab = 3;
+        self.expanded = false;
         self.video_title = item.title.clone();
+        self.channel_name = if item.author.is_empty() {
+            self.items
+                .iter()
+                .find(|row| row.id == item.id)
+                .map(|row| row.author.clone())
+                .unwrap_or_default()
+        } else {
+            item.author.clone()
+        };
         self.status = progress_warning.unwrap_or_else(|| item.title.clone());
         self.opened_audio = self.s.audio_only;
         let chosen = url.to_owned();
@@ -600,6 +603,7 @@ impl App {
                 tracks: alt,
                 id: item.id.clone(),
                 title: item.title.clone(),
+                author: item.author,
                 thumbnail: item.thumbnail,
                 ..Default::default()
             })
@@ -620,10 +624,6 @@ impl App {
     }
     fn library(&mut self, ui: &mut Ui, subs: bool) {
         if !subs {
-            if !self.comments.is_empty() {
-                ui.heading("Comentarios");
-                ui.label(&self.comments);
-            }
             ui.heading("Cola");
             if self.queue.is_empty() {
                 ui.label("La cola está vacía.");
@@ -804,7 +804,8 @@ impl eframe::App for App {
             self.tab = 0
         }
         let immersive = self.full && self.tab == 3;
-        if !immersive {
+        let desktop = ui.available_width() >= 900.;
+        if !immersive && !desktop {
             egui::Panel::bottom("navigation")
                 .exact_size(62.)
                 .resizable(false)
@@ -813,12 +814,15 @@ impl eframe::App for App {
         }
         let margin = if ui.available_width() < 720. { 12 } else { 24 };
         egui::Frame::NONE
-            .fill(egui::Color32::from_rgb(15, 15, 17))
+            .fill(egui::Color32::from_gray(15))
             .inner_margin(egui::Margin::symmetric(margin, 0))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 if !immersive {
                     self.header(ui, focus);
+                    if desktop && (self.tab != 3 || self.expanded) {
+                        self.sidebar(ui);
+                    }
                     ui.add_space(14.);
                 }
                 // The player shows the video title under the video instead.
@@ -867,7 +871,7 @@ impl eframe::App for App {
                         }
                     }
                 }
-                if matches!(self.tab, 3 | 4) && !immersive {
+                if self.tab == 4 && !immersive {
                     ui.collapsing("Diagnóstico", |ui| {
                         ui.label(format!(
                             "Instancia {} · AV1 {} · Disco {} KiB · Pico {}",
@@ -912,7 +916,7 @@ impl eframe::App for App {
                         egui::ScrollArea::vertical().show(ui, |ui| self.library(ui, self.tab == 1));
                     }
                     3 => {
-                        let _video = self.player_view(ui);
+                        let _video = self.watch(ui);
                         #[cfg(feature = "mpv")]
                         {
                             rect = _video;

@@ -285,9 +285,13 @@ impl App {
         let loaded = state.is_some();
         let state = state.unwrap_or_default();
         let area = ui.available_rect_before_wrap();
+        let byline = loaded && !self.full && area.height() > 400.;
         let video = Rect::from_min_max(
             area.min,
-            pos2(area.right(), (area.bottom() - 108.).max(area.top())),
+            pos2(
+                area.right(),
+                (area.bottom() - if byline { 174. } else { 108. }).max(area.top()),
+            ),
         );
         ui.allocate_rect(video, Sense::hover());
         ui.painter().rect_filled(video, 10, Color32::BLACK);
@@ -336,7 +340,9 @@ impl App {
                         }
                     });
                 }
-                ui.add(Label::new(RichText::new(&self.video_title).strong()).truncate());
+                if !byline {
+                    ui.add(Label::new(RichText::new(&self.video_title).strong()).truncate());
+                }
             }
         });
         let wide = ui.available_width() >= 620.;
@@ -448,6 +454,52 @@ impl App {
                 }
             });
         }
+        if byline {
+            ui.add(
+                Label::new(
+                    RichText::new(&self.video_title)
+                        .font(super::browse::bold(18.))
+                        .color(Color32::WHITE),
+                )
+                .truncate(),
+            );
+            ui.horizontal(|ui| {
+                if !self.channel_name.is_empty() {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(30.), Sense::hover());
+                    ui.painter()
+                        .circle_filled(r.center(), 15., Color32::from_rgb(102, 76, 166));
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        self.channel_name.chars().take(1).collect::<String>(),
+                        super::browse::bold(14.),
+                        Color32::WHITE,
+                    );
+                    ui.add_sized(
+                        [ui.available_width().min(225.) * 0.9, 30.],
+                        Label::new(RichText::new(&self.channel_name).strong()).truncate(),
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Comentarios").clicked() {
+                        actions.push(Action::Comments);
+                    }
+                    if ui.available_width() > 120.
+                        && ui.button("Guardar").clicked()
+                        && let Some(id) = self.queue.get(self.cursor)
+                    {
+                        self.status = self
+                            .db
+                            .record(
+                                &self.video_title,
+                                &format!("https://www.youtube.com/watch?v={id}"),
+                                Some("Favoritos"),
+                            )
+                            .map_or_else(|e| e.to_string(), |_| "Guardado en Favoritos".into());
+                    }
+                });
+            });
+        }
         for action in actions {
             self.apply(&ctx, action);
             ctx.request_repaint();
@@ -468,8 +520,10 @@ impl App {
             }
             Action::Next => self.jump(ctx, self.cursor + 1),
             Action::Comments => {
-                if let Some(id) = self.queue.get(self.cursor).cloned() {
-                    self.request(ctx, "comments", id);
+                if self.comments.open {
+                    self.comments.open = false;
+                } else {
+                    self.show_comments(ctx);
                 }
             }
             Action::Full => {
