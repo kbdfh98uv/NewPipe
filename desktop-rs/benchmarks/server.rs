@@ -25,7 +25,7 @@ fn main() -> std::io::Result<()> {
     fs::write(
         "settings.json",
         format!(
-            r#"{{"instance":"{base}","height":360,"profile":"nano","textures_mib":4,"ahead_mib":8,"back_mib":2}}"#
+            r#"{{"instance":"{base}","height":360,"profile":"nano","textures_mib":4,"ahead_mib":4,"back_mib":1}}"#
         ),
     )?;
     for mut c in server.incoming().flatten() {

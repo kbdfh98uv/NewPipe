@@ -57,11 +57,11 @@ impl Settings {
         self.profile == "nano"
     }
     pub fn min_ahead(&self) -> u8 {
-        if self.nano() { 8 } else { 16 }
+        if self.nano() { 4 } else { 16 }
     }
     pub fn preset(&mut self, profile: &str) {
         let (name, height, textures, ahead, back) = match profile {
-            "nano" => ("nano", 360, 4, 8, 2),
+            "nano" => ("nano", 360, 4, 4, 1),
             "normal" => ("normal", 720, 16, 20, 8),
             _ => ("potato", 480, 8, 16, 8),
         };
@@ -115,7 +115,7 @@ fn resource_presets() {
     assert!(s.nano());
     assert_eq!(
         (s.height, s.ahead_mib, s.back_mib, s.textures_mib),
-        (360, 8, 2, 4)
+        (360, 4, 1, 4)
     );
     s.instance = "http://localhost".into();
     s.audio_only = true;

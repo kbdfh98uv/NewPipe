@@ -659,6 +659,14 @@ impl App {
             Err(error) => (0., Some(format!("No se pudo leer el progreso: {error}"))),
         };
         let (url, _) = np_player::select(&item.tracks, &self.s)?;
+        if self.s.nano() {
+            let cover = self
+                .items
+                .iter()
+                .find(|row| row.id == item.id)
+                .map(|row| row.thumbnail.as_str());
+            self.cache.enter_player(cover);
+        }
         let reused = !self.controls.subtitle_loading()
             && self
                 .player
@@ -702,9 +710,6 @@ impl App {
         };
         self.status = progress_warning.unwrap_or_else(|| item.title.clone());
         self.opened_audio = self.s.audio_only;
-        if self.s.nano() {
-            self.cache.trim_to(2 << 20);
-        }
         self.fallback = Some(url.to_owned());
         self.current = current;
         self.retry.position = seconds;

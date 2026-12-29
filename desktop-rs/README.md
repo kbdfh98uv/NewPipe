@@ -139,7 +139,7 @@ Para usar **Nano** en una instalación existente, abrí Ajustes, elegí Nano, gu
 
 | Perfil | Límite inicial | Texturas | Búfer delante / detrás |
 |---|---:|---:|---:|
-| Nano | 360p | 4 MiB | 8 / 2 MiB |
+| Nano | 360p | 4 MiB | 4 / 1 MiB |
 | Potato | 480p | 8 MiB | 16 / 8 MiB |
 | Normal | 720p | 16 MiB | 20 / 8 MiB |
 

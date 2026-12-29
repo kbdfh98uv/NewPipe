@@ -170,7 +170,14 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ("input-default-bindings", "yes".into()),
         ("input-vo-keyboard", "yes".into()),
     ];
-    if !s.audio_only && (s.nano() || s.height <= 480) {
+    if s.nano() {
+        opts.push(("stream-buffer-size", "64KiB".into()));
+    }
+    if s.nano() && !s.audio_only && s.height <= 360 {
+        opts.push(("hwdec-extra-frames", "2".into()));
+        opts.push(("vd-lavc-threads", "1".into()));
+        opts.push(("swapchain-depth", "1".into()));
+    } else if !s.audio_only && (s.nano() || s.height <= 480) {
         opts.push((
             "vd-lavc-threads",
             std::thread::available_parallelism()
@@ -419,8 +426,10 @@ fn nano_limits_survive_player_options() {
     s.preset("nano");
     let opts = options(&s);
     for (key, value) in [
-        ("demuxer-max-bytes", "8MiB"),
-        ("demuxer-max-back-bytes", "2MiB"),
+        ("demuxer-max-bytes", "4MiB"),
+        ("demuxer-max-back-bytes", "1MiB"),
+        ("hwdec-extra-frames", "2"),
+        ("vd-lavc-threads", "1"),
     ] {
         assert!(opts.contains(&(key, value.into())));
     }
@@ -446,4 +455,21 @@ fn nano_prefers_lower_frame_rate_without_excluding_available_video() {
     assert_eq!(select(&tracks, &s).unwrap().0, "30");
     assert_eq!(select(&tracks[1..], &s).unwrap().0, "60");
     assert_eq!(select(&tracks, &Settings::default()).unwrap().0, "60");
+}
+
+#[test]
+fn nano_keeps_explicit_cache_and_full_hd_decoder_settings() {
+    let mut s = Settings::default();
+    s.preset("nano");
+    s.ahead_mib = 12;
+    s.back_mib = 6;
+    s.height = 1080;
+    let opts = options(&s);
+    assert!(opts.contains(&("demuxer-max-bytes", "12MiB".into())));
+    assert!(opts.contains(&("demuxer-max-back-bytes", "6MiB".into())));
+    assert!(
+        !opts
+            .iter()
+            .any(|(key, _)| matches!(*key, "hwdec-extra-frames" | "swapchain-depth"))
+    );
 }

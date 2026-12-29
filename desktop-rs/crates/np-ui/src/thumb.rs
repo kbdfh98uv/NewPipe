@@ -361,6 +361,19 @@ impl Cache {
             self.bytes -= old.byte_size();
         }
     }
+    // The player only needs the current cover for its ambient tint. Keep
+    // on-disk thumbnails so returning to search does not require the network.
+    #[cfg(any(feature = "mpv", test))]
+    pub fn enter_player(&mut self, cover: Option<&str>) {
+        for (url, (ticket, _)) in &self.pending {
+            if Some(url.as_str()) != cover {
+                ticket.store(true, Ordering::Relaxed);
+            }
+        }
+        self.textures
+            .retain(|(url, _, _)| Some(url.as_str()) == cover);
+        self.bytes = self.textures.iter().map(|(_, t, _)| t.byte_size()).sum();
+    }
     pub fn finish_frame(&mut self) {
         for (cancel, visible) in self.pending.values_mut() {
             if !*visible {
@@ -503,6 +516,13 @@ fn texture_eviction() {
     }
     assert_eq!(c.bytes, 16);
     assert_eq!(c.textures[0].0, "499");
+    let ticket = Arc::new(AtomicBool::new(false));
+    c.pending.insert("hidden".into(), (ticket.clone(), true));
+    c.enter_player(Some("499"));
+    assert!(ticket.load(Ordering::Relaxed));
+    assert_eq!(c.bytes, 16);
+    c.enter_player(None);
+    assert_eq!(c.bytes, 0);
     c.trim_to(0);
     assert!(c.textures.is_empty() && c.bytes == 0);
 }
