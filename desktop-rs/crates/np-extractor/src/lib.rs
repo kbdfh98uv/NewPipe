@@ -14,6 +14,12 @@ use std::{
 fn string(v: &V) -> String {
     v.as_str().unwrap_or_default().into()
 }
+const MAX_MEDIA_URL_BYTES: usize = 16 * 1024;
+fn bounded_string(v: &V, max_chars: usize) -> String {
+    v.as_str()
+        .map(|value| value.chars().take(max_chars).collect())
+        .unwrap_or_default()
+}
 const MAX_THUMB_URL_BYTES: usize = 4 * 1024;
 
 fn append_limited(result: &mut String, remaining: &mut usize, value: &str) {
@@ -127,6 +133,7 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
     let d = if flat { v } else { &v["videoDetails"] };
     let id = d["videoId"]
         .as_str()
+        .filter(|id| id.len() <= 128)
         .ok_or_else(|| format!("Vídeo no disponible: {}", v["playabilityStatus"]["reason"]))?;
     let data = if flat { v } else { &v["streamingData"] };
     let keys = [
@@ -144,12 +151,15 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
         for t in data[k].as_array().into_iter().flatten() {
             if let Some(url) = t["url"]
                 .as_str()
-                .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-            {
-                let (label, role) = audio::metadata(t);
+                .filter(|s| {
+                   s.len() <= MAX_MEDIA_URL_BYTES
+                       && (s.starts_with("https://") || s.starts_with("http://"))
+               })
+           {
+               let (label, role) = audio::metadata(t);
                 tracks.push(Track {
                     url: url.into(),
-                    mime: string(&t[if flat { "type" } else { "mimeType" }]),
+                    mime: bounded_string(&t[if flat { "type" } else { "mimeType" }], 128),
                     height: t["height"]
                         .as_u64()
                         .or_else(|| {
@@ -195,9 +205,12 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
     ] {
         if let Some(url) = data[key]
             .as_str()
-            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-        {
-            tracks.push(Track {
+           .filter(|s| {
+               s.len() <= MAX_MEDIA_URL_BYTES
+                   && (s.starts_with("https://") || s.starts_with("http://"))
+           })
+       {
+           tracks.push(Track {
                 url: url.into(),
                 mime: mime.into(),
                 height: 0,
@@ -230,13 +243,13 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
     }
     let mut item = StreamInfo {
         id: id.into(),
-        title: string(&d["title"]),
-        author: string(&d["author"]),
+        title: bounded_string(&d["title"], 300),
+        author: bounded_string(&d["author"], 128),
         channel_id: d["channelId"]
             .as_str()
             .or_else(|| d["authorId"].as_str())
-            .unwrap_or_default()
-            .into(),
+            .map(|value| value.chars().take(256).collect())
+            .unwrap_or_default(),
         thumbnail: thumb(d),
         tracks,
         ..Default::default()

@@ -2,6 +2,8 @@
 use super::{V, title};
 use np_core::{Caption, StreamInfo};
 
+const MAX_CAPTION_URL_BYTES: usize = 8 * 1024;
+
 pub(super) fn read(v: &V, item: &mut StreamInfo) {
     let captions = &v["captions"];
     let list = &captions["playerCaptionsTracklistRenderer"];
@@ -15,7 +17,10 @@ pub(super) fn read(v: &V, item: &mut StreamInfo) {
         let Some(url) = t["baseUrl"]
             .as_str()
             .or_else(|| t["url"].as_str())
-            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .filter(|url| {
+               url.len() <= MAX_CAPTION_URL_BYTES
+                   && (url.starts_with("https://") || url.starts_with("http://"))
+           })
         else {
             continue;
         };
