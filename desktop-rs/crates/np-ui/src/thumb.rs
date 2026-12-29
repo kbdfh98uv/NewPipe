@@ -410,12 +410,13 @@ impl Cache {
         let disk = u64::from(s.disk_mib.min(100)) << 20;
         let lock = Arc::new(OnceLock::new());
         let workers = if s.nano() { 1 } else { 2 };
-        // Both workers can reuse TLS sessions. Disk hits never create the client.
-        let http: Arc<LazyLock<ureq::Agent>> = Arc::new(LazyLock::new(|| {
+        let idle_connections = if s.nano() { 1 } else { 2 };
+        // Reuse only as many idle TLS connections as the bounded worker pool can use.
+        let http: Arc<LazyLock<ureq::Agent>> = Arc::new(LazyLock::new(move || {
             ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(5)))
-                .max_idle_connections(2)
-                .max_idle_connections_per_host(2)
+                .max_idle_connections(idle_connections)
+                .max_idle_connections_per_host(idle_connections)
                 .build()
                 .into()
         }));
