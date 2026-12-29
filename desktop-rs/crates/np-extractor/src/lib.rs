@@ -1347,8 +1347,9 @@ fn agent() -> &'static ureq::Agent {
             .timeout_connect(Some(Duration::from_secs(4)))
             .timeout_recv_response(Some(Duration::from_secs(6)))
             .timeout_global(Some(Duration::from_secs(8)))
-            .max_idle_connections(3)
-            .max_idle_connections_per_host(1)
+            // Feed requests run in pairs; keep both TLS connections warm.
+            .max_idle_connections(4)
+            .max_idle_connections_per_host(2)
             .build()
             .into()
     });
