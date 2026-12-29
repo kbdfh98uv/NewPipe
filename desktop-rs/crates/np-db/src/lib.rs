@@ -69,6 +69,14 @@ fn validate_open(c: &Connection) -> Result<()> {
     }
     Ok(())
 }
+fn ensure_desktop_indexes(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS np_desktop_subscriptions_order ON subscriptions(service_id,name);
+         CREATE INDEX IF NOT EXISTS np_desktop_playlists_order ON playlists(display_index);
+         CREATE INDEX IF NOT EXISTS np_desktop_history_order ON stream_history(access_date DESC,stream_id);",
+    )?;
+    Ok(())
+}
 fn query(l: List) -> &'static str {
     match l {
         List::Subscriptions => {
@@ -97,11 +105,7 @@ impl Db {
         validate_open(&c)?;
         // Keep the imported Room v9 schema untouched while indexing the
         // desktop library's stable sort orders once per database.
-        c.execute_batch(
-            "CREATE INDEX IF NOT EXISTS np_desktop_subscriptions_order ON subscriptions(service_id,name);
-             CREATE INDEX IF NOT EXISTS np_desktop_playlists_order ON playlists(display_index);
-             CREATE INDEX IF NOT EXISTS np_desktop_history_order ON stream_history(access_date DESC,stream_id);",
-        )?;
+        ensure_desktop_indexes(&c)?;
         Ok(Self {
             connection: c,
             list_revision: 0,
@@ -230,7 +234,8 @@ pub fn import(zip: &Path, path: &Path) -> Result<()> {
     migrate(&mut src)?;
     let mut dst = Connection::open(path)?;
     backup_connection(&dst)?;
-    copy_snapshot(&src, &mut dst)
+    copy_snapshot(&src, &mut dst)?;
+    ensure_desktop_indexes(&dst)
 }
 pub fn export(path: &Path, out: &Path) -> Result<()> {
     let snapshot = NamedTempFile::new()?;
