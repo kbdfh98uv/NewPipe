@@ -52,16 +52,16 @@ fn validate(c: &Connection) -> Result<()> {
 fn query(l: List) -> &'static str {
     match l {
         List::Subscriptions => {
-            "SELECT name,url FROM subscriptions WHERE service_id=0 ORDER BY name,uid"
+            "SELECT name,url FROM subscriptions WHERE service_id=0 ORDER BY name,uid LIMIT ?1 OFFSET ?2"
         }
         List::Groups => {
-            "SELECT g.name,s.url FROM feed_group g LEFT JOIN feed_group_subscription_join j ON j.group_id=g.uid LEFT JOIN subscriptions s ON s.uid=j.subscription_id WHERE s.uid IS NULL OR s.service_id=0 ORDER BY g.sort_order,g.uid,s.uid"
+            "SELECT g.name,s.url FROM feed_group g LEFT JOIN feed_group_subscription_join j ON j.group_id=g.uid LEFT JOIN subscriptions s ON s.uid=j.subscription_id WHERE s.uid IS NULL OR s.service_id=0 ORDER BY g.sort_order,g.uid,s.uid LIMIT ?1 OFFSET ?2"
         }
         List::Playlists => {
-            "SELECT p.name||' / '||coalesce(s.title,''),s.url FROM playlists p LEFT JOIN playlist_stream_join j ON j.playlist_id=p.uid LEFT JOIN streams s ON s.uid=j.stream_id WHERE s.uid IS NULL OR s.service_id=0 ORDER BY p.display_index,p.uid,j.join_index"
+            "SELECT p.name||' / '||coalesce(s.title,''),s.url FROM playlists p LEFT JOIN playlist_stream_join j ON j.playlist_id=p.uid LEFT JOIN streams s ON s.uid=j.stream_id WHERE s.uid IS NULL OR s.service_id=0 ORDER BY p.display_index,p.uid,j.join_index LIMIT ?1 OFFSET ?2"
         }
         List::History => {
-            "SELECT s.title,s.url FROM stream_history h JOIN streams s ON s.uid=h.stream_id WHERE s.service_id=0 ORDER BY h.access_date DESC,s.uid LIMIT 500"
+            "SELECT s.title,s.url FROM stream_history h JOIN streams s ON s.uid=h.stream_id WHERE s.service_id=0 ORDER BY h.access_date DESC,s.uid LIMIT ?1 OFFSET ?2"
         }
     }
 }
@@ -81,10 +81,19 @@ impl Db {
         self.page(l, 0, i64::MAX as usize)
     }
     pub fn page(&self, l: List, offset: usize, limit: usize) -> Result<Vec<(String, String)>> {
-        let sql = format!("SELECT * FROM ({}) LIMIT ?1 OFFSET ?2", query(l));
+        // Preserve the 500-entry history window while allowing SQLite to
+        // stop at the requested page, without an outer query.
+        let limit = if l == List::History {
+            limit.min(500usize.saturating_sub(offset))
+        } else {
+            limit
+        };
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         Ok(self
             .0
-            .prepare_cached(&sql)?
+            .prepare_cached(query(l))?
             .query_map([i64::try_from(limit)?, i64::try_from(offset)?], |r| {
                 Ok((
                     r.get::<_, Option<String>>(0)?.unwrap_or_default(),
@@ -121,17 +130,18 @@ impl Db {
     }
     pub fn record(&mut self, title: &str, url: &str, playlist: Option<&str>) -> Result<()> {
         let t = self.0.transaction()?;
-        t.execute("INSERT OR IGNORE INTO streams(service_id,url,title,stream_type,duration,uploader) VALUES(0,?1,?2,'VIDEO_STREAM',-1,'')",(url,title))?;
-        let id: i64 = t.query_row(
-            "SELECT uid FROM streams WHERE service_id=0 AND url=?1",
-            [url],
-            |r| r.get(0),
-        )?;
+        let inserted=t.prepare_cached("INSERT OR IGNORE INTO streams(service_id,url,title,stream_type,duration,uploader) VALUES(0,?1,?2,'VIDEO_STREAM',-1,'')")?.execute((url,title))?;
+        let id: i64 = if inserted == 1 {
+            t.last_insert_rowid()
+        } else {
+            t.prepare_cached("SELECT uid FROM streams WHERE service_id=0 AND url=?1")?
+                .query_row([url], |r| r.get(0))?
+        };
         if let Some(name) = playlist {
             t.execute("INSERT INTO playlists(name,is_thumbnail_permanent,thumbnail_stream_id,display_index) SELECT ?1,0,?2,0 WHERE NOT EXISTS(SELECT 1 FROM playlists WHERE name=?1)",(name,id))?;
             t.execute("INSERT INTO playlist_stream_join SELECT uid,?2,(SELECT coalesce(max(join_index)+1,0) FROM playlist_stream_join WHERE playlist_id=p.uid) FROM playlists p WHERE name=?1 LIMIT 1",(name,id))?;
         } else {
-            t.execute("INSERT INTO stream_history VALUES(?1,CAST(strftime('%s','now') AS INTEGER)*1000,1) ON CONFLICT(stream_id,access_date) DO UPDATE SET repeat_count=repeat_count+1",[id])?;
+            t.prepare_cached("INSERT INTO stream_history VALUES(?1,CAST(strftime('%s','now') AS INTEGER)*1000,1) ON CONFLICT(stream_id,access_date) DO UPDATE SET repeat_count=repeat_count+1")?.execute([id])?;
         }
         t.commit()?;
         Ok(())
