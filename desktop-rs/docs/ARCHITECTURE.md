@@ -26,7 +26,7 @@ La UI y la CLI reutilizan modelos y ajustes. La feature `mpv` incorpora la integ
 5. La UI recibe el resultado y actualiza la vista. El trabajo de red no se debe ejecutar como trabajo de dibujo.
 6. Si corresponde, los metadatos y el historial se guardan en SQLite.
 
-El extractor utiliza solicitudes bloqueantes fuera del hilo de dibujo. El trabajo de feed y miniaturas tiene colas y trabajadores acotados. Nano limita el feed a ocho canales (hasta 80 videos); los demás perfiles conservan el límite de 32 canales (hasta 320). El feed se mezcla como modelos `StreamInfo` tipados y conserva solo una clave compacta de fecha por video; evita construir y volver a parsear un árbol JSON completo. La caché se serializa directamente desde los modelos. Los resultados notifican a la interfaz para solicitar un nuevo repintado.
+El extractor utiliza solicitudes bloqueantes fuera del hilo de dibujo. El trabajo de feed y miniaturas tiene colas y trabajadores acotados. Nano limita el feed a ocho canales (hasta 80 videos); los demás perfiles conservan el límite de 32 canales (hasta 320). El feed se mezcla como modelos `StreamInfo` tipados y conserva solo una clave compacta de fecha por video; evita construir y volver a parsear un árbol JSON completo. La caché se serializa directamente desde los modelos. Los títulos, autores, metadatos y descripciones se truncan durante la conversión a modelos retenidos; las URLs de miniaturas inválidas o mayores de 4 KiB se descartan. Los resultados notifican a la interfaz para solicitar un nuevo repintado.
 
 ## Proveedores y extracción
 

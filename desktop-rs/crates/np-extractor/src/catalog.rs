@@ -9,8 +9,22 @@ use serde::{
 use std::fmt;
 
 fn text(v: V) -> String {
+    text_limited(v, 4096)
+}
+fn text_limited(v: V, max_chars: usize) -> String {
     match v {
-        V::String(s) => s,
+        V::String(s) => s.chars().take(max_chars).collect(),
+        _ => String::new(),
+    }
+}
+fn thumbnail(v: V) -> String {
+    match v {
+        V::String(url)
+            if url.len() <= super::MAX_THUMB_URL_BYTES
+                && (url.starts_with("https://") || url.starts_with("http://")) =>
+        {
+            url
+        }
         _ => String::new(),
     }
 }
@@ -34,15 +48,15 @@ impl Video {
             .video_thumbnails
             .get_mut(1)
             .and_then(|thumb| thumb.get_mut("url"))
-            .map(|url| text(url.take()))
+            .map(|url| thumbnail(url.take()))
             .unwrap_or_default();
         StreamInfo {
-            id: text(self.video_id),
-            title: text(self.title),
-            author: text(self.author),
-            channel_id: text(self.author_id),
+            id: text_limited(self.video_id, 128),
+            title: text_limited(self.title, 300),
+            author: text_limited(self.author, 128),
+            channel_id: text_limited(self.author_id, 256),
             duration: duration(&self.length_seconds),
-            detail: text(self.published_text),
+            detail: text_limited(self.published_text, 160),
             thumbnail,
             ..Default::default()
         }
@@ -111,7 +125,7 @@ struct Playlist {
 
 fn rows<const N: usize>(error: V, videos: Option<Videos<N>>) -> Result<Vec<Video>, String> {
     if let V::String(message) = error {
-        return Err(message);
+        return Err(message.chars().take(256).collect());
     }
     Ok(videos.ok_or("Lista ausente")?.0)
 }
@@ -130,8 +144,8 @@ pub(super) fn page(req: ApiRequest, cmd: &str, arg: &str) -> Result<Page, String
             let channel: Channel<60> = read_body(req, 4 << 20)?;
             Ok(Page::Channel(ChannelInfo {
                 id: arg.into(),
-                name: text(channel.author),
-                description: text(channel.description),
+                name: text_limited(channel.author, 128),
+                description: text_limited(channel.description, 4096),
                 videos: streams(rows(channel.error, channel.videos)?),
             }))
         }

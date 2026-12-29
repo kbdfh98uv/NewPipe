@@ -14,28 +14,53 @@ use std::{
 fn string(v: &V) -> String {
     v.as_str().unwrap_or_default().into()
 }
-fn title(v: &V) -> String {
+const MAX_THUMB_URL_BYTES: usize = 4 * 1024;
+
+fn title_limit(v: &V, max_chars: usize) -> String {
+    let mut result = String::new();
+    let mut remaining = max_chars;
+    let mut append = |value: &str| {
+        for ch in value.chars().take(remaining) {
+            result.push(ch);
+            remaining -= 1;
+        }
+    };
     if let Some(s) = v["simpleText"].as_str() {
-        return s.into();
+        append(s);
+    } else if let Some(runs) = v["runs"].as_array() {
+        for run in runs {
+            if remaining == 0 {
+                break;
+            }
+            if let Some(value) = run["text"].as_str() {
+                append(value);
+            }
+        }
     }
-    v["runs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r["text"].as_str())
-        .collect()
+    result
+}
+fn title(v: &V) -> String {
+    title_limit(v, 1024)
+}
+fn valid_thumb_url(url: &str) -> bool {
+    url.len() <= MAX_THUMB_URL_BYTES
+        && (url.starts_with("https://") || url.starts_with("http://"))
 }
 fn thumb(v: &V) -> String {
     v["thumbnail"]["thumbnails"]
         .as_array()
-        .and_then(|a| {
-            a.iter()
-                .filter(|t| t["width"].as_u64().is_some_and(|w| w >= 320))
-                .min_by_key(|t| t["width"].as_u64())
-                .or_else(|| a.last())
+        .and_then(|items| {
+            let valid = |item: &&V| item["url"].as_str().is_some_and(valid_thumb_url);
+            items
+                .iter()
+                .filter(valid)
+                .filter(|item| item["width"].as_u64().is_some_and(|w| w >= 320))
+                .min_by_key(|item| item["width"].as_u64())
+                .or_else(|| items.iter().rev().find(valid))
         })
-        .map(|t| string(&t["url"]))
+        .and_then(|item| item["url"].as_str())
         .unwrap_or_default()
+        .to_owned()
 }
 #[test]
 fn request_only_display_size() {

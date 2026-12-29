@@ -2,7 +2,7 @@
 //! Walk the changing YouTube container hierarchy without retaining every node.
 //! At most one renderer is decoded at a time. The remaining input is still
 //! consumed and checked for JSON syntax after the page fills up.
-use super::{V, thumb, title};
+use super::{V, thumb, title_limit};
 use np_core::StreamInfo;
 use serde::{
     Deserialize, Deserializer,
@@ -89,8 +89,8 @@ fn video(mut r: V) -> Option<StreamInfo> {
         return None;
     };
     let bylines = [&r["ownerText"], &r["longBylineText"], &r["shortBylineText"]];
-    let mut detail = title(&r["shortViewCountText"]);
-    let date = title(&r["publishedTimeText"]);
+    let mut detail = title_limit(&r["shortViewCountText"], 96);
+    let date = title_limit(&r["publishedTimeText"], 64);
     if detail.is_empty() {
         detail = date;
     } else if !date.is_empty() {
@@ -100,19 +100,20 @@ fn video(mut r: V) -> Option<StreamInfo> {
     }
     Some(StreamInfo {
         id,
-        title: title(&r["title"]),
+        title: title_limit(&r["title"], 300),
         thumbnail: thumb(&r),
         channel_id: bylines
             .iter()
             .find_map(|k| k["runs"][0]["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())
+            .filter(|id| id.len() <= 256)
             .unwrap_or_default()
             .into(),
         author: bylines
             .into_iter()
-            .map(title)
+            .map(|value| title_limit(value, 128))
             .find(|s| !s.is_empty())
             .unwrap_or_default(),
-        duration: title(&r["lengthText"]),
+        duration: title_limit(&r["lengthText"], 24),
         detail,
         ..Default::default()
     })
