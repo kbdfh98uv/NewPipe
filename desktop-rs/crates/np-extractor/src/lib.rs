@@ -16,24 +16,24 @@ fn string(v: &V) -> String {
 }
 const MAX_THUMB_URL_BYTES: usize = 4 * 1024;
 
+fn append_limited(result: &mut String, remaining: &mut usize, value: &str) {
+    for ch in value.chars().take(*remaining) {
+        result.push(ch);
+        *remaining -= 1;
+    }
+}
 fn title_limit(v: &V, max_chars: usize) -> String {
     let mut result = String::new();
     let mut remaining = max_chars;
-    let mut append = |value: &str| {
-        for ch in value.chars().take(remaining) {
-            result.push(ch);
-            remaining -= 1;
-        }
-    };
     if let Some(s) = v["simpleText"].as_str() {
-        append(s);
+        append_limited(&mut result, &mut remaining, s);
     } else if let Some(runs) = v["runs"].as_array() {
         for run in runs {
             if remaining == 0 {
                 break;
             }
             if let Some(value) = run["text"].as_str() {
-                append(value);
+                append_limited(&mut result, &mut remaining, value);
             }
         }
     }
