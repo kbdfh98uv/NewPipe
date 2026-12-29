@@ -1245,18 +1245,19 @@ fn feed_order() {
 }
 impl Pool {
     pub fn feed(&self, ids: &str) -> Result<Vec<StreamInfo>, String> {
-        let mut channels: Vec<Vec<FeedItem>> = Vec::new();
-        let ids: Vec<_> = ids
+        let mut channels = Vec::with_capacity(self.feed_limit);
+        let mut remaining = ids
             .lines()
-            .filter(|s| !s.is_empty())
-            .take(self.feed_limit)
-            .collect();
-        for pair in ids.chunks(2) {
-            let jobs: Vec<_> = pair
-                .iter()
-                .filter_map(|s| self.submit(s.to_string()).ok())
-                .collect();
-            for job in jobs {
+            .filter(|id| !id.is_empty())
+            .take(self.feed_limit);
+        while let Some(first) = remaining.next() {
+            // At most two requests are in flight. The fixed slots avoid two
+            // short-lived Vec allocations for every batch.
+            let mut jobs = [self.submit(first.to_owned()).ok(), None];
+            if let Some(second) = remaining.next() {
+                jobs[1] = self.submit(second.to_owned()).ok();
+            }
+            for job in jobs.into_iter().flatten() {
                 if let Ok(Ok(rows)) = job.recv() {
                     channels.push(rows);
                 }
