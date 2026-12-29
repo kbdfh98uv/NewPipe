@@ -347,7 +347,7 @@ fn load(
     size: (u32, u32),
     cancel: &AtomicBool,
     bytes: &mut Vec<u8>,
-) -> Option<ColorImage> {
+) -> Option<(ColorImage, Option<String>)> {
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -359,7 +359,7 @@ fn load(
     if let Some(path) = path.as_deref()
         && let Some(image) = cached(Path::new(path), lock, size, cancel, bytes)
     {
-        return Some(image);
+        return Some((image, None));
     }
 
     if cancel.load(Ordering::Relaxed) {
@@ -394,13 +394,7 @@ fn load(
     }
     let image = decode(bytes, size)?;
 
-    // Cache only verified images. A poisoned lock must not block display.
-    if let Some(path) = path
-        && !cancel.load(Ordering::Relaxed)
-    {
-        store(Path::new(&path), bytes, lock, max);
-    }
-    Some(image)
+    Some((image, path))
 }
 impl Cache {
     pub fn new(ctx: Context, s: &np_core::Settings) -> std::io::Result<Self> {
@@ -446,23 +440,40 @@ impl Cache {
                             Err(_) => return,
                         };
                         let Ok((url, cancel)) = msg else { return };
-                        let img = load(&a, &url, usage, disk, size, &cancel, &mut scratch);
-                        // Reuse the buffer for small JPEGs only. Release large
-                        // responses before a potentially blocking channel send.
+                        let (image, save) =
+                            match load(&a, &url, usage, disk, size, &cancel, &mut scratch) {
+                                Some((image, path)) if !cancel.load(Ordering::Relaxed) => {
+                                    (Some(image), path)
+                                }
+                                _ => (None, None),
+                            };
+                        // Display a verified thumbnail before a slow write or eviction scan.
+                        // If the UI queue is full, use that time to persist it instead.
+                        let deferred = match out.try_send((url, image)) {
+                            Ok(()) => {
+                                ctx.request_repaint();
+                                None
+                            }
+                            Err(mpsc::TrySendError::Full(item)) => Some(item),
+                            Err(mpsc::TrySendError::Disconnected(_)) => return,
+                        };
+                        if let Some(path) = save
+                            && !cancel.load(Ordering::Relaxed)
+                        {
+                            store(Path::new(&path), &scratch, usage, disk);
+                        }
+                        // Release large responses before a potentially blocking send.
                         if scratch.capacity() > 64 * 1024 {
                             scratch = Vec::new();
                         } else {
                             scratch.clear();
                         }
-                        let img = if cancel.load(Ordering::Relaxed) {
-                            None
-                        } else {
-                            img
-                        };
-                        if out.send((url, img)).is_err() {
-                            return;
+                        if let Some(item) = deferred {
+                            if out.send(item).is_err() {
+                                return;
+                            }
+                            ctx.request_repaint();
                         }
-                        ctx.request_repaint();
                     }
                 });
 
