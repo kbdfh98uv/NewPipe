@@ -38,10 +38,8 @@ fn load_content(instance: String, cmd: &str, arg: &str, automatic: bool, nano: b
         "feed" => {
             let pool = np_extractor::Pool::for_profile(instance.clone(), nano)
                 .map_err(|e| e.to_string())?;
-            let v = pool.feed(arg)?;
+            let rows = pool.feed(arg)?;
             drop(pool);
-            let rows: Vec<StreamInfo> =
-                serde_json::from_value(v).map_err(|e| e.to_string())?;
             let cached = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
             np_db::save_feed(&cached).map_err(|e| e.to_string())?;
             (Page::Rows(rows), instance)
@@ -684,7 +682,7 @@ impl App {
                 if cmd == "feed" && self.feed_cut {
                     self.status = format!(
                         "El feed incluye solo las primeras {} suscripciones",
-                        np_extractor::feed_limit(self.s.nano())
+                        np_extractor::feed_limit_for_profile(self.s.nano())
                     );
                 }
             }

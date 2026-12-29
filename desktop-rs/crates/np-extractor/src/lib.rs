@@ -791,17 +791,24 @@ fn direct_fields<const LIMIT: usize>(
 
 const FEED_ROWS: usize = 10;
 // The feed consumes only the first ten videos, never the channel profile.
-fn feed_rows(base: &str, id: &str) -> Reply {
+fn feed_rows(base: &str, id: &str) -> FeedReply {
     if base.is_empty() {
         let (rows, _) = direct_fields::<FEED_ROWS>(agent(), "channel", "browse", id)?;
-        return serde_json::to_value(rows).map_err(|e| e.to_string());
+        return Ok(rows
+            .into_iter()
+            .map(|stream| FeedItem {
+                stream,
+                published: None,
+            })
+            .collect());
     }
     try_servers(base, |url| {
         catalog::feed(api_request(agent(), url, "channel", id, 1)?)
     })
 }
 type Reply = Result<V, String>;
-type Job = (String, String, mpsc::Sender<Reply>);
+type FeedReply = Result<Vec<FeedItem>, String>;
+type Job = (String, mpsc::Sender<FeedReply>);
 pub struct Pool {
     tx: mpsc::SyncSender<Job>,
     feed_limit: usize,
@@ -815,7 +822,7 @@ impl Pool {
     }
     pub fn for_profile(instance: String, nano: bool) -> std::io::Result<Self> {
         let workers = if nano { 1 } else { 2 };
-        let feed_limit = feed_limit(nano);
+        let feed_limit = feed_limit_for_profile(nano);
         let (tx, rx) = mpsc::sync_channel::<Job>(if nano { 2 } else { 8 });
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..workers {
@@ -831,21 +838,17 @@ impl Pool {
                             Ok(q) => q.recv(),
                             Err(_) => break,
                         };
-                        let Ok((cmd, arg, reply)) = job else { break };
-                        let result = if cmd == "feed-channel" {
-                            feed_rows(&base, &arg)
-                        } else {
-                            fetch(&base, &cmd, &arg)
-                        };
+                        let Ok((arg, reply)) = job else { break };
+                        let result = feed_rows(&base, &arg);
                         let _ = reply.send(result);
                     }
                 })?;
         }
         Ok(Self { tx, feed_limit })
     }
-    pub fn submit(&self, cmd: String, arg: String) -> Result<mpsc::Receiver<Reply>, String> {
+    fn submit(&self, arg: String) -> Result<mpsc::Receiver<FeedReply>, String> {
         let (tx, rx) = mpsc::channel();
-        self.tx.try_send((cmd, arg, tx)).map_err(|e| e.to_string())?;
+        self.tx.try_send((arg, tx)).map_err(|e| e.to_string())?;
         Ok(rx)
     }
 }
@@ -1189,41 +1192,48 @@ fn try_servers<T>(
 }
 pub const FEED_LIMIT: usize = 32;
 pub const NANO_FEED_LIMIT: usize = 8;
-pub const fn feed_limit(nano: bool) -> usize {
+pub const fn feed_limit_for_profile(nano: bool) -> usize {
     if nano { NANO_FEED_LIMIT } else { FEED_LIMIT }
+}
+const FEED_ROWS: usize = 10;
+
+pub(crate) struct FeedItem {
+    pub(crate) stream: StreamInfo,
+    published: Option<String>,
 }
 
 /// Newest first when every video has a date. Direct YouTube sends none,
 /// so there the channels take turns instead of appearing one after another.
-fn merge(channels: Vec<Vec<V>>) -> Vec<V> {
-    let dated = channels.iter().flatten().all(|v| !v["published"].is_null());
+fn merge(channels: Vec<Vec<FeedItem>>) -> Vec<FeedItem> {
+    let dated = channels.iter().flatten().all(|item| item.published.is_some());
     let longest = channels.iter().map(Vec::len).max().unwrap_or(0);
     let mut channels: Vec<_> = channels.into_iter().map(Vec::into_iter).collect();
     let mut items = Vec::with_capacity(channels.iter().map(|c| c.len()).sum());
     for _ in 0..longest {
         items.extend(channels.iter_mut().filter_map(Iterator::next));
     }
-    if dated && items.iter().all(|v| v["published"].is_u64()) {
-        items.sort_by_key(|v| std::cmp::Reverse(v["published"].as_u64()));
-    } else if dated {
-        items.sort_by_cached_key(|v| {
-            std::cmp::Reverse(
-                v["published"]
-                    .as_u64()
-                    .map(|n| format!("{n:020}"))
-                    .unwrap_or_else(|| string(&v["published"])),
-            )
+    if dated {
+        // Numeric timestamps are zero-padded when parsed, preserving numeric
+        // ordering while keeping string timestamps compatible with providers.
+        items.sort_by_cached_key(|item| {
+            std::cmp::Reverse(item.published.as_deref().unwrap_or_default().to_owned())
         });
     }
     let mut seen = std::collections::HashSet::new();
-    items.retain(|v| seen.insert(string(&v["id"])));
+    items.retain(|item| seen.insert(item.stream.id.clone()));
     items
 }
 #[test]
 fn feed_order() {
-    let ids = |v: Vec<V>| v.iter().map(|v| string(&v["id"])).collect::<String>();
-    let plain = |id: &str| json!({"id": id});
-    let dated = |id: &str, t: u64| json!({"id": id, "published": t});
+    let ids = |v: Vec<FeedItem>| v.iter().map(|v| v.stream.id.as_str()).collect::<String>();
+    let plain = |id: &str| FeedItem {
+        stream: StreamInfo { id: id.into(), ..Default::default() },
+        published: None,
+    };
+    let dated = |id: &str, t: u64| FeedItem {
+        stream: StreamInfo { id: id.into(), ..Default::default() },
+        published: Some(format!("{t:020}")),
+    };
     assert_eq!(
         ids(merge(vec![vec![plain("a"), plain("b")], vec![plain("c")]])),
         "acb"
@@ -1237,8 +1247,8 @@ fn feed_order() {
     );
 }
 impl Pool {
-    pub fn feed(&self, ids: &str) -> Reply {
-        let mut channels: Vec<Vec<V>> = Vec::new();
+    pub fn feed(&self, ids: &str) -> Result<Vec<StreamInfo>, String> {
+        let mut channels: Vec<Vec<FeedItem>> = Vec::new();
         let ids: Vec<_> = ids
             .lines()
             .filter(|s| !s.is_empty())
@@ -1247,10 +1257,10 @@ impl Pool {
         for pair in ids.chunks(2) {
             let jobs: Vec<_> = pair
                 .iter()
-                .filter_map(|s| self.submit("feed-channel".into(), s.to_string()).ok())
+                .filter_map(|s| self.submit(s.to_string()).ok())
                 .collect();
             for job in jobs {
-                if let Ok(Ok(V::Array(rows))) = job.recv() {
+                if let Ok(Ok(rows)) = job.recv() {
                     channels.push(rows);
                 }
             }
@@ -1259,7 +1269,7 @@ impl Pool {
         if items.is_empty() {
             return Err("Feed vacío o no disponible".into());
         }
-        Ok(V::Array(items))
+        Ok(items.into_iter().map(|item| item.stream).collect())
     }
 }
 

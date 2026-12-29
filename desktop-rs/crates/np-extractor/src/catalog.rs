@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Compact Invidious lists. Avoid keeping descriptions, HTML and extra
 //! thumbnails for every search result while the network response is parsed.
-use super::{ApiRequest, ChannelInfo, Page, Reply, StreamInfo, V, duration, read_body};
+use super::{ApiRequest, ChannelInfo, FeedItem, Page, StreamInfo, V, duration, read_body};
 use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, SeqAccess, Visitor},
@@ -139,15 +139,26 @@ pub(super) fn page(req: ApiRequest, cmd: &str, arg: &str) -> Result<Page, String
     }
 }
 
-// Published timestamps are needed only by the cross-channel feed merger.
-pub(super) fn feed(req: ApiRequest) -> Reply {
+// Published timestamps are retained only as compact sort keys.
+pub(super) fn feed(req: ApiRequest) -> Result<Vec<FeedItem>, String> {
     let channel: Channel<{ super::FEED_ROWS }> = read_body(req, 4 << 20)?;
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(super::FEED_ROWS);
     for mut row in rows(channel.error, channel.videos)? {
-        let published = row.published.take();
-        let mut item = serde_json::to_value(row.into_stream()).map_err(|e| e.to_string())?;
-        item["published"] = published;
-        items.push(item);
+        let published = match row.published.take() {
+            V::Null => None,
+            V::String(value) => Some(value),
+            V::Number(value) => Some(
+                value
+                    .as_u64()
+                    .map(|timestamp| format!("{timestamp:020}"))
+                    .unwrap_or_default(),
+            ),
+            _ => Some(String::new()),
+        };
+        items.push(FeedItem {
+            stream: row.into_stream(),
+            published,
+        });
     }
-    Ok(V::Array(items))
+    Ok(items)
 }
