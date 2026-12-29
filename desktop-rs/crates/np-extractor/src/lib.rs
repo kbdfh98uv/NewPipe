@@ -239,6 +239,29 @@ pub fn channel(id: &str, v: &V) -> ChannelInfo {
     }
 }
 pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
+    let data = run_script(name, path, cmd, arg)?;
+    let v: V = serde_json::from_str(&data).map_err(|e| format!("JSON de script inválido: {e}"))?;
+    if !v.is_object()
+        || name == "payload"
+            && (!v["context"].is_object()
+                || !v[match cmd {
+                    "search" => "query",
+                    "info" => "videoId",
+                    _ => "browseId",
+                }]
+                .is_string())
+    {
+        return Err("Esquema de script incompatible".into());
+    }
+    Ok(v)
+}
+
+fn run_script<'a>(
+    name: &str,
+    path: &std::path::Path,
+    cmd: &str,
+    arg: &'a str,
+) -> Result<std::borrow::Cow<'a, str>, String> {
     use rquickjs::{Context, Function, Runtime};
 
     const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
@@ -294,20 +317,7 @@ pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Resul
         .map_err(|e| format!("youtube.js: {e}"))?;
     drop(context);
     drop(rt);
-    let v: V = serde_json::from_str(&data).map_err(|e| format!("JSON de script inválido: {e}"))?;
-    if !v.is_object()
-        || name == "payload"
-            && (!v["context"].is_object()
-                || !v[match cmd {
-                    "search" => "query",
-                    "info" => "videoId",
-                    _ => "browseId",
-                }]
-                .is_string())
-    {
-        return Err("Esquema de script incompatible".into());
-    }
-    Ok(v)
+    Ok(data)
 }
 
 #[test]
@@ -359,7 +369,7 @@ fn script_path() -> Result<std::path::PathBuf, String> {
 }
 
 // Only deserialize the public JSON object. Never evaluate page scripts.
-fn watch_data(html: &str, id: &str) -> Reply {
+fn watch_json(html: &str) -> Result<std::ops::Range<usize>, String> {
     let data = html
         .match_indices("ytInitialPlayerResponse")
         .find_map(|(index, marker)| html[index + marker.len()..].trim_start().strip_prefix('='))
@@ -370,12 +380,47 @@ fn watch_data(html: &str, id: &str) -> Reply {
         .next()
         .ok_or("Faltan los datos del video.")?
         .map_err(|_| "Formato de página no compatible.")?;
-    player_reply(&data[..stream.byte_offset()], id)
+    let offset = html.len() - data.len();
+    Ok(offset..offset + stream.byte_offset())
+}
+
+#[cfg(test)]
+fn watch_data(html: &str, id: &str) -> Reply {
+    player_reply(&html[watch_json(html)?], id)
 }
 
 fn player_reply(raw: &str, id: &str) -> Reply {
-    let v = script("mapResponse", &script_path()?, "info", raw)?;
+    // Map first so a custom extractor still sees the entire original document.
+    // Skip telemetry, ads and storyboards instead of building trees for them.
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct PlayerFields {
+        playability_status: V,
+        video_details: V,
+        streaming_data: V,
+        captions: V,
+        cards: V,
+    }
+    let data = run_script("mapResponse", &script_path()?, "info", raw)?;
+    if !data.trim_start().starts_with('{') {
+        return Err("Esquema de script incompatible".into());
+    }
+    let fields: PlayerFields =
+        serde_json::from_str(&data).map_err(|e| format!("JSON de script inválido: {e}"))?;
+    drop(data);
+    let v = V::Object(
+        [
+            ("playabilityStatus".into(), fields.playability_status),
+            ("videoDetails".into(), fields.video_details),
+            ("streamingData".into(), fields.streaming_data),
+            ("captions".into(), fields.captions),
+            ("cards".into(), fields.cards),
+        ]
+        .into_iter()
+        .collect(),
+    );
     let item = info(&v).map_err(|e| e.to_string())?;
+    drop(v);
     if item.id != id {
         return Err("El video recibido no coincide con el solicitado.".into());
     }
@@ -403,7 +448,7 @@ fn watch(id: &str) -> Reply {
         .limit(8 << 20)
         .read_to_string()
         .map_err(|e| youtube_http_error("watch", e))?;
-    watch_reply(&html, id, body)
+    watch_reply(html, id, body)
 }
 
 fn youtube_http_error(stage: &str, error: ureq::Error) -> String {
@@ -413,17 +458,27 @@ fn youtube_http_error(stage: &str, error: ureq::Error) -> String {
     }
 }
 
-fn watch_reply(html: &str, id: &str, body: Reply) -> Reply {
+fn watch_reply(html: impl Into<String>, id: &str, body: Reply) -> Reply {
+    let mut html = html.into();
+    let visitor = visitor_data(&html);
+    let api_key = innertube_api_key(&html);
+    // Retain just the public fallback, not the entire page while requesting
+    // another response. A broken fallback must not prevent the main request.
+    let fallback = watch_json(&html).map(move |range| {
+        html.truncate(range.end);
+        html.drain(..range.start);
+        html.shrink_to_fit();
+        html
+    });
+    let fallback = || player_reply(&fallback?, id);
     let mut body = match body {
         Ok(body) if body["context"]["client"].is_object() => body,
         Ok(_) => {
-            return watch_data(html, id).map_err(|_| "youtube.js · context.client inválido".into());
+            return fallback().map_err(|_| "youtube.js · context.client inválido".into());
         }
-        Err(error) => return watch_data(html, id).map_err(|_| error),
+        Err(error) => return fallback().map_err(|_| error),
     };
     // A player request without visitorData is rejected by YouTube.
-    let visitor = visitor_data(html);
-    let api_key = innertube_api_key(html);
     let primary = match (visitor.as_deref(), api_key.as_deref()) {
         (Some(visitor), Some(key)) => {
             body["context"]["client"]["visitorData"] = json!(visitor);
@@ -432,7 +487,7 @@ fn watch_reply(html: &str, id: &str, body: Reply) -> Reply {
         (None, _) => Err("YouTube no publicó VISITOR_DATA en la página.".into()),
         (_, None) => Err("YouTube no publicó INNERTUBE_API_KEY en la página.".into()),
     };
-    primary.or_else(|first| watch_data(html, id).map_err(|_| first))
+    primary.or_else(|first| fallback().map_err(|_| first))
 }
 
 fn config_string(html: &str, key: &str) -> Option<String> {
@@ -572,6 +627,24 @@ fn watch_only_public_matches() {
             .contains("VISITOR_DATA")
     );
     assert!(watch_data(r#"var ytInitialPlayerResponse={"videoDetails":{"videoId":"abc"},"streamingData":{"formats":[{"signatureCipher":"x"}]}};"#,"abc").is_err());
+}
+
+#[test]
+fn compact_watch_preserves_metadata() {
+    let html = format!(
+        r#"🎥 {} ytInitialPlayerResponse = {{
+        "videoDetails":{{"videoId":"abc","title":"¡Vídeo!"}},
+        "streamingData":{{"formats":[{{"url":"https://example.org/test.mp4"}}]}},
+        "captions":[{{"url":"https://example.org/text","label":"ES"}}],
+        "trackingParams":"{}"
+    }}; ignored"#,
+        "á".repeat(32000),
+        "x".repeat(8000)
+    );
+    let item = watch_reply(html, "abc", Err("sin conexión".into())).unwrap();
+    assert_eq!(item["title"], "¡Vídeo!");
+    assert_eq!(item["captions"][0]["label"], "ES");
+    assert!(item.get("trackingParams").is_none());
 }
 
 /// What direct YouTube can do, as (script command, InnerTube endpoint).
