@@ -92,9 +92,11 @@ impl Surface {
     }
     pub fn place(&self, rect: Option<[i32; 4]>) {
         // Moving the child on every UI frame repaints it over the video.
-        if self.placed.replace(Some(rect)) == Some(rect) {
+        let previous = self.placed.replace(Some(rect));
+        if previous == Some(rect) {
             return;
         }
+        let visibility_changed = previous.is_none_or(|old| old.is_some() != rect.is_some());
         unsafe {
             #[cfg(target_os = "linux")]
             {
@@ -107,7 +109,9 @@ impl Surface {
                         w.max(1) as u32,
                         h.max(1) as u32,
                     );
-                    (self.x.XMapWindow)(self.display, self.id);
+                    if visibility_changed {
+                        (self.x.XMapWindow)(self.display, self.id);
+                    }
                 } else {
                     (self.x.XUnmapWindow)(self.display, self.id);
                 }
@@ -118,7 +122,9 @@ impl Surface {
                 if let Some([x, y, w, h]) = rect {
                     MoveWindow(self.id as isize, x, y, w, h, 1);
                 }
-                ShowWindow(self.id as isize, if rect.is_some() { 5 } else { 0 });
+                if visibility_changed {
+                    ShowWindow(self.id as isize, if rect.is_some() { 5 } else { 0 });
+                }
             }
         }
     }

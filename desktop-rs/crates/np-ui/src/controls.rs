@@ -8,7 +8,7 @@ use np_core::{AudioRole, StreamInfo, Track};
 use std::time::Duration;
 use std::time::Instant;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) enum Page {
     Settings,
     ContextMenu,
@@ -28,6 +28,8 @@ use Page::*;
 #[derive(Default)]
 struct Choices {
     item: StreamInfo,
+    heights: std::cell::OnceCell<Vec<u32>>,
+    languages: std::cell::OnceCell<Vec<usize>>,
     height: Option<u32>,
     audio: Option<usize>,
     caption: Option<usize>,
@@ -497,7 +499,7 @@ impl App {
             ui.label(&self.controls.message);
         }
         ScrollArea::vertical()
-            .id_salt(format!("{page:?}"))
+            .id_salt(page)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.;
@@ -514,9 +516,9 @@ impl App {
         };
         let c = &mut self.controls;
         let v = &mut c.choices;
-        let quality = v.height.map_or_else(|| "Auto".into(), |h| format!("{h}p"));
         match page {
             Settings => {
+                let quality = v.height.map_or_else(|| "Auto".into(), |h| format!("{h}p"));
                 for (target, label, detail) in [
                     (Quality, "Calidad", quality),
                     (
@@ -543,14 +545,17 @@ impl App {
                     (
                         Timer,
                         "Temporizador",
-                        c.sleep.map_or("No".into(), |d| {
-                            format!(
-                                "{} min",
-                                d.saturating_duration_since(Instant::now())
-                                    .as_secs()
-                                    .div_ceil(60)
-                            )
-                        }),
+                        c.sleep.map_or_else(
+                            || "No".into(),
+                            |d| {
+                                format!(
+                                    "{} min",
+                                    d.saturating_duration_since(Instant::now())
+                                        .as_secs()
+                                        .div_ceil(60)
+                                )
+                            },
+                        ),
                     ),
                 ] {
                     if row(ui, label, &format!("{detail}    ›"), false) {
@@ -713,16 +718,19 @@ impl App {
                     ) {
                         switch = Some((None, v.audio));
                     }
-                    let mut heights: Vec<_> = v
-                        .item
-                        .tracks
-                        .iter()
-                        .map(|t| t.height)
-                        .filter(|h| *h > 0)
-                        .collect();
-                    heights.sort_unstable();
-                    heights.dedup();
-                    for h in heights.into_iter().rev() {
+                    let heights = v.heights.get_or_init(|| {
+                        let mut values: Vec<_> = v
+                            .item
+                            .tracks
+                            .iter()
+                            .map(|t| t.height)
+                            .filter(|h| *h > 0)
+                            .collect();
+                        values.sort_unstable();
+                        values.dedup();
+                        values
+                    });
+                    for &h in heights.iter().rev() {
                         if row(
                             ui,
                             &format!("{h}p"),
@@ -746,19 +754,21 @@ impl App {
                     ) {
                         switch = Some((v.height, None));
                     }
-                    let mut seen = std::collections::HashSet::new();
-                    let mut tracks: Vec<_> = v
-                        .item
-                        .tracks
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, t)| t.mime.starts_with("audio/"))
-                        .collect();
-                    tracks.sort_by_key(|(_, t)| std::cmp::Reverse(t.bitrate));
-                    for (i, t) in tracks {
-                        if !t.label.is_empty() && !seen.insert((&t.label, t.role as u8)) {
-                            continue;
-                        }
+                    let tracks = &v.item.tracks;
+                    let languages = v.languages.get_or_init(|| {
+                        let mut indices: Vec<_> = (0..tracks.len())
+                            .filter(|&i| tracks[i].mime.starts_with("audio/"))
+                            .collect();
+                        indices.sort_by_key(|&i| std::cmp::Reverse(tracks[i].bitrate));
+                        let mut seen = std::collections::HashSet::new();
+                        indices.retain(|&i| {
+                            let t = &tracks[i];
+                            t.label.is_empty() || seen.insert((t.label.as_str(), t.role as u8))
+                        });
+                        indices
+                    });
+                    for &i in languages {
+                        let t = &tracks[i];
                         let label = if t.label.is_empty() {
                             "Pista de audio"
                         } else {

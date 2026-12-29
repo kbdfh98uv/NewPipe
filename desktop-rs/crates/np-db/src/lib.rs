@@ -102,11 +102,12 @@ impl Db {
         Ok((self.0.total_changes(), version))
     }
     pub fn subscribed(&self, url: &str) -> Result<bool> {
-        Ok(self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE service_id=0 AND url=?1)",
-            [url],
-            |row| row.get(0),
-        )?)
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE service_id=0 AND url=?1)",
+            )?
+            .query_row([url], |row| row.get(0))?)
     }
     pub fn subscribe(&mut self, name: &str, url: &str, group: &str) -> Result<()> {
         let t = self.0.transaction()?;
@@ -292,12 +293,18 @@ fn migrate(c: &mut Connection) -> Result<()> {
     t.commit()?;
     Ok(())
 }
-pub fn feed_cache(value: Option<&str>) -> Result<String> {
+pub fn save_feed(value: &str) -> Result<()> {
     let c = Connection::open("feed-cache.sqlite")?;
-    c.execute_batch("CREATE TABLE IF NOT EXISTS cached(id INTEGER PRIMARY KEY,data TEXT)")?;
-    if let Some(s) = value {
-        c.execute("INSERT OR REPLACE INTO cached VALUES(1,?1)", [s])?;
-    }
+    c.execute_batch("PRAGMA cache_size=-256;CREATE TABLE IF NOT EXISTS cached(id INTEGER PRIMARY KEY,data TEXT)")?;
+    c.execute("INSERT OR REPLACE INTO cached VALUES(1,?1)", [value])?;
+    Ok(())
+}
+pub fn load_feed() -> Result<String> {
+    let c = Connection::open_with_flags(
+        "feed-cache.sqlite",
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    c.execute_batch("PRAGMA cache_size=-256;PRAGMA trusted_schema=OFF")?;
     Ok(c.query_row("SELECT data FROM cached WHERE id=1", [], |r| r.get(0))?)
 }
 impl Db {

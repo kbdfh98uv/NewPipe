@@ -53,6 +53,29 @@ struct Event {
 type Observe = unsafe extern "C" fn(Handle, u64, *const c_char, i32) -> i32;
 type WaitEvent = unsafe extern "C" fn(Handle, f64) -> *const Event;
 
+#[derive(PartialEq, Eq)]
+struct Output {
+    window: Option<u64>,
+    audio_only: bool,
+    nano: bool,
+    ahead: u8,
+    back: u8,
+    compact_video: bool,
+}
+
+impl Output {
+    fn new(window: Option<u64>, s: &Settings) -> Self {
+        Self {
+            window,
+            audio_only: s.audio_only,
+            nano: s.nano(),
+            ahead: s.ahead_mib,
+            back: s.back_mib,
+            compact_video: s.nano() && !s.audio_only && s.height <= 360,
+        }
+    }
+}
+
 pub struct Player {
     h: Handle,
     destroy: Destroy,
@@ -68,7 +91,7 @@ pub struct Player {
     observe: Observe,
     changed: std::cell::Cell<bool>,
     audio_role: std::cell::Cell<AudioRole>,
-    output: (Option<u64>, bool, bool, u8, u8),
+    output: Output,
     url: String,
     wake: Option<Box<Box<dyn Fn() + Send + Sync>>>,
     // Keep the DLL loaded until every player field has been dropped.
@@ -204,7 +227,7 @@ impl Player {
                         .map(|t| t.role)
                         .unwrap_or_default(),
                 ),
-                output: (wid, s.audio_only, s.nano(), s.ahead_mib, s.back_mib),
+                output: Output::new(wid, s),
                 url: url.into(),
                 wake: None,
                 _lib: lib,
@@ -326,6 +349,31 @@ impl Player {
         unsafe { check((self.async_command)(self.h, 1, args.as_ptr())) }
     }
     pub fn command(&self, args: &[&str]) -> Result<(), String> {
+        // Common control commands fit on the stack. Keep the general path
+        // below for long URLs, subtitles and commands with many arguments.
+        let mut storage = [0u8; 256];
+        let mut ptrs = [std::ptr::null::<c_char>(); 9];
+        if args.len() < ptrs.len() {
+            let mut tail = storage.as_mut_slice();
+            for (slot, arg) in ptrs.iter_mut().zip(args) {
+                if arg.len() >= tail.len() {
+                    return self.long_command(args);
+                }
+                if arg.as_bytes().contains(&0) {
+                    return Err("Argumento de mpv con byte nulo".into());
+                }
+                let (part, rest) = tail.split_at_mut(arg.len() + 1);
+                part[..arg.len()].copy_from_slice(arg.as_bytes());
+                *slot = part.as_ptr().cast();
+                tail = rest;
+            }
+            // Each part ends in its untouched zero byte. The final pointer
+            // is null and mpv_command consumes the arguments synchronously.
+            return unsafe { check((self.command_fn)(self.h, ptrs.as_ptr())) };
+        }
+        self.long_command(args)
+    }
+    fn long_command(&self, args: &[&str]) -> Result<(), String> {
         let a = args
             .iter()
             .map(|x| CString::new(*x))
@@ -336,8 +384,10 @@ impl Player {
         unsafe { check((self.command_fn)(self.h, ptrs.as_ptr())) }
     }
     pub fn property(&self, name: &str) -> Option<String> {
+        self.property_cstr(&CString::new(name).ok()?)
+    }
+    pub fn property_cstr(&self, name: &CStr) -> Option<String> {
         unsafe {
-            let name = CString::new(name).ok()?;
             let value = (self.get_property_string)(self.h, name.as_ptr());
             if value.is_null() {
                 return None;
@@ -385,9 +435,7 @@ impl Player {
         paused: bool,
     ) -> Result<(), String> {
         let (url, audio) = select(tracks, s)?;
-        if self.output != (wid, s.audio_only, s.nano(), s.ahead_mib, s.back_mib)
-            || !self.can_reuse(url)
-        {
+        if self.output != Output::new(wid, s) || !self.can_reuse(url) {
             return Err("Cambió la configuración de salida".into());
         }
         self.command(&[
@@ -415,6 +463,9 @@ impl Player {
     pub fn resume(&self, pos: f64) -> Result<(), String> {
         self.command(&["set", "start", &pos.to_string()])?;
         self.command(&["loadfile", &self.url, "replace"])
+    }
+    pub fn has_wakeup(&self) -> bool {
+        self.wake.is_some()
     }
     pub fn wake(&mut self, f: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
         if self.h.is_null() {

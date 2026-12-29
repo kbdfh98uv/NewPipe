@@ -283,10 +283,12 @@ impl App {
             }
         }
         let Some(p) = &mut self.player else { return };
-        let c = ctx.clone();
-        if let Err(e) = p.wake(move || c.request_repaint()) {
-            self.status = e;
-            return;
+        if !p.has_wakeup() {
+            let c = ctx.clone();
+            if let Err(e) = p.wake(move || c.request_repaint()) {
+                self.status = e;
+                return;
+            }
         }
         if let Some(deadline) = self.deadline {
             if deadline > std::time::Instant::now() {
@@ -307,12 +309,7 @@ impl App {
         } else {
             std::time::Duration::from_secs(2)
         };
-        if p.take_controls_changed()
-            || self.player_poll_at.is_none_or(|last| {
-                self.player_snapshot.is_some_and(|state| !state.paused)
-                    && now.duration_since(last) >= tick
-            })
-        {
+        if p.take_controls_changed() || self.player_poll_at.is_none() {
             let mut state = player::State::read(p);
             if !state.paused && p.flag(c"paused-for-cache") == Some(true) {
                 self.buffering_since.get_or_insert(now);
@@ -325,6 +322,16 @@ impl App {
                 .position
                 .or(self.player_snapshot.and_then(|old| old.position));
             self.player_snapshot = Some(state);
+            self.player_poll_at = Some(now);
+        } else if let Some(state) = &mut self.player_snapshot
+            && !state.paused
+            && self
+                .player_poll_at
+                .is_some_and(|last| now.duration_since(last) >= tick)
+        {
+            // Pause, cache, volume, mute and duration are observed by mpv.
+            // A progress tick needs only the position of the current file.
+            state.position = p.position().or(state.position);
             self.player_poll_at = Some(now);
         }
         if p.take_loaded() {
@@ -368,12 +375,13 @@ impl App {
             {
                 self.cache.trim_to(limit);
             }
-            if let Some(hw) = p.property("hwdec-current")
+            if !self.opened_audio
+                && let Some(hw) = p.property_cstr(c"hwdec-current")
                 && matches!(
                     hw.as_str(),
                     "d3d11va" | "vaapi" | "d3d11va-copy" | "vaapi-copy"
                 )
-                && let Some(codec) = p.property("video-format")
+                && let Some(codec) = p.property_cstr(c"video-format")
                 && !self.s.hardware.contains(&codec)
             {
                 self.s.hardware.push(codec);
@@ -535,7 +543,7 @@ impl App {
                     let pool = np_extractor::Pool::for_profile(instance, nano)
                         .map_err(|e| e.to_string())?;
                     let v = pool.feed(&arg)?;
-                    np_db::feed_cache(Some(&v.to_string())).map_err(|e| e.to_string())?;
+                    np_db::save_feed(&v.to_string()).map_err(|e| e.to_string())?;
                     Ok(v)
                 })();
                 let _ = tx.send(r.map_err(|e| {
@@ -554,7 +562,7 @@ impl App {
         }
     }
     fn receive(&mut self, frame: &eframe::Frame) -> Result<(), String> {
-        let Some((cmd, r)) = &self.pending else {
+        let Some((_, r)) = &self.pending else {
             return Ok(());
         };
         let result = match r.try_recv() {
@@ -562,8 +570,9 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Err(_) => Err("Worker cerrado".into()),
         };
-        let cmd = cmd.clone();
-        self.pending = None;
+        let Some((cmd, _)) = self.pending.take() else {
+            return Ok(());
+        };
         let jump = self.pending_jump.take();
         let v = result?;
         self.status.clear();
@@ -789,7 +798,7 @@ impl App {
                 self.request(ui.ctx(), "feed", ids)
             }
             if ui.button("Último feed").clicked() {
-                match np_db::feed_cache(None).and_then(|s| Ok(serde_json::from_str(&s)?)) {
+                match np_db::load_feed().and_then(|s| Ok(serde_json::from_str(&s)?)) {
                     Ok(rows) => {
                         self.clear_query();
                         self.generation = self.generation.wrapping_add(1);

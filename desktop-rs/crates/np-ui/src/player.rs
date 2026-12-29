@@ -70,16 +70,20 @@ impl State {
     }
 }
 
-fn clock(seconds: f64) -> String {
-    let n = seconds.max(0.) as u64;
-    if n >= 3600 {
-        format!("{}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
-    } else {
-        format!("{}:{:02}", n / 60, n % 60)
+struct Clock(f64);
+impl std::fmt::Display for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self.0.max(0.) as u64;
+        if n >= 3600 {
+            write!(f, "{}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60)
+        } else {
+            write!(f, "{}:{:02}", n / 60, n % 60)
+        }
     }
 }
 #[test]
 fn clock_formats() {
+    let clock = |seconds| Clock(seconds).to_string();
     assert_eq!(clock(-1.), "0:00");
     assert_eq!(clock(62.9), "1:02");
     assert_eq!(clock(3661.), "1:01:01");
@@ -341,9 +345,17 @@ impl App {
                 .and_then(|id| self.items.iter().find(|t| &t.id == id))
                 .and_then(|t| self.cache.accent(&t.thumbnail))
                 .unwrap_or(Color32::from_rgb(132, 103, 222));
+            // Only the rim is visible around the native child window. Draw
+            // each band once instead of blending ten full-size rectangles.
+            let mut alpha = 0.0;
             for i in 0..10 {
-                ui.painter()
-                    .rect_filled(video.shrink(i as f32), 12, tint.gamma_multiply(0.065));
+                alpha += (1.0 - alpha) * 0.065;
+                ui.painter().rect_stroke(
+                    video.shrink(i as f32),
+                    12,
+                    Stroke::new(1., tint.gamma_multiply(alpha)),
+                    StrokeKind::Inside,
+                );
             }
             video.shrink(10.)
         } else {
@@ -378,8 +390,8 @@ impl App {
                 ui.label(
                     RichText::new(format!(
                         "{} / {}",
-                        clock(state.position.unwrap_or_default()),
-                        clock(state.duration)
+                        Clock(state.position.unwrap_or_default()),
+                        Clock(state.duration)
                     ))
                     .color(IDLE),
                 );
