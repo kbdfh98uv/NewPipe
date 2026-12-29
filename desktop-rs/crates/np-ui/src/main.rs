@@ -121,6 +121,7 @@ struct App {
     page: u32,
     library_pages: [usize; 4],
     visible_pages: [Option<LibraryPage>; 2],
+    library_checked: Option<std::time::Instant>,
     backup: String,
     confirm: Option<bool>,
     active: String,
@@ -249,6 +250,7 @@ impl App {
             page: 1,
             library_pages: [0; 4],
             visible_pages: [None, None],
+            library_checked: None,
             backup: "newpipe.zip".into(),
             confirm: None,
             active: String::new(),
@@ -861,11 +863,26 @@ impl App {
             });
         }
         const SIZE: usize = 32;
-        let revision = match self.db.revision() {
-            Ok(rev) => rev,
-            Err(e) => {
-                self.status = e.to_string();
-                return;
+        // Coalesce SQLite data_version reads while scrolling. Local edits
+        // bypass this window. There is no timer or background refresh.
+        let revision = if let Some(page) = &self.visible_pages[0]
+            && page.revision.0 == self.db.list_revision()
+            && page.list == lists[0].1
+            && self
+                .library_checked
+                .is_some_and(|last| last.elapsed() < std::time::Duration::from_millis(500))
+        {
+            page.revision
+        } else {
+            match self.db.revision() {
+                Ok(rev) => {
+                    self.library_checked = Some(std::time::Instant::now());
+                    rev
+                }
+                Err(e) => {
+                    self.status = e.to_string();
+                    return;
+                }
             }
         };
         let mut request = None;

@@ -15,7 +15,10 @@ pub enum List {
     Playlists,
     History,
 }
-pub struct Db(Connection);
+pub struct Db {
+    connection: Connection,
+    list_revision: u64,
+}
 
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -75,7 +78,10 @@ impl Db {
         }
         c.execute_batch("PRAGMA cache_size=-512;PRAGMA mmap_size=0;PRAGMA temp_store=FILE;PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
         validate(&c)?;
-        Ok(Self(c))
+        Ok(Self {
+            connection: c,
+            list_revision: 0,
+        })
     }
     pub fn list(&self, l: List) -> Result<Vec<(String, String)>> {
         self.page(l, 0, i64::MAX as usize)
@@ -92,7 +98,7 @@ impl Db {
             return Ok(Vec::new());
         }
         Ok(self
-            .0
+            .connection
             .prepare_cached(query(l))?
             .query_map([i64::try_from(limit)?, i64::try_from(offset)?], |r| {
                 Ok((
@@ -102,34 +108,41 @@ impl Db {
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
-    /// Local writes and external backup restores use separate SQLite counters.
+    /// Progress is not part of any visible list. A checkpoint should never
+    /// invalidate sorted history and playlist pages on this connection.
+    pub fn list_revision(&self) -> u64 {
+        self.list_revision
+    }
+
+    /// A restore or a second client still invalidates all pages via data_version.
     pub fn revision(&self) -> Result<(u64, i64)> {
         let version = self
-            .0
+            .connection
             .prepare_cached("PRAGMA data_version")?
             .query_row([], |row| row.get(0))?;
-        Ok((self.0.total_changes(), version))
+        Ok((self.list_revision, version))
     }
     pub fn subscribed(&self, url: &str) -> Result<bool> {
         Ok(self
-            .0
+            .connection
             .prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE service_id=0 AND url=?1)",
             )?
             .query_row([url], |row| row.get(0))?)
     }
     pub fn subscribe(&mut self, name: &str, url: &str, group: &str) -> Result<()> {
-        let t = self.0.transaction()?;
+        let t = self.connection.transaction()?;
         t.execute("INSERT OR IGNORE INTO subscriptions(service_id,name,url,notification_mode) VALUES(0,?1,?2,0)",(name,url))?;
         if !group.is_empty() {
             t.execute("INSERT INTO feed_group(name,icon_id,sort_order) SELECT ?1,0,0 WHERE NOT EXISTS(SELECT 1 FROM feed_group WHERE name=?1)",[group])?;
             t.execute("INSERT OR IGNORE INTO feed_group_subscription_join SELECT g.uid,s.uid FROM feed_group g,subscriptions s WHERE g.name=?1 AND s.url=?2 AND s.service_id=0",(group,url))?;
         }
         t.commit()?;
+        self.list_revision = self.connection.total_changes();
         Ok(())
     }
     pub fn record(&mut self, title: &str, url: &str, playlist: Option<&str>) -> Result<()> {
-        let t = self.0.transaction()?;
+        let t = self.connection.transaction()?;
         let inserted=t.prepare_cached("INSERT OR IGNORE INTO streams(service_id,url,title,stream_type,duration,uploader) VALUES(0,?1,?2,'VIDEO_STREAM',-1,'')")?.execute((url,title))?;
         let id: i64 = if inserted == 1 {
             t.last_insert_rowid()
@@ -144,6 +157,7 @@ impl Db {
             t.prepare_cached("INSERT INTO stream_history VALUES(?1,CAST(strftime('%s','now') AS INTEGER)*1000,1) ON CONFLICT(stream_id,access_date) DO UPDATE SET repeat_count=repeat_count+1")?.execute([id])?;
         }
         t.commit()?;
+        self.list_revision = self.connection.total_changes();
         Ok(())
     }
 }
@@ -251,7 +265,7 @@ fn roundtrip() -> Result<()> {
 fn lists_only_youtube() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Db::open(&dir.path().join("a"))?;
-    db.0.execute_batch(
+    db.connection.execute_batch(
         "INSERT INTO streams(uid,service_id,url,title,stream_type,duration,uploader) VALUES(1,0,'yt','a','VIDEO_STREAM',1,''),(2,1,'sc','b','AUDIO_STREAM',1,'');
          INSERT INTO stream_history VALUES(1,1,1),(2,2,1);
          INSERT INTO playlists VALUES(1,'mix',0,1,0);
@@ -320,10 +334,10 @@ pub fn load_feed() -> Result<String> {
 impl Db {
     pub fn progress(&self, url: &str, ms: Option<i64>) -> Result<i64> {
         if let Some(n) = ms {
-            let written=self.0.prepare_cached("INSERT OR REPLACE INTO stream_state(stream_id,progress_time) SELECT uid,?2 FROM streams WHERE service_id=0 AND url=?1")?.execute((url,n))?;
+            let written=self.connection.prepare_cached("INSERT INTO stream_state(stream_id,progress_time) SELECT uid,?2 FROM streams WHERE service_id=0 AND url=?1 ON CONFLICT(stream_id) DO UPDATE SET progress_time=excluded.progress_time")?.execute((url,n))?;
             return Ok(if written == 0 { 0 } else { n });
         }
-        Ok(self.0.prepare_cached("SELECT coalesce(max(progress_time),0) FROM stream_state JOIN streams ON uid=stream_id WHERE service_id=0 AND url=?1")?.query_row([url],|r|r.get(0))?)
+        Ok(self.connection.prepare_cached("SELECT coalesce(max(progress_time),0) FROM stream_state JOIN streams ON uid=stream_id WHERE service_id=0 AND url=?1")?.query_row([url],|r|r.get(0))?)
     }
 }
 #[test]
