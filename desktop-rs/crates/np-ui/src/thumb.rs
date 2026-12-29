@@ -6,7 +6,7 @@ use std::{
     io::Read,
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -51,6 +51,7 @@ impl Textures {
 pub struct Cache {
     tx: mpsc::SyncSender<(Arc<str>, Arc<AtomicBool>)>,
     rx: mpsc::Receiver<Item>,
+    saturated: bool,
     pending: HashMap<Arc<str>, (Arc<AtomicBool>, bool)>,
     failed: HashMap<Arc<str>, Instant>,
     failed_order: VecDeque<Arc<str>>,
@@ -231,6 +232,7 @@ fn cached(
     path: &Path,
     lock: &Mutex<u64>,
     size: (u32, u32),
+    cancel: &AtomicBool,
     bytes: &mut Vec<u8>,
 ) -> Option<ColorImage> {
     let file = fs::File::open(path).ok()?;
@@ -254,6 +256,9 @@ fn cached(
         return None;
     }
 
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     if let Some(image) = decode(bytes, size) {
         let _ = file.set_modified(SystemTime::now());
         return Some(image);
@@ -286,7 +291,7 @@ fn store(path: &Path, bytes: &[u8], lock: &Mutex<u64>, max: u64) {
 }
 
 fn load(
-    a: &ureq::Agent,
+    a: &LazyLock<ureq::Agent>,
     url: &str,
     lock: &Mutex<u64>,
     max: u64,
@@ -297,13 +302,13 @@ fn load(
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let mut h = DefaultHasher::new();
-    url.hash(&mut h);
-    let path = format!("{DIR}/{:016x}.npthumb", h.finish());
-    let path = Path::new(&path);
-
-    if max != 0
-        && let Some(image) = cached(path, lock, size, bytes)
+    let path = (max > 0).then(|| {
+        let mut h = DefaultHasher::new();
+        url.hash(&mut h);
+        format!("{DIR}/{:016x}.npthumb", h.finish())
+    });
+    if let Some(path) = path.as_deref()
+        && let Some(image) = cached(Path::new(path), lock, size, cancel, bytes)
     {
         return Some(image);
     }
@@ -313,13 +318,11 @@ fn load(
     }
     let mut response = a.get(url).call().ok()?;
     bytes.clear();
-    if let Some(size) = response
-        .headers()
-        .get("content-length")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.parse::<usize>().ok())
-    {
-        bytes.reserve(size.min(64 * 1024));
+    if let Some(len) = response.body().content_length() {
+        if len > MAX_THUMB_BYTES as u64 {
+            return None;
+        }
+        bytes.reserve((len as usize).min(64 * 1024));
     }
     let mut stream = response
         .body_mut()
@@ -343,8 +346,10 @@ fn load(
     let image = decode(bytes, size)?;
 
     // Cache only verified images. A poisoned lock must not block display.
-    if max > 0 && !cancel.load(Ordering::Relaxed) {
-        store(path, bytes, lock, max);
+    if let Some(path) = path
+        && !cancel.load(Ordering::Relaxed)
+    {
+        store(Path::new(&path), bytes, lock, max);
     }
     Some(image)
 }
@@ -362,7 +367,17 @@ impl Cache {
         let disk = u64::from(s.disk_mib.min(100)) << 20;
         let lock = Arc::new(OnceLock::new());
         let workers = if s.nano() { 1 } else { 2 };
+        // Both workers can reuse TLS sessions. Disk hits never create the client.
+        let http: Arc<LazyLock<ureq::Agent>> = Arc::new(LazyLock::new(|| {
+            ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(5)))
+                .max_idle_connections(2)
+                .max_idle_connections_per_host(2)
+                .build()
+                .into()
+        }));
         for _ in 0..workers {
+            let a = http.clone();
             let (ctx, q, out, lock) = (ctx.clone(), q.clone(), out.clone(), lock.clone());
             let worker = std::thread::Builder::new()
                 .name("np-thumbnail".into())
@@ -375,11 +390,6 @@ impl Cache {
                         }
                         Mutex::new(prune(disk))
                     });
-                    let a = ureq::Agent::new_with_config(
-                        ureq::Agent::config_builder()
-                            .timeout_global(Some(Duration::from_secs(5)))
-                            .build(),
-                    );
                     let mut scratch = Vec::new();
                     loop {
                         let msg = match q.lock() {
@@ -417,6 +427,7 @@ impl Cache {
             tx,
             rx,
             bytes: 0,
+            saturated: false,
             pending: Default::default(),
             failed: Default::default(),
             failed_order: Default::default(),
@@ -465,6 +476,7 @@ impl Cache {
     }
     pub fn drain(&mut self, ctx: &Context) {
         while let Ok((url, img)) = self.rx.try_recv() {
+            self.saturated = false;
             if self
                 .pending
                 .remove(&url)
@@ -534,11 +546,15 @@ impl Cache {
                 .paint_at(ui, rect);
         } else if let Some((_, visible)) = self.pending.get_mut(url) {
             *visible = true;
-        } else if !self.is_failed(url) {
+        } else if !self.saturated && !self.is_failed(url) {
             let ticket = Arc::new(AtomicBool::new(false));
             let url: Arc<str> = url.into();
             if self.tx.try_send((url.clone(), ticket.clone())).is_ok() {
                 self.pending.insert(url, (ticket, true));
+            } else {
+                // A worker completion wakes egui, including for cancelled jobs.
+                // Until then there is no room to enqueue another visible tile.
+                self.saturated = true;
             }
         }
     }
@@ -583,6 +599,7 @@ fn texture_eviction() {
     let mut c = Cache {
         tx,
         rx,
+        saturated: false,
         bytes: 0,
         pending: Default::default(),
         failed: Default::default(),
@@ -627,6 +644,7 @@ fn failed_urls_expire_and_can_be_retried() {
     let mut cache = Cache {
         tx,
         rx,
+        saturated: false,
         pending: Default::default(),
         failed: HashMap::from([(
             "https://example.org/image.jpg".into(),
@@ -650,6 +668,7 @@ fn failed_url_cooldown_is_active() {
     let mut cache = Cache {
         tx,
         rx,
+        saturated: false,
         pending: Default::default(),
         failed: HashMap::from([(
             "https://example.org/image.jpg".into(),
@@ -672,6 +691,7 @@ fn failed_thumbnail_cache_evicts_the_oldest_entry() {
     let mut cache = Cache {
         tx,
         rx,
+        saturated: false,
         pending: Default::default(),
         failed: HashMap::new(),
         failed_order: VecDeque::new(),
@@ -698,6 +718,7 @@ fn repeated_thumbnail_failure_refreshes_without_duplicates() {
     let mut cache = Cache {
         tx,
         rx,
+        saturated: false,
         pending: Default::default(),
         failed: HashMap::new(),
         failed_order: VecDeque::new(),
@@ -725,7 +746,16 @@ fn corrupt_cache_entries_are_removed() {
     fs::write(&path, b"not an image").unwrap();
 
     let used = Mutex::new(11);
-    assert!(cached(&path, &used, (320, 180), &mut Vec::new()).is_none());
+    assert!(
+        cached(
+            &path,
+            &used,
+            (320, 180),
+            &AtomicBool::new(false),
+            &mut Vec::new()
+        )
+        .is_none()
+    );
     assert!(!path.exists());
     assert_eq!(*used.lock().unwrap(), 0);
 
