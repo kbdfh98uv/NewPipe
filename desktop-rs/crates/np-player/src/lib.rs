@@ -272,10 +272,14 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
     if s.nano() {
         opts.push(("stream-buffer-size", "64KiB".into()));
     }
-    if s.nano() && !s.audio_only && s.height <= 360 {
+    if s.nano() && !s.audio_only {
+        // Keep the hardware surface pool and presentation queue bounded even
+        // when a Nano user manually selects a resolution above the preset.
         opts.push(("hwdec-extra-frames", "2".into()));
-        opts.push(("vd-lavc-threads", "1".into()));
         opts.push(("swapchain-depth", "1".into()));
+    }
+    if s.nano() && !s.audio_only && s.height <= 360 {
+        opts.push(("vd-lavc-threads", "1".into()));
     } else if !s.audio_only && (s.nano() || s.height <= 480) {
         opts.push((
             "vd-lavc-threads",
