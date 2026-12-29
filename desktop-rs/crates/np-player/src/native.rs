@@ -91,6 +91,7 @@ pub struct Player {
     observe: Observe,
     changed: std::cell::Cell<bool>,
     tracks_changed: std::cell::Cell<bool>,
+    decoder_changed: std::cell::Cell<bool>,
     audio_role: std::cell::Cell<AudioRole>,
     output: Output,
     url: Arc<str>,
@@ -231,6 +232,7 @@ impl Player {
                 observe,
                 changed: Default::default(),
                 tracks_changed: std::cell::Cell::new(true),
+                decoder_changed: std::cell::Cell::new(true),
                 audio_role: std::cell::Cell::new(pair.role),
                 output: Output::new(wid, s),
                 url: pair.primary.url.clone(),
@@ -510,6 +512,11 @@ impl Player {
         for key in [c"track-list", c"aid", c"vid", c"sid"] {
             check(unsafe { (self.observe)(self.h, 2, key.as_ptr(), 0) })?;
         }
+        if !self.output.audio_only {
+            for key in [c"hwdec-current", c"video-format"] {
+                check(unsafe { (self.observe)(self.h, 3, key.as_ptr(), 0) })?;
+            }
+        }
         let mut cb: Box<Box<dyn Fn() + Send + Sync>> = Box::new(Box::new(f));
         // Stable callback storage remains alive through terminate_destroy.
         unsafe {
@@ -521,6 +528,9 @@ impl Player {
         }
         self.wake = Some(cb);
         Ok(())
+    }
+    pub fn take_decoder_changed(&self) -> bool {
+        self.decoder_changed.take()
     }
     pub fn take_tracks_changed(&self) -> bool {
         self.tracks_changed.take()
@@ -545,10 +555,12 @@ impl Player {
                     5 if e.userdata == 1 => self.subtitle_result.set(Some(e.error >= 0)),
                     8 => {
                         self.loaded.set(true);
+                        self.decoder_changed.set(true);
                         self.tracks_changed.set(true);
                         self.select_original()?;
                         self.changed.set(true);
                     }
+                    22 if e.userdata == 3 => self.decoder_changed.set(true),
                     22 if e.userdata == 2 => self.tracks_changed.set(true),
                     21 | 22 => self.changed.set(true),
                     7 if !e.data.is_null() => {

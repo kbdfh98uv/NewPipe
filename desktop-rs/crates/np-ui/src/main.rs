@@ -148,7 +148,7 @@ struct App {
     #[cfg(feature = "mpv")]
     selected_height: u32,
     #[cfg(feature = "mpv")]
-    player_diagnostics_at: Option<std::time::Instant>,
+    pressure_check_at: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
     surface: Option<surface::Surface>,
     db: Db,
@@ -266,7 +266,7 @@ impl App {
             #[cfg(feature = "mpv")]
             selected_height: 0,
             #[cfg(feature = "mpv")]
-            player_diagnostics_at: None,
+            pressure_check_at: None,
             #[cfg(feature = "mpv")]
             retry: Default::default(),
             #[cfg(feature = "mpv")]
@@ -417,30 +417,29 @@ impl App {
                 ctx.request_repaint_after(tick);
             }
         }
-        if self
-            .player_diagnostics_at
-            .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(2))
+        if self.tab == 3
+            && self.cache.bytes > 0
+            && self
+                .pressure_check_at
+                .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(2))
         {
-            self.player_diagnostics_at = Some(now);
-            // Only reclaim offscreen thumbnails. No wakeups just for pressure.
-            if self.tab == 3
-                && self.cache.bytes > 0
-                && let Some(limit) = Settings::pressure_budget()
-            {
+            self.pressure_check_at = Some(now);
+            if let Some(limit) = Settings::pressure_budget() {
                 self.cache.trim_to(limit);
             }
-            if !self.opened_audio
-                && let Some(hw) = p.property_cstr(c"hwdec-current")
-                && matches!(
-                    hw.as_str(),
-                    "d3d11va" | "vaapi" | "d3d11va-copy" | "vaapi-copy"
-                )
-                && let Some(codec) = p.property_cstr(c"video-format")
-                && !self.s.hardware.contains(&codec)
-            {
-                self.s.hardware.push(codec);
-                let _ = self.s.save(CONFIG.as_ref());
-            }
+        }
+        if !self.opened_audio
+            && p.take_decoder_changed()
+            && let Some(hw) = p.property_cstr(c"hwdec-current")
+            && matches!(
+                hw.as_str(),
+                "d3d11va" | "vaapi" | "d3d11va-copy" | "vaapi-copy"
+            )
+            && let Some(codec) = p.property_cstr(c"video-format")
+            && !self.s.hardware.contains(&codec)
+        {
+            self.s.hardware.push(codec);
+            let _ = self.s.save(CONFIG.as_ref());
         }
         // A single downshift per video. Never change the saved quality preference.
         if matches!(event, Ok(None))
@@ -523,7 +522,7 @@ impl App {
                 self.player = None;
                 self.player_snapshot = None;
                 self.player_poll_at = None;
-                self.player_diagnostics_at = None;
+                self.pressure_check_at = None;
                 self.deadline = None;
                 self.candidate = None;
                 self.status = "Reproductor cerrado".into();
@@ -715,7 +714,7 @@ impl App {
         self.buffering_since = None;
         self.selected_height = pair.primary().height;
         self.fallback = Some(pair.primary().url.clone());
-        self.player_diagnostics_at = None;
+        self.pressure_check_at = None;
         self.diagnostics.updated = None;
         self.player_snapshot = self.player.as_ref().map(player::State::read);
         self.player_poll_at = Some(std::time::Instant::now());

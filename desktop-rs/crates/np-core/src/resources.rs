@@ -3,7 +3,18 @@ use super::Settings;
 
 #[cfg(target_os = "linux")]
 fn memory_mib() -> Option<(u64, u64)> {
-    let data = std::fs::read_to_string("/proc/meminfo").ok()?;
+    // The two counters are normally in the first three lines. Fall back
+    // to the full file for unusual kernels or incomplete reads.
+    use std::io::Read;
+    let mut buf = [0u8; 512];
+    let mut file = std::fs::File::open("/proc/meminfo").ok()?;
+    let n = file.read(&mut buf).ok()?;
+    let prefix = std::str::from_utf8(&buf[..n]).ok()?;
+    let complete = prefix.rsplit_once('\n').map_or("", |(text, _)| text);
+    parse_memory(complete).or_else(|| parse_memory(&std::fs::read_to_string("/proc/meminfo").ok()?))
+}
+#[cfg(target_os = "linux")]
+fn parse_memory(data: &str) -> Option<(u64, u64)> {
     let mib = |key: &str| {
         data.lines()
             .find_map(|line| line.strip_prefix(key))?
