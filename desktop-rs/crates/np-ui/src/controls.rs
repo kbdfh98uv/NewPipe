@@ -407,6 +407,7 @@ impl App {
                 self.mpv(&["set", "mute", "yes"]);
             }
         }
+        self.diagnostics.updated = None;
         self.controls.choices.height = height;
         self.controls.choices.audio = audio;
         self.controls.choices.native_audio = None;
@@ -627,25 +628,19 @@ impl App {
                 }
             }
             Stats => {
-                let prop = |key| p.property(key).unwrap_or_else(|| "—".into());
-                for (label, value) in [
-                    (
-                        "Resolución",
-                        format!("{} × {}", prop("width"), prop("height")),
-                    ),
-                    ("FPS", prop("container-fps")),
-                    ("Video", prop("video-codec")),
-                    ("Audio", prop("audio-codec-name")),
-                    ("Decodificación", prop("hwdec-current")),
-                    ("Cuadros perdidos", prop("frame-drop-count")),
-                    ("Búfer (s)", prop("demuxer-cache-duration")),
-                    ("Red (B/s)", prop("cache-speed")),
-                    ("RAM", super::rss()),
-                    ("Servidor", self.active.clone()),
-                ] {
-                    ui.weak(label);
-                    ui.label(value);
+                self.diagnostics.refresh(Some(p));
+                for (label, value) in &self.diagnostics.video {
+                    ui.weak(*label);
+                    ui.label(value.as_str());
                 }
+                ui.weak("RAM");
+                ui.label(self.diagnostics.rss.as_str());
+                ui.weak("Servidor");
+                ui.label(if self.active.is_empty() {
+                    "YouTube"
+                } else {
+                    self.active.as_str()
+                });
             }
             Help => {
                 ui.label(if self.deadline.is_some() {

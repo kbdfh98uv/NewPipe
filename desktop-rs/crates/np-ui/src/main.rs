@@ -87,6 +87,7 @@ struct LibraryPage {
     rows: Vec<(String, String)>,
 }
 struct App {
+    diagnostics: Diagnostics,
     sized: bool,
     video_title: String,
     channel_name: String,
@@ -214,6 +215,7 @@ impl App {
         start: Option<std::time::Instant>,
     ) -> std::io::Result<Self> {
         Ok(Self {
+            diagnostics: Default::default(),
             sized: false,
             video_title: String::new(),
             channel_name: String::new(),
@@ -716,6 +718,7 @@ impl App {
         self.selected_height = selected.map_or(0, |t| t.height);
         self.fallback = selected.map(|t| t.url.clone());
         self.player_diagnostics_at = None;
+        self.diagnostics.updated = None;
         self.player_snapshot = self.player.as_ref().map(player::State::read);
         self.player_poll_at = Some(std::time::Instant::now());
         self.retry = Default::default();
@@ -1104,6 +1107,10 @@ impl eframe::App for App {
                 }
                 if self.tab == 4 && !immersive {
                     ui.collapsing("Diagnóstico", |ui| {
+                        self.diagnostics.refresh(
+                            #[cfg(feature = "mpv")]
+                            self.player.as_ref(),
+                        );
                         ui.label(format!(
                             "Instancia {} · AV1 {} · Disco {} KiB · Pico {}",
                             if self.active.is_empty() {
@@ -1115,26 +1122,22 @@ impl eframe::App for App {
                             self.cache
                                 .disk_bytes()
                                 .map_or_else(|| "…".into(), |n| (n / 1024).to_string()),
-                            peak()
+                            self.diagnostics.peak
                         ));
                         #[cfg(feature = "mpv")]
                         ui.label(format!("Reintentos {}/3", self.retry.attempt));
                         ui.label(format!(
                             "RSS {} · Texturas {} KiB",
-                            rss(),
+                            self.diagnostics.rss,
                             self.cache.bytes / 1024
                         ));
                         #[cfg(feature = "mpv")]
-                        if let Some(p) = &self.player {
-                            for k in [
-                                "frame-drop-count",
-                                "hwdec-current",
-                                "video-codec",
-                                "width",
-                                "height",
-                                "demuxer-cache-duration",
-                            ] {
-                                ui.label(format!("{k}   {}", p.property(k).unwrap_or_default()));
+                        if self.player.is_some() {
+                            for (label, value) in &self.diagnostics.video {
+                                ui.horizontal(|ui| {
+                                    ui.weak(*label);
+                                    ui.label(value.as_str());
+                                });
                             }
                         }
                     });
@@ -1191,17 +1194,66 @@ impl eframe::App for App {
         }
     }
 }
+#[derive(Default)]
+struct Diagnostics {
+    updated: Option<std::time::Instant>,
+    rss: String,
+    peak: String,
+    #[cfg(feature = "mpv")]
+    video: Vec<(&'static str, String)>,
+}
+
+impl Diagnostics {
+    // Only sample when a diagnostic panel is actually being drawn.
+    fn refresh(&mut self, #[cfg(feature = "mpv")] player: Option<&np_player::Player>) {
+        if self
+            .updated
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1))
+        {
+            return;
+        }
+        self.updated = Some(std::time::Instant::now());
+        (self.rss, self.peak) = memory();
+        #[cfg(feature = "mpv")]
+        {
+            self.video.clear();
+            if let Some(p) = player {
+                let prop = |name| p.property_cstr(name).unwrap_or_else(|| "—".into());
+                self.video.extend([
+                    (
+                        "Resolución",
+                        format!("{} × {}", prop(c"width"), prop(c"height")),
+                    ),
+                    ("FPS", prop(c"container-fps")),
+                    ("Video", prop(c"video-codec")),
+                    ("Audio", prop(c"audio-codec-name")),
+                    ("Decodificación", prop(c"hwdec-current")),
+                    ("Cuadros perdidos", prop(c"frame-drop-count")),
+                    ("Búfer (s)", prop(c"demuxer-cache-duration")),
+                    ("Red (B/s)", prop(c"cache-speed")),
+                ]);
+            }
+        }
+    }
+}
+
 #[cfg(not(windows))]
-fn memory(peak: bool) -> String {
-    std::fs::read_to_string("/proc/self/status")
-        .unwrap_or_default()
-        .lines()
-        .find_map(|l| l.strip_prefix(if peak { "VmHWM:" } else { "VmRSS:" }))
-        .unwrap_or("—")
-        .into()
+fn memory() -> (String, String) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mut current = "—";
+    let mut peak = "—";
+    for line in status.lines() {
+        if let Some(value) = line.strip_prefix("VmRSS:") {
+            current = value.trim();
+        }
+        if let Some(value) = line.strip_prefix("VmHWM:") {
+            peak = value.trim();
+        }
+    }
+    (current.into(), peak.into())
 }
 #[cfg(windows)]
-fn memory(peak: bool) -> String {
+fn memory() -> (String, String) {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn K32GetProcessMemoryInfo(h: isize, p: *mut usize, n: u32) -> i32;
@@ -1209,16 +1261,13 @@ fn memory(peak: bool) -> String {
     let mut counters = [0usize; 10];
     let n = std::mem::size_of_val(&counters) as u32;
     if unsafe { K32GetProcessMemoryInfo(-1, counters.as_mut_ptr(), n) } == 0 {
-        "—".into()
+        ("—".into(), "—".into())
     } else {
-        format!("{} KiB", counters[if peak { 1 } else { 2 }] / 1024)
+        (
+            format!("{} KiB", counters[2] / 1024),
+            format!("{} KiB", counters[1] / 1024),
+        )
     }
-}
-fn rss() -> String {
-    memory(false)
-}
-fn peak() -> String {
-    memory(true)
 }
 
 fn remaining(order: &str, current: &str) -> Option<String> {
