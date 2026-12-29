@@ -420,10 +420,10 @@ fn watch_json(html: &str) -> Result<std::ops::Range<usize>, String> {
 
 #[cfg(test)]
 fn watch_data(html: &str, id: &str) -> Reply {
-    player_reply(&html[watch_json(html)?], id)
+    Ok(json!(player_reply(&html[watch_json(html)?], id)?))
 }
 
-fn player_reply(raw: &str, id: &str) -> Reply {
+fn player_reply(raw: &str, id: &str) -> Result<StreamInfo, String> {
     // Map first so a custom extractor still sees the entire original document.
     // Skip telemetry, ads and storyboards instead of building trees for them.
     #[derive(serde::Deserialize, Default)]
@@ -458,10 +458,14 @@ fn player_reply(raw: &str, id: &str) -> Reply {
     if item.id != id {
         return Err("El video recibido no coincide con el solicitado.".into());
     }
-    Ok(json!(item))
+    Ok(item)
 }
 
 fn watch(id: &str) -> Reply {
+    Ok(json!(watch_item(id)?))
+}
+
+fn watch_item(id: &str) -> Result<StreamInfo, String> {
     // Use the same browser identity as the player request to obtain visitorData.
     let body = player_payload(id, None);
     let user_agent = body
@@ -482,7 +486,7 @@ fn watch(id: &str) -> Reply {
         .limit(8 << 20)
         .read_to_string()
         .map_err(|e| youtube_http_error("watch", e))?;
-    watch_reply(html, id, body)
+    watch_item_reply(html, id, body)
 }
 
 fn youtube_http_error(stage: &str, error: ureq::Error) -> String {
@@ -492,7 +496,11 @@ fn youtube_http_error(stage: &str, error: ureq::Error) -> String {
     }
 }
 
+#[cfg(test)]
 fn watch_reply(html: impl Into<String>, id: &str, body: Reply) -> Reply {
+    Ok(json!(watch_item_reply(html, id, body)?))
+}
+fn watch_item_reply(html: impl Into<String>, id: &str, body: Reply) -> Result<StreamInfo, String> {
     let mut html = html.into();
     let visitor = visitor_data(&html);
     let api_key = innertube_api_key(&html);
@@ -594,7 +602,7 @@ fn player_payload(id: &str, visitor: Option<&str>) -> Result<V, String> {
     Ok(body)
 }
 
-fn player_request(id: &str, body: &V, api_key: &str) -> Reply {
+fn player_request(id: &str, body: &V, api_key: &str) -> Result<StreamInfo, String> {
     let client = &body["context"]["client"];
     let visitor = client["visitorData"].as_str();
     let mut request = agent()
@@ -707,6 +715,44 @@ fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
     if cmd == "info" {
         return watch(arg).map_err(|e| format!("YouTube · {e}"));
     }
+    serde_json::to_value(browse_direct(agent, cmd, endpoint, arg)?).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum Page {
+    Rows(Vec<StreamInfo>),
+    Channel(ChannelInfo),
+}
+
+pub fn browse(base: &str, cmd: &str, arg: &str) -> Result<(Page, String), String> {
+    if base.is_empty() {
+        let (cmd, endpoint) = direct_command(cmd)?;
+        if cmd == "info" {
+            return Err("Se esperaba una lista o canal".into());
+        }
+        return Ok((browse_direct(agent(), cmd, endpoint, arg)?, String::new()));
+    }
+    let v = providers(agent(), base, cmd, arg, true)?;
+    let active = v["instance"]
+        .as_str()
+        .or_else(|| v.get(0)?.get("instance")?.as_str())
+        .unwrap_or(base)
+        .to_owned();
+    let page = if cmd == "channel" {
+        Page::Channel(serde_json::from_value(v).map_err(|e| e.to_string())?)
+    } else {
+        Page::Rows(serde_json::from_value(v).map_err(|e| e.to_string())?)
+    };
+    Ok((page, active))
+}
+
+fn browse_direct(
+    agent: &ureq::Agent,
+    cmd: &str,
+    endpoint: &str,
+    arg: &str,
+) -> Result<Page, String> {
     let path = script_path()?;
     let body = script("payload", &path, cmd, arg)?;
     let mut response = agent
@@ -727,8 +773,8 @@ fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
         return Err("Respuesta sin contenido compatible".into());
     }
     Ok(match cmd {
-        "search" => json!(videos(&v["contents"])),
-        _ => json!(channel(arg, &v)),
+        "search" => Page::Rows(videos(&v["contents"])),
+        _ => Page::Channel(channel(arg, &v)),
     })
 }
 type Reply = Result<V, String>;
@@ -770,7 +816,7 @@ impl Pool {
         Ok(rx)
     }
 }
-fn invidious(
+fn api_response(
     a: &ureq::Agent,
     base: &str,
     cmd: &str,
@@ -796,7 +842,17 @@ fn invidious(
         "info" if id => a.get(format!("{root}/videos/{arg}")),
         _ => return Err("Comando o ID no válido".into()),
     };
-    let v = read_api(req, cmd, metadata)?;
+    read_api(req, cmd, metadata)
+}
+fn invidious(
+    a: &ureq::Agent,
+    base: &str,
+    cmd: &str,
+    arg: &str,
+    page: u32,
+    metadata: bool,
+) -> Reply {
+    let v = api_response(a, base, cmd, arg, page, metadata)?;
     if cmd == "comments" && v["comments"].is_array() {
         return Ok(v);
     }
@@ -925,25 +981,30 @@ fn read_api(
     }
     body.read_json().map_err(|e| e.to_string())
 }
+fn normalize_video(base: &str, normalized: &mut V) -> Result<(), String> {
+    if !normalized.is_object() {
+        return Err("Respuesta de video inválida".into());
+    }
+
+    for key in ["hlsUrl", "dashUrl"] {
+        absolute(&mut normalized[key], base)
+    }
+    for key in ["adaptiveFormats", "formatStreams", "captions"] {
+        if let Some(formats) = normalized[key].as_array_mut() {
+            for t in formats.iter_mut().filter(|t| t.is_object()) {
+                absolute(&mut t["url"], base)
+            }
+        }
+    }
+    Ok(())
+}
 fn normalize_api(base: &str, cmd: &str, arg: &str, v: V, metadata: bool) -> Reply {
     if cmd == "playlist" {
         return map_api("search", arg, &v["videos"]);
     }
     if cmd == "info" {
-        if !v.is_object() {
-            return Err("Respuesta de video inválida".into());
-        }
         let mut normalized = v;
-        for key in ["hlsUrl", "dashUrl"] {
-            absolute(&mut normalized[key], base)
-        }
-        for key in ["adaptiveFormats", "formatStreams", "captions"] {
-            if let Some(formats) = normalized[key].as_array_mut() {
-                for t in formats.iter_mut().filter(|t| t.is_object()) {
-                    absolute(&mut t["url"], base)
-                }
-            }
-        }
+        normalize_video(base, &mut normalized)?;
         let mut item = map_api(cmd, arg, &normalized)?;
         if metadata {
             item["metadata"] = normalized;
@@ -1025,20 +1086,27 @@ fn media_sources() {
 fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str, metadata: bool) -> Reply {
     let (cmd, p) = cmd.split_once(':').unwrap_or((cmd, "1"));
     let page = p.parse::<u32>().unwrap_or(1).clamp(1, 1000);
+    try_servers(bases, |url| {
+        let mut v = invidious(a, url, cmd, arg, page, metadata)?;
+        if v.is_object() {
+            v["instance"] = json!(url)
+        } else if let Some(row) = v.get_mut(0) {
+            row["instance"] = json!(url)
+        }
+        Ok(v)
+    })
+}
+fn try_servers<T>(
+    bases: &str,
+    mut request: impl FnMut(&str) -> Result<T, String>,
+) -> Result<T, String> {
     let mut errors = Vec::with_capacity(3);
     for url in bases.split(',').map(str::trim).take(3) {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err("URL de instancia no válida".into());
         }
-        match invidious(a, url, cmd, arg, page, metadata) {
-            Ok(mut v) => {
-                if v.is_object() {
-                    v["instance"] = json!(url)
-                } else if let Some(row) = v.get_mut(0) {
-                    row["instance"] = json!(url)
-                }
-                return Ok(v);
-            }
+        match request(url) {
+            Ok(value) => return Ok(value),
             Err(e) => {
                 let label = if PUBLIC.contains(&url) {
                     url.trim_start_matches("https://").to_owned()
@@ -1193,7 +1261,7 @@ pub fn automatic_video(bases: &str, id: &str) -> Reply {
 pub fn automatic_playback(bases: &str, id: &str) -> Reply {
     automatic(bases, id, false)
 }
-fn automatic(bases: &str, id: &str, metadata: bool) -> Reply {
+fn validate_automatic(bases: &str, id: &str) -> Result<(), String> {
     if (!bases.is_empty() && !bases.split(',').all(|url| PUBLIC.contains(&url)))
         || id.is_empty()
         || !id
@@ -1202,6 +1270,45 @@ fn automatic(bases: &str, id: &str, metadata: bool) -> Reply {
     {
         return Err("Servidor o identificador de video inválido".into());
     }
+    Ok(())
+}
+
+/// Native UI path. Keep the selected tracks in Rust, including shared URLs.
+pub fn playback_item(
+    bases: &str,
+    id: &str,
+    automatic: bool,
+) -> Result<(StreamInfo, String), String> {
+    if automatic {
+        validate_automatic(bases, id)?;
+    }
+    let direct = || watch_item(id).map(|item| (item, String::new()));
+    if bases.is_empty() {
+        let label = if automatic {
+            "YouTube directo"
+        } else {
+            "YouTube"
+        };
+        return direct().map_err(|e| format!("{label} · {e}"));
+    }
+    let result = try_servers(bases, |url| {
+        let mut v = api_response(agent(), url, "info", id, 1, false)?;
+        normalize_video(url, &mut v)?;
+        if let Some(error) = v["error"].as_str() {
+            return Err(error.to_owned());
+        }
+        let item = media_info(&v, true).map_err(|e| e.to_string())?;
+        Ok((item, url.to_owned()))
+    });
+    if automatic {
+        with_direct(result, direct)
+    } else {
+        result
+    }
+}
+
+fn automatic(bases: &str, id: &str, metadata: bool) -> Reply {
+    validate_automatic(bases, id)?;
     if bases.is_empty() {
         return watch(id).map_err(|e| format!("YouTube directo · {e}"));
     }
@@ -1209,7 +1316,13 @@ fn automatic(bases: &str, id: &str, metadata: bool) -> Reply {
 }
 
 fn resolve_video(bases: &str, id: &str, metadata: bool, direct: impl FnOnce() -> Reply) -> Reply {
-    providers(agent(), bases, "info", id, metadata).or_else(|errors| {
+    with_direct(providers(agent(), bases, "info", id, metadata), direct)
+}
+fn with_direct<T>(
+    result: Result<T, String>,
+    direct: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    result.or_else(|errors| {
         direct().map_err(|reason| {
             format!(
                 "No se pudo reproducir el video. Invidious · {errors}\nYouTube directo · {}",

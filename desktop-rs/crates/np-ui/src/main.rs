@@ -11,7 +11,57 @@ mod thumb;
 mod training;
 mod watch;
 const CONFIG: &str = "settings.json";
-type Reply = Result<serde_json::Value, String>;
+use np_extractor::Page;
+enum Content {
+    Video(Box<StreamInfo>, Option<String>),
+    Browse(Page),
+}
+type Reply = Result<(Content, String), String>;
+
+fn load_content(instance: String, cmd: &str, arg: &str, automatic: bool, nano: bool) -> Reply {
+    if cmd == "info" {
+        let (item, server) = np_extractor::playback_item(&instance, arg, automatic)?;
+        let rest = if automatic && !server.is_empty() {
+            remaining(&instance, &server)
+        } else {
+            None
+        };
+        return Ok((Content::Video(Box::new(item), rest), server));
+    }
+    let (mut page, server) = match cmd {
+        "cached-feed" => {
+            let rows = np_db::load_feed()
+                .and_then(|s| Ok(serde_json::from_str(&s)?))
+                .map_err(|_| "Sin feed guardado".to_owned())?;
+            (Page::Rows(rows), instance)
+        }
+        "feed" => {
+            let pool = np_extractor::Pool::for_profile(instance.clone(), nano)
+                .map_err(|e| e.to_string())?;
+            let v = pool.feed(arg)?;
+            drop(pool);
+            np_db::save_feed(&v.to_string()).map_err(|e| e.to_string())?;
+            let rows = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            (Page::Rows(rows), instance)
+        }
+        _ => np_extractor::browse(&instance, cmd, arg)?,
+    };
+    if let Page::Channel(profile) = &mut page {
+        if profile.name.is_empty() {
+            profile.name.clone_from(&profile.id);
+        }
+        for video in &mut profile.videos {
+            if video.channel_id.is_empty() {
+                video.channel_id.clone_from(&profile.id);
+            }
+            if video.author.is_empty() {
+                video.author.clone_from(&profile.name);
+            }
+        }
+    }
+    Ok((Content::Browse(page), server))
+}
+
 const LAST_SERVER: &str = "playback-server.txt";
 const MAX_QUEUE_ITEMS: usize = 256;
 
@@ -52,7 +102,7 @@ struct App {
     next_servers: Option<(String, String)>,
 
     #[cfg(feature = "mpv")]
-    fallback: Option<String>,
+    fallback: Option<std::sync::Arc<str>>,
     #[cfg(feature = "mpv")]
     opened_audio: bool,
     failed: bool,
@@ -522,30 +572,7 @@ impl App {
         let worker = std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(move || {
-                let r = (|| {
-                    if cmd != "feed" {
-                        let mut v = if automatic {
-                            np_extractor::automatic_playback(&instance, &arg)?
-                        } else if cmd == "info" {
-                            np_extractor::playback(&instance, &arg)?
-                        } else {
-                            np_extractor::fetch(&instance, &cmd, &arg)?
-                        };
-                        if automatic
-                            && let Some(obj) = v.as_object_mut()
-                            && let Some(server) = obj.get("instance").and_then(|s| s.as_str())
-                            && let Some(rest) = remaining(&instance, server)
-                        {
-                            obj.insert("_remaining".into(), serde_json::Value::String(rest));
-                        }
-                        return Ok(v);
-                    }
-                    let pool = np_extractor::Pool::for_profile(instance, nano)
-                        .map_err(|e| e.to_string())?;
-                    let v = pool.feed(&arg)?;
-                    np_db::save_feed(&v.to_string()).map_err(|e| e.to_string())?;
-                    Ok(v)
-                })();
+                let r = load_content(instance, &cmd, &arg, automatic, nano);
                 let _ = tx.send(r.map_err(|e| {
                     if alternate && !automatic {
                         format!("Invidious · {e}")
@@ -574,80 +601,66 @@ impl App {
             return Ok(());
         };
         let jump = self.pending_jump.take();
-        let v = result?;
+        let (content, server) = result?;
         self.status.clear();
-        self.active = v
-            .get("instance")
-            .unwrap_or(&serde_json::Value::Null)
-            .as_str()
-            .or_else(|| v.get(0).and_then(|x| x["instance"].as_str()))
-            .unwrap_or(&self.s.instance)
-            .to_string();
-        if cmd == "info" {
-            #[cfg(feature = "mpv")]
-            let rest = v["_remaining"].as_str().map(str::to_owned);
-            let item: StreamInfo = serde_json::from_value(v).map_err(|e| e.to_string())?;
-            self.comments = Default::default();
-            let id = item.id.clone();
-            #[cfg(feature = "mpv")]
-            {
-                self.next_servers = rest.map(|servers| (item.id.clone(), servers));
-            }
-            self.play(frame, &item)?;
-            self.channel_id = if item.channel_id.is_empty() {
-                self.items
-                    .iter()
-                    .find(|x| x.id == item.id)
-                    .map(|x| x.channel_id.clone())
-                    .unwrap_or_default()
-            } else {
-                item.channel_id.clone()
-            };
-            self.check_joined(&self.channel_id.clone());
-            self.controls.new_item(item);
-            if let Some(index) = jump.filter(|&index| self.queue.get(index) == Some(&id)) {
-                self.cursor = index;
-            } else if self.queue.get(self.cursor) != Some(&id) {
-                append_queue(&mut self.queue, &mut self.cursor, id);
-            }
-            #[cfg(feature = "mpv")]
-            {
-                self.candidate = np_extractor::PUBLIC
-                    .contains(&self.active.as_str())
-                    .then(|| self.active.clone());
-            }
-        } else {
-            self.profile = None;
-            if !cmd.starts_with("search") {
-                self.clear_query();
-            }
-            if cmd == "channel" {
-                let mut profile: np_core::ChannelInfo =
-                    serde_json::from_value(v).map_err(|e| e.to_string())?;
-                if profile.name.is_empty() {
-                    profile.name = profile.id.clone();
+        self.active = server;
+        match content {
+            Content::Video(item, rest) => {
+                #[cfg(not(feature = "mpv"))]
+                let _ = rest;
+                self.comments = Default::default();
+                let id = item.id.clone();
+                #[cfg(feature = "mpv")]
+                {
+                    self.next_servers = rest.map(|servers| (item.id.clone(), servers));
                 }
-                self.items = std::mem::take(&mut profile.videos);
-                for video in &mut self.items {
-                    if video.channel_id.is_empty() {
-                        video.channel_id = profile.id.clone();
+                self.play(frame, &item)?;
+                self.channel_id = if item.channel_id.is_empty() {
+                    self.items
+                        .iter()
+                        .find(|x| x.id == item.id)
+                        .map(|x| x.channel_id.clone())
+                        .unwrap_or_default()
+                } else {
+                    item.channel_id.clone()
+                };
+                self.check_joined(&self.channel_id.clone());
+                self.controls.new_item(*item);
+                if let Some(index) = jump.filter(|&index| self.queue.get(index) == Some(&id)) {
+                    self.cursor = index;
+                } else if self.queue.get(self.cursor) != Some(&id) {
+                    append_queue(&mut self.queue, &mut self.cursor, id);
+                }
+                #[cfg(feature = "mpv")]
+                {
+                    self.candidate = np_extractor::PUBLIC
+                        .contains(&self.active.as_str())
+                        .then(|| self.active.clone());
+                }
+            }
+            Content::Browse(page) => {
+                if !cmd.starts_with("search") {
+                    self.clear_query();
+                }
+                match page {
+                    Page::Channel(mut profile) => {
+                        self.items = std::mem::take(&mut profile.videos);
+                        self.check_joined(&profile.id);
+                        self.profile = Some(profile);
                     }
-                    if video.author.is_empty() {
-                        video.author = profile.name.clone();
+                    Page::Rows(rows) => {
+                        self.profile = None;
+                        self.items = rows;
                     }
                 }
-                self.check_joined(&profile.id);
-                self.profile = Some(profile);
-            } else {
-                self.items = serde_json::from_value(v).map_err(|e| e.to_string())?;
-            }
-            self.generation = self.generation.wrapping_add(1);
-            self.tab = 0;
-            if cmd == "feed" && self.feed_cut {
-                self.status = format!(
-                    "El feed incluye solo las primeras {} suscripciones",
-                    np_extractor::FEED_LIMIT
-                );
+                self.generation = self.generation.wrapping_add(1);
+                self.tab = 0;
+                if cmd == "feed" && self.feed_cut {
+                    self.status = format!(
+                        "El feed incluye solo las primeras {} suscripciones",
+                        np_extractor::FEED_LIMIT
+                    );
+                }
             }
         }
         Ok(())
@@ -699,11 +712,9 @@ impl App {
             }
         }
         self.buffering_since = None;
-        self.selected_height = item
-            .tracks
-            .iter()
-            .find(|t| t.url.as_ref() == url)
-            .map_or(0, |t| t.height);
+        let selected = item.tracks.iter().find(|t| t.url.as_ref() == url);
+        self.selected_height = selected.map_or(0, |t| t.height);
+        self.fallback = selected.map(|t| t.url.clone());
         self.player_diagnostics_at = None;
         self.player_snapshot = self.player.as_ref().map(player::State::read);
         self.player_poll_at = Some(std::time::Instant::now());
@@ -723,7 +734,7 @@ impl App {
         };
         self.status = progress_warning.unwrap_or_else(|| item.title.clone());
         self.opened_audio = self.s.audio_only;
-        self.fallback = Some(url.to_owned());
+
         self.current = current;
         self.retry.position = seconds;
         self.saved = seconds;
@@ -798,15 +809,7 @@ impl App {
                 self.request(ui.ctx(), "feed", ids)
             }
             if ui.button("Último feed").clicked() {
-                match np_db::load_feed().and_then(|s| Ok(serde_json::from_str(&s)?)) {
-                    Ok(rows) => {
-                        self.clear_query();
-                        self.generation = self.generation.wrapping_add(1);
-                        self.items = rows;
-                        self.tab = 0
-                    }
-                    Err(_) => self.status = "Sin feed guardado".into(),
-                }
+                self.request(ui.ctx(), "cached-feed", String::new());
             }
             ui.horizontal_wrapped(|ui| {
                 ui.label("ID de canal");

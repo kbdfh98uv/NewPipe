@@ -417,12 +417,11 @@ impl App {
         self.retry.position = pos;
         self.deadline = None;
         self.buffering_since = None;
-        self.selected_height = tracks
-            .iter()
-            .find(|t| t.url.as_ref() == url)
-            .map_or(0, |t| t.height);
-        self.fallback =
-            (height.is_none() && audio.is_none() && !settings.audio_only).then(|| url.to_owned());
+        let selected = tracks.iter().find(|t| t.url.as_ref() == url);
+        self.selected_height = selected.map_or(0, |t| t.height);
+        self.fallback = selected
+            .filter(|_| height.is_none() && audio.is_none() && !settings.audio_only)
+            .map(|t| t.url.clone());
         self.controls.page = None;
         Ok(())
     }
