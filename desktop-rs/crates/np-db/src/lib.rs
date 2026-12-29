@@ -27,7 +27,7 @@ fn parent_dir(path: &Path) -> &Path {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
 }
-fn validate(c: &Connection) -> Result<()> {
+fn validate_schema(c: &Connection) -> Result<()> {
     let id: String = c.query_row(
         "SELECT identity_hash FROM room_master_table WHERE id=42",
         [],
@@ -37,11 +37,6 @@ fn validate(c: &Connection) -> Result<()> {
     if version != 9 || id != "7591e8039faa74d8c0517dc867af9d3e" {
         return Err("Se requiere Room v9".into());
     }
-    if c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
-        || c.prepare("PRAGMA foreign_key_check")?.exists([])?
-    {
-        return Err("Base dañada".into());
-    }
     for l in [
         List::Subscriptions,
         List::Groups,
@@ -49,6 +44,28 @@ fn validate(c: &Connection) -> Result<()> {
         List::History,
     ] {
         c.prepare(query(l))?;
+    }
+    Ok(())
+}
+
+// Full table, index and foreign-key validation is reserved for backup
+// boundaries. It is intentionally not repeated on every normal launch.
+fn validate_integrity(c: &Connection) -> Result<()> {
+    if c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
+        || c.prepare("PRAGMA foreign_key_check")?.exists([])?
+    {
+        return Err("Base dañada".into());
+    }
+    Ok(())
+}
+fn validate(c: &Connection) -> Result<()> {
+    validate_schema(c)?;
+    validate_integrity(c)
+}
+fn validate_open(c: &Connection) -> Result<()> {
+    validate_schema(c)?;
+    if c.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))? != "ok" {
+        return Err("Base dañada".into());
     }
     Ok(())
 }
@@ -77,7 +94,7 @@ impl Db {
             c.execute_batch(include_str!("v9.sql"))?
         }
         c.execute_batch("PRAGMA cache_size=-512;PRAGMA mmap_size=0;PRAGMA temp_store=FILE;PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
-        validate(&c)?;
+        validate_open(&c)?;
         // Keep the imported Room v9 schema untouched while indexing the
         // desktop library's stable sort orders once per database.
         c.execute_batch(

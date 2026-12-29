@@ -57,6 +57,8 @@ En Linux se requiere X11 o XWayland. No hay salida de vídeo Wayland pura en est
 
 La base local es `newpipe.db`. El código valida la identidad de esquema y la versión Room 9 antes de utilizarla. El esquema de referencia procede de NewPipe para Android, en el commit documentado en el código y los esquemas incluidos en el repositorio.
 
+En el arranque se comprueba el esquema y se usa `PRAGMA quick_check(1)`, evitando repetir el escaneo completo de índices y claves externas en cada apertura. La validación completa (`integrity_check` y `foreign_key_check`) se conserva en importación y exportación de respaldos.
+
 Las tablas relevantes incluyen:
 
 - Suscripciones y grupos.
