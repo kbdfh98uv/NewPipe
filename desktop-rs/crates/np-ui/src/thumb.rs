@@ -6,23 +6,23 @@ use std::{
     io::Read,
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     time::{Duration, Instant, SystemTime},
 };
-type Item = (String, Option<ColorImage>);
+type Item = (Arc<str>, Option<ColorImage>);
 pub struct Cache {
-    tx: mpsc::SyncSender<(String, Arc<AtomicBool>)>,
+    tx: mpsc::SyncSender<(Arc<str>, Arc<AtomicBool>)>,
     rx: mpsc::Receiver<Item>,
-    pending: HashMap<String, (Arc<AtomicBool>, bool)>,
-    failed: HashMap<String, Instant>,
-    failed_order: VecDeque<String>,
-    textures: VecDeque<(String, TextureHandle, Color32)>,
+    pending: HashMap<Arc<str>, (Arc<AtomicBool>, bool)>,
+    failed: HashMap<Arc<str>, Instant>,
+    failed_order: VecDeque<Arc<str>>,
+    textures: VecDeque<(Arc<str>, TextureHandle, Color32)>,
     pub bytes: usize,
     cap: usize,
-    disk: Arc<Mutex<u64>>,
+    disk: Arc<OnceLock<Mutex<u64>>>,
 }
 const DIR: &str = "thumbnails";
 const FAILURE_TTL: Duration = Duration::from_secs(30);
@@ -58,13 +58,14 @@ fn prune(limit: u64) -> u64 {
     let mut files = Vec::new();
     let mut total: u64 = 0;
     for e in fs::read_dir(DIR).into_iter().flatten().flatten() {
-        if e.path().extension().is_some_and(|s| s == "npthumb")
+        let path = e.path();
+        if path.extension().is_some_and(|s| s == "npthumb")
             && let Ok(m) = e.metadata()
         {
             files.push((
                 m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
                 m.len(),
-                e.path(),
+                path,
             ));
             total = total.saturating_add(m.len())
         }
@@ -191,7 +192,12 @@ fn discard_cache(path: &Path, lock: &Mutex<u64>) {
     }
 }
 
-fn cached(path: &Path, lock: &Mutex<u64>, size: (u32, u32)) -> Option<ColorImage> {
+fn cached(
+    path: &Path,
+    lock: &Mutex<u64>,
+    size: (u32, u32),
+    bytes: &mut Vec<u8>,
+) -> Option<ColorImage> {
     let file = fs::File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
     if length > MAX_THUMB_BYTES as u64 {
@@ -201,10 +207,11 @@ fn cached(path: &Path, lock: &Mutex<u64>, size: (u32, u32)) -> Option<ColorImage
     }
 
     // Leave room for the EOF probe without doubling the allocation.
-    let mut bytes = Vec::with_capacity(length as usize + 1);
+    bytes.clear();
+    bytes.reserve(length as usize + 1);
     if (&file)
         .take(MAX_THUMB_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
+        .read_to_end(bytes)
         .is_err()
         || bytes.len() > MAX_THUMB_BYTES
     {
@@ -212,7 +219,7 @@ fn cached(path: &Path, lock: &Mutex<u64>, size: (u32, u32)) -> Option<ColorImage
         return None;
     }
 
-    if let Some(image) = decode(&bytes, size) {
+    if let Some(image) = decode(bytes, size) {
         let _ = file.set_modified(SystemTime::now());
         return Some(image);
     }
@@ -261,7 +268,7 @@ fn load(
     let path = Path::new(&path);
 
     if max != 0
-        && let Some(image) = cached(path, lock, size)
+        && let Some(image) = cached(path, lock, size, bytes)
     {
         return Some(image);
     }
@@ -309,7 +316,7 @@ fn load(
 impl Cache {
     pub fn new(ctx: Context, s: &np_core::Settings) -> std::io::Result<Self> {
         let (tx, q) =
-            mpsc::sync_channel::<(String, Arc<AtomicBool>)>(if s.nano() { 4 } else { 12 });
+            mpsc::sync_channel::<(Arc<str>, Arc<AtomicBool>)>(if s.nano() { 4 } else { 12 });
         let (out, rx) = mpsc::sync_channel(2);
         let q = Arc::new(Mutex::new(q));
         let size = if s.nano() {
@@ -318,8 +325,7 @@ impl Cache {
             dimensions(s.textures_mib)
         };
         let disk = u64::from(s.disk_mib.min(100)) << 20;
-        let _ = fs::create_dir_all(DIR);
-        let lock = Arc::new(Mutex::new(prune(disk)));
+        let lock = Arc::new(OnceLock::new());
         let workers = if s.nano() { 1 } else { 2 };
         for _ in 0..workers {
             let (ctx, q, out, lock) = (ctx.clone(), q.clone(), out.clone(), lock.clone());
@@ -327,6 +333,13 @@ impl Cache {
                 .name("np-thumbnail".into())
                 .stack_size(768 * 1024)
                 .spawn(move || {
+                    // Both workers share the initial scan. Never block the first UI frame.
+                    let usage = lock.get_or_init(|| {
+                        if disk > 0 {
+                            let _ = fs::create_dir_all(DIR);
+                        }
+                        Mutex::new(prune(disk))
+                    });
                     let a = ureq::Agent::new_with_config(
                         ureq::Agent::config_builder()
                             .timeout_global(Some(Duration::from_secs(5)))
@@ -339,7 +352,7 @@ impl Cache {
                             Err(_) => return,
                         };
                         let Ok((url, cancel)) = msg else { return };
-                        let img = load(&a, &url, &lock, disk, size, &cancel, &mut scratch);
+                        let img = load(&a, &url, usage, disk, size, &cancel, &mut scratch);
                         // Reuse the buffer for small JPEGs only. Release large
                         // responses before a potentially blocking channel send.
                         if scratch.capacity() > 64 * 1024 {
@@ -378,7 +391,7 @@ impl Cache {
         })
     }
     pub fn disk_bytes(&self) -> Option<u64> {
-        self.disk.try_lock().ok().map(|v| *v)
+        self.disk.get()?.try_lock().ok().map(|v| *v)
     }
     pub fn trim_to(&mut self, budget: usize) {
         while self.bytes > budget {
@@ -393,12 +406,12 @@ impl Cache {
     #[cfg(any(feature = "mpv", test))]
     pub fn enter_player(&mut self, cover: Option<&str>) {
         for (url, (ticket, _)) in &self.pending {
-            if Some(url.as_str()) != cover {
+            if Some(url.as_ref()) != cover {
                 ticket.store(true, Ordering::Relaxed);
             }
         }
         self.textures
-            .retain(|(url, _, _)| Some(url.as_str()) == cover);
+            .retain(|(url, _, _)| Some(url.as_ref()) == cover);
         self.bytes = self.textures.iter().map(|(_, t, _)| t.byte_size()).sum();
     }
     pub fn finish_frame(&mut self) {
@@ -447,15 +460,18 @@ impl Cache {
         }
     }
     pub fn accent(&self, url: &str) -> Option<Color32> {
-        self.textures.iter().rfind(|t| t.0 == url).map(|t| t.2)
+        self.textures
+            .iter()
+            .rfind(|t| t.0.as_ref() == url)
+            .map(|t| t.2)
     }
     pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) {
         if !ui.is_rect_visible(rect) || self.cap == 0 || !supported_thumbnail_url(url) {
             return;
         }
-        if let Some(i) = self.textures.iter().rposition(|p| p.0 == url)
-            && let Some(item) = self.textures.remove(i)
-        {
+        if let Some(i) = self.textures.iter().rposition(|p| p.0.as_ref() == url) {
+            // Only promote once per visit when multiple passes paint the same tile.
+            let item = &self.textures[i];
             let ratio = item.1.aspect_ratio() / rect.aspect_ratio();
             let uv = eframe::egui::Rect::from_center_size(
                 eframe::egui::pos2(0.5, 0.5),
@@ -465,18 +481,23 @@ impl Cache {
                 .uv(uv)
                 .corner_radius(11)
                 .paint_at(ui, rect);
-            self.textures.push_back(item);
+            if i + 1 < self.textures.len()
+                && let Some(item) = self.textures.remove(i)
+            {
+                self.textures.push_back(item);
+            }
         } else if let Some((_, visible)) = self.pending.get_mut(url) {
             *visible = true;
         } else if !self.is_failed(url) {
             let ticket = Arc::new(AtomicBool::new(false));
-            if self.tx.try_send((url.into(), ticket.clone())).is_ok() {
-                self.pending.insert(url.into(), (ticket, true));
+            let url: Arc<str> = url.into();
+            if self.tx.try_send((url.clone(), ticket.clone())).is_ok() {
+                self.pending.insert(url, (ticket, true));
             }
         }
     }
 
-    fn remember_failure(&mut self, url: String) {
+    fn remember_failure(&mut self, url: Arc<str>) {
         let now = Instant::now();
         self.failed.retain(|_, expires| *expires > now);
         self.failed_order
@@ -501,7 +522,7 @@ impl Cache {
             Some(expires) if expires > Instant::now() => true,
             Some(_) => {
                 self.failed.remove(url);
-                self.failed_order.retain(|key| key != url);
+                self.failed_order.retain(|key| key.as_ref() != url);
                 false
             }
             None => false,
@@ -535,14 +556,14 @@ fn texture_eviction() {
     assert!(!c.is_failed("old"));
     for key in 0..500 {
         out.send((
-            key.to_string(),
+            key.to_string().into(),
             Some(ColorImage::filled([2, 2], eframe::egui::Color32::BLACK)),
         ))
         .unwrap();
         c.drain(&ctx)
     }
     assert_eq!(c.bytes, 16);
-    assert_eq!(c.textures[0].0, "499");
+    assert_eq!(c.textures[0].0.as_ref(), "499");
     let ticket = Arc::new(AtomicBool::new(false));
     c.pending.insert("hidden".into(), (ticket.clone(), true));
     c.enter_player(Some("499"));
@@ -615,7 +636,7 @@ fn failed_thumbnail_cache_evicts_the_oldest_entry() {
     };
 
     for index in 0..=MAX_FAILED_URLS {
-        cache.remember_failure(format!("https://example.org/{index}.jpg"));
+        cache.remember_failure(format!("https://example.org/{index}.jpg").into());
     }
 
     assert_eq!(cache.failed.len(), MAX_FAILED_URLS);
@@ -639,7 +660,7 @@ fn repeated_thumbnail_failure_refreshes_without_duplicates() {
         cap: 16,
         disk: Default::default(),
     };
-    let url = "https://example.org/retry.jpg".to_owned();
+    let url: Arc<str> = "https://example.org/retry.jpg".into();
 
     cache.remember_failure(url.clone());
     cache.remember_failure(url.clone());
@@ -658,7 +679,7 @@ fn corrupt_cache_entries_are_removed() {
     fs::write(&path, b"not an image").unwrap();
 
     let used = Mutex::new(11);
-    assert!(cached(&path, &used, (320, 180)).is_none());
+    assert!(cached(&path, &used, (320, 180), &mut Vec::new()).is_none());
     assert!(!path.exists());
     assert_eq!(*used.lock().unwrap(), 0);
 
