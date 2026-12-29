@@ -96,6 +96,7 @@ struct App {
     joined: std::collections::HashSet<String>,
     topic: Option<usize>,
     generation: u64,
+    related: watch::Related,
     preferred: String,
     #[cfg(feature = "mpv")]
     candidate: Option<String>,
@@ -224,6 +225,7 @@ impl App {
             joined: Default::default(),
             topic: None,
             generation: 0,
+            related: Default::default(),
             preferred: std::fs::read_to_string(LAST_SERVER).unwrap_or_default(),
             #[cfg(feature = "mpv")]
             candidate: None,

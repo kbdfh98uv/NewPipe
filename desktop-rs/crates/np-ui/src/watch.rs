@@ -8,6 +8,14 @@ use serde_json::Value;
 use std::sync::mpsc;
 const DIM: Color32 = Color32::from_gray(170);
 
+#[derive(Default)]
+pub(super) struct Related {
+    generation: u64,
+    current: Option<String>,
+    len: usize,
+    indices: Vec<usize>,
+}
+
 struct Entry {
     channel: String,
     token: String,
@@ -16,6 +24,7 @@ struct Entry {
     preview_end: Option<usize>,
     links: Box<[TimeLink]>,
     layout: Option<(f32, f32, f32)>,
+    closed_height: Option<f32>,
     date: String,
     likes: u64,
     replies: u64,
@@ -105,6 +114,7 @@ fn entries(items: Vec<np_extractor::CommentFields>) -> Vec<Entry> {
                 preview_end: text.char_indices().nth(240).map(|v| v.0),
                 links: timestamps(&text),
                 layout: None,
+                closed_height: None,
                 text,
                 likes: x.like_count.as_u64().unwrap_or_default(),
                 replies: x.replies["replyCount"].as_u64().unwrap_or_default(),
@@ -213,11 +223,25 @@ impl App {
             .id_salt(("discussion", self.cursor))
             .show(ui, |ui| {
                 for (i, entry) in self.comments.entries.iter_mut().enumerate() {
-                    ui.push_id(i, |ui| {
+                    let open = thread.index == Some(i) && thread.visible;
+                    let width = ui.available_width();
+                    if !open
+                        && let Some(height) = entry.closed_height
+                        && entry.layout.is_some_and(|(w, scale, _)| {
+                            w == width && scale == ui.ctx().pixels_per_point()
+                        })
+                        && !ui.is_rect_visible(Rect::from_min_size(
+                            ui.next_widget_position(),
+                            vec2(width, height),
+                        ))
+                    {
+                        ui.allocate_space(vec2(width, height));
+                        continue;
+                    }
+                    let block = ui.push_id(i, |ui| {
                         comment(ui, entry, &mut action);
                         if entry.replies > 0 || !entry.token.is_empty() {
                             ui.indent("thread", |ui| {
-                                let open = thread.index == Some(i) && thread.visible;
                                 if entry.token.is_empty() {
                                     ui.small(format!(
                                         "{} respuestas · el servidor no envió el hilo",
@@ -269,6 +293,8 @@ impl App {
                         }
                         ui.add_space(10.);
                     });
+                    entry.closed_height =
+                        (!open && entry.layout.is_some()).then_some(block.response.rect.height());
                 }
             });
         if let Some(token_value) = load
@@ -310,12 +336,28 @@ impl App {
         let mut open = None;
         let mut channel = None;
         let current = self.queue.get(self.cursor);
-        let related = self.items.iter().filter(|v| Some(&v.id) != current);
-        let count = related.clone().count();
+        if self.related.generation != self.generation
+            || self.related.current.as_ref() != current
+            || self.related.len != self.items.len()
+        {
+            self.related.generation = self.generation;
+            self.related.current = current.cloned();
+            self.related.len = self.items.len();
+            self.related.indices.clear();
+            self.related.indices.extend(
+                self.items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| Some(&v.id) != current)
+                    .map(|(i, _)| i),
+            );
+        }
+        let count = self.related.indices.len();
         ScrollArea::vertical()
             .id_salt("related")
             .show_rows(ui, 84., count, |ui, range| {
-                for item in related.skip(range.start).take(range.len()) {
+                for &index in &self.related.indices[range] {
+                    let item = &self.items[index];
                     let w = ui.available_width();
                     let (r, hit) = ui.allocate_exact_size(vec2(w, 84.), Sense::click());
                     if !ui.is_rect_visible(r) {
