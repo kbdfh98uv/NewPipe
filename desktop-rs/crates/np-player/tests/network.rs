@@ -101,6 +101,9 @@ fn position_appears_once_loaded() {
         loaded,
         "mpv never reported a position for the requested file"
     );
+    // Removing the spare module reference must never invalidate an active handle.
+    #[cfg(target_os = "linux")]
+    np_player::Player::release_idle_module();
 
     let (tx, rx) = std::sync::mpsc::channel();
     p.wake(move || {

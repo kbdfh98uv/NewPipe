@@ -4,6 +4,8 @@
 set -euo pipefail
 cycles=${NP_CYCLES:-30}
 [[ $cycles =~ ^[1-9][0-9]{0,3}$ ]] || exit 2
+rest=${NP_REST_EVERY:-0}
+[[ $rest =~ ^(0|[1-9][0-9]{0,3})$ ]] || exit 2
 src=$(dirname "$(realpath "$0")")
 bin=$(realpath "${1:?Supply full path to a non-portable np-ui executable}")
 if [[ -e "$(dirname "$bin")/portable" ]]; then
@@ -56,4 +58,12 @@ for i in $(seq 1 "$cycles"); do
     sample "$i" closed
     awk -v i="$i" '/^[[:xdigit:]]+-/{region=$6; if(region=="") region="anonymous"} /^Private_Dirty:/{dirty[region]+=$2} END {for(k in dirty) if(dirty[k]>2048) print i,k,dirty[k]}' /proc/$p/smaps >>regions.txt
     if (( $(awk '/^Threads:/{print $2}' /proc/$p/status) > idle_threads )); then echo "Hilos activos en ciclo $i" >&2;exit 1;fi
+    if ((rest && i%rest==0)); then
+        sleep 17
+        sample "$i" rested >>rest.csv
+        if grep -q 'libmpv.so' /proc/$p/maps; then
+            echo "libmpv sigue mapeada tras el descanso del ciclo $i" >&2
+            exit 1
+        fi
+    fi
 done

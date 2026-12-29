@@ -2,6 +2,9 @@ use super::*;
 use libloading::Library;
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+static MODULE: std::sync::Mutex<Option<Arc<Library>>> = std::sync::Mutex::new(None);
+
 // Keep only the loader reference across repeated Linux opens. Each playback
 // still owns a fresh client. Single-play sessions release the entire module.
 fn load_mpv(path: &std::path::Path) -> Result<Arc<Library>, String> {
@@ -13,18 +16,15 @@ fn load_mpv(path: &std::path::Path) -> Result<Arc<Library>, String> {
     };
     #[cfg(target_os = "linux")]
     {
-        use std::sync::{
-            OnceLock,
-            atomic::{AtomicBool, Ordering},
-        };
-        static LOADED: OnceLock<Arc<Library>> = OnceLock::new();
+        use std::sync::atomic::{AtomicBool, Ordering};
         static PREVIOUS: AtomicBool = AtomicBool::new(false);
-        if let Some(lib) = LOADED.get() {
+        if let Some(lib) = MODULE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             return Ok(lib.clone());
         }
         let lib = open()?;
         if PREVIOUS.swap(true, Ordering::Relaxed) {
-            return Ok(LOADED.get_or_init(|| lib).clone());
+            let mut cached = MODULE.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(cached.get_or_insert_with(|| lib.clone()).clone());
         }
         Ok(lib)
     }
@@ -127,6 +127,17 @@ fn audio_path(a: &str) -> String {
     }
 }
 impl Player {
+    /// Release the loader cache only. Active clients always hold their own Arc.
+    /// Never unload the EGL dispatcher or run library destructors under the lock.
+    #[cfg(target_os = "linux")]
+    pub fn release_idle_module() {
+        let module = MODULE.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(lib) = module {
+            drop(lib);
+            drop(TrimAfterUnload);
+        }
+    }
+
     pub fn open(s: &Settings, tracks: &[Track], wid: Option<u64>) -> Result<Self, String> {
         Self::open_at(s, tracks, wid, 0.)
     }

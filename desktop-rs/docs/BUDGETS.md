@@ -106,3 +106,7 @@ awk -f benchmarks/budget.awk window.csv
 ```
 
 La segunda orden devuelve 0 bajo el objetivo, 1 al alcanzarlo o superarlo y 2 ante una serie incompleta o incorrecta. Para medir en Windows, benchmarks/memory.ps1 incluye PeakWorkingSet64 acumulado desde el arranque. No comparar el total con la memoria privada de Task Manager. El ensayo de componentes sin ventana tampoco mide el reproductor.
+
+En Linux, la interfaz Nano da 15 segundos de margen tras cerrar el cliente. Si no arrancó otro vídeo, suelta la referencia al módulo dinámico y pide a glibc que devuelva páginas libres. La caché de EGL se conserva. Solo se programa una reactivación al vencer el plazo, sin mantener un temporizador periódico. No se intenta descargar bibliotecas requeridas por un cliente activo.
+
+Para probar también la liberación y la reapertura en Linux, añadir NP_REST_EVERY=3 a la orden de window.sh. Después de cada tercer cierre el ensayo deja pasar 17 segundos, añade una muestra a rest.csv en el directorio temporal y verifica que libmpv ya no figure en los mapas del proceso. Las demás muestras siguen en el CSV principal, con la misma comprobación de colores al reproducir.

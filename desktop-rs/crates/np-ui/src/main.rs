@@ -85,6 +85,8 @@ struct App {
     start: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
     player: Option<np_player::Player>,
+    #[cfg(all(feature = "mpv", target_os = "linux"))]
+    release_module_at: Option<std::time::Instant>,
     #[cfg(feature = "mpv")]
     player_snapshot: Option<player::State>,
     #[cfg(feature = "mpv")]
@@ -199,6 +201,8 @@ impl App {
             start,
             #[cfg(feature = "mpv")]
             player: None,
+            #[cfg(all(feature = "mpv", target_os = "linux"))]
+            release_module_at: None,
             #[cfg(feature = "mpv")]
             player_snapshot: None,
             #[cfg(feature = "mpv")]
@@ -1000,6 +1004,8 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(all(feature = "mpv", target_os = "linux"))]
+        let was_playing = self.player.is_some();
 
         self.cache.drain(&ctx);
         self.check_timer(&ctx);
@@ -1148,6 +1154,26 @@ impl eframe::App for App {
             self.visible_pages = [None, None];
         }
         self.cache.finish_frame();
+        #[cfg(all(feature = "mpv", target_os = "linux"))]
+        {
+            // Keep rapid playlist transitions warm. Once idle, release the
+            // cached module with one delayed repaint, never a polling loop.
+            if self.player.is_some() {
+                self.release_module_at = None;
+            } else if was_playing && self.s.nano() {
+                let grace = std::time::Duration::from_secs(15);
+                self.release_module_at = Some(std::time::Instant::now() + grace);
+                ctx.request_repaint_after(grace);
+            } else if let Some(deadline) = self.release_module_at {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    self.release_module_at = None;
+                    np_player::Player::release_idle_module();
+                } else {
+                    ctx.request_repaint_after(remaining);
+                }
+            }
+        }
         if let Some(start) = self.start.take() {
             eprintln!("Primer cuadro UI listo {:?}", start.elapsed());
         }
