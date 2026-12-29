@@ -816,7 +816,7 @@ impl Pool {
     pub fn for_profile(instance: String, nano: bool) -> std::io::Result<Self> {
         let workers = if nano { 1 } else { 2 };
         let feed_limit = if nano { 8 } else { FEED_LIMIT };
-        let (tx, rx) = mpsc::sync_channel::<Job>(8);
+        let (tx, rx) = mpsc::sync_channel::<Job>(if nano { 2 } else { 8 });
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..workers {
             let rx = rx.clone();
