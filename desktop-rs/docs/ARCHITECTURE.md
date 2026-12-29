@@ -1,42 +1,114 @@
-# Diseño previsto
+# Arquitectura de VoltTube
 
-CLI y UI comparten modelos y ajustes de np-core. El extractor usa HTTP bloqueante en un pool acotado. La UI recibe resultados por eventos. libmpv mantiene las superficies de vídeo en GPU y egui dibuja controles con glow.
+Este documento describe la implementación presente en `desktop-rs/`, no una arquitectura futura idealizada.
 
-## Compatibilidad Android
+## Vista general
 
-Referencia da0f329, app/schemas/org.schabi.newpipe.database.AppDatabase/9.json.
-subscriptions.uid enlaza con feed_group.uid por feed_group_subscription_join.
-playlist_stream_join une playlists y streams por uid en orden join_index.
-stream_history.stream_id apunta a streams.uid y conserva access_date y repeat_count.
-remote_playlists es independiente. Preservar las demás tablas y la identidad Room.
-BackupFileLocator requiere newpipe.db en la raíz del ZIP. NewPipeDatabase consolida WAL antes de copiar. Validar en copia temporal antes de sustituir datos.
+La aplicación se divide en componentes con responsabilidades diferenciadas:
 
-## Escritorio
+| Componente | Responsabilidad |
+|---|---|
+| `np-core` | Modelos, ajustes, normalización de perfiles, rutas portables y métricas. |
+| `np-extractor` | Solicitudes HTTP, exploración de contenido, extracción de pistas y mapeo de respuestas. |
+| `np-db` | Biblioteca SQLite, historial, progreso, feed cache y respaldos compatibles con Room. |
+| `np-player` | Selección de pistas y puente opcional a libmpv API 2. |
+| `np-ui` | Interfaz egui/eframe, navegación, miniaturas, controles y ciclo de vida de la sesión. |
+| `np-cli` | Acceso por línea de comandos a búsqueda, consultas, reproducción y respaldos. |
 
-El reproductor carga libmpv API 2 dinámicamente. Se usa wid con una ventana hija X11 (también XWayland) o Win32 para dejar la presentación en manos de mpv, sin leer fotogramas en Rust ni mezclar estados OpenGL con egui. El controlador y hwdec=auto-safe determinan si la ruta efectiva evita copias. Confirmarlo con diagnóstico y herramientas de GPU.
+La UI y la CLI reutilizan modelos y ajustes. La feature `mpv` incorpora la integración del reproductor; no es necesaria para compilar los componentes de biblioteca y exploración.
 
-El hilo de UI consume eventos de eframe. Las respuestas despiertan la UI con request_repaint. Dos trabajadores de miniaturas comparten una cola de 12 solicitudes y una salida de dos imágenes. La caché de texturas usa bytes RGBA y la de disco fecha de modificación. Los límites excluyen buffers transitorios y sobrecarga del driver.
+## Flujo de una consulta
 
-## Persistencia y recursos
+1. La UI o la CLI recibe una acción, como búsqueda, consulta de vídeo o apertura de canal.
+2. `np-extractor` selecciona la ruta de proveedor según los ajustes y, en la CLI, la variable `NP_INSTANCE` si existe.
+3. Se realiza la solicitud HTTP mediante `ureq` con TLS basado en Rustls.
+4. Las respuestas se convierten a modelos propios, como `StreamInfo`, `ChannelInfo` y `Track`.
+5. La UI recibe el resultado y actualiza la vista. El trabajo de red no se debe ejecutar como trabajo de dibujo.
+6. Si corresponde, los metadatos y el historial se guardan en SQLite.
 
-Los respaldos 2–8 se migran en una copia temporal mediante la secuencia SQL de Migrations.kt antes de validar Room 9 y copiar con la API backup. Los esquemas de prueba se leen del checkout Android sin modificarlo. Las versiones futuras se rechazan. La caché del feed usa un archivo aparte y conserva la última actualización manual, hasta 32 canales y diez elementos por canal. No mezclar proveedores en el mismo directorio de datos. El cliente es solo para YouTube, directo o a través de Invidious.
+El extractor utiliza solicitudes bloqueantes fuera del hilo de dibujo. El trabajo de feed y miniaturas tiene colas y trabajadores acotados. Los resultados notifican a la interfaz para solicitar un nuevo repintado.
 
-SQLite usa 512 KiB como objetivo de caché por conexión principal, temporales en archivo y mmap desactivado. QuickJS se crea por operación con 24 MiB y 200 ms. Las texturas se reducen a 320×180 y se conservan como TextureHandle. La interfaz usa las fuentes integradas de egui y Open Sans Bold para títulos.
+## Proveedores y extracción
 
-## Reproducción
+El cliente está orientado a YouTube. El modo híbrido usa datos públicos de YouTube para búsqueda y navegación y puede utilizar Invidious para resolver pistas o consultar funciones auxiliares, como comentarios y listas remotas. La lógica de selección y fallback está en el código del extractor.
 
-Usar XWayland con DISPLAY en Wayland. No hay backend de vídeo Wayland puro. Los controles se sitúan encima del rectángulo hijo escalado con pixels_per_point. El reproductor se inicializa bajo demanda y reutiliza el contexto de vídeo para cambios directos compatibles. Las pistas de audio externas o los cambios de modo pueden necesitar otra apertura. Los eventos de mpv despiertan la UI y durante reproducción se guarda periódicamente la posición. Reintentos de red a 1, 2 y 4 segundos con el último tiempo conocido. El retorno al punto exacto depende de la búsqueda en el servidor. Linux permite consultar vainfo desde Ajustes. Windows aprende la capacidad de D3D11VA observando hwdec-current durante la reproducción. La detección positiva de AV1 habilita su preferencia. El botón de Windows borra la caché para volver a aprender al reproducir.
+El archivo `extractors/youtube.js` aporta las funciones `payload` y `mapResponse`. Debe declarar `globalThis.apiVersion = 1`. El extractor lo puede cargar desde el directorio `extractors/` junto al ejecutable; si no existe una copia externa, se usa la versión embebida. El archivo externo se vuelve a leer para las operaciones que lo necesitan.
 
-La UI aplica la posición guardada antes de abrir cada vídeo y reinicia el punto inicial al elegir otro. Ante un fallo definitivo intenta una pista alternativa compatible una vez si está disponible. El historial y la cola usan la instancia seleccionada actualmente.
+El motor QuickJS aplica límites de memoria según el tamaño de entrada y un límite de ejecución de 200 ms. Las entradas tienen límites de tamaño y el resultado se valida como JSON antes de convertirse en modelos Rust. Un script externo es código ejecutable: solo debe usarse uno cuya procedencia y contenido se hayan revisado.
 
-## Modo híbrido
+La ruta de respaldo basada en YouTube lee datos JSON públicos presentes en la página del vídeo. No evalúa los scripts de la página ni implementa descifrado de firmas. Las respuestas y formatos cambian con el proveedor; una extracción correcta hoy no garantiza compatibilidad futura.
 
-La ruta por defecto mantiene búsquedas, canales y feed en YouTube. Solo la resolución de pistas y las solicitudes explícitas de comentarios o playlists van a Invidious. El proceso conserva un agente HTTP perezoso con un máximo de tres conexiones ociosas, una por servidor. Las consultas individuales se ejecutan en un único trabajador temporal. Solo el feed necesita el pool de dos trabajadores. La preferencia de servidor se valida contra la lista integrada y se escribe únicamente al cambiar después de observar avance de time-pos. No se guardan enlaces de reproducción en el archivo de preferencia.
+## Reproducción y salida de vídeo
 
-La cuadrícula virtualiza las filas visibles. El tamaño de textura se calcula de modo que 60 imágenes RGBA quepan en el presupuesto elegido, incluso con 1 MiB. Las miniaturas se recortan al centro en GPU mediante coordenadas UV. El contador de disco se inicializa al abrir la aplicación y se actualiza al escribir. En el límite se purga un lote del 5 % para evitar recorrer el directorio en cada descarga. El diagnóstico consulta el contador sin bloquear la interfaz. El presupuesto presupone una sola instancia por directorio.
+`np-player` enlaza libmpv API 2 mediante carga dinámica. No necesita enlazar contra una biblioteca de importación de mpv para compilar los bindings, pero sí necesita encontrar la biblioteca correcta en ejecución:
 
-La cola admite 256 videos. Al llenarse rechaza adiciones manuales y conserva la selección. Abrir un video nuevo desplaza el elemento más antiguo. Los saltos se confirman al abrir el video.
+- Linux: `libmpv.so.2`.
+- Windows x64: `libmpv-2.dll`.
 
-Los cambios de pausa, volumen, silencio, velocidad y duración se reciben mediante mpv_observe_property. El reloj actualiza la interfaz cada 500 ms al reproducir en primer plano y cada 2 s en las demás vistas. En pausa no se programa un temporizador de reproducción. Al finalizar se libera el reproductor.
+La UI utiliza egui/eframe con Glow. La salida de vídeo se entrega a una ventana nativa hija mediante el identificador de ventana de mpv (`wid`): X11/XWayland en Linux y Win32 en Windows. Rust no descarga los cuadros de vídeo para volver a dibujarlos dentro de egui. Los controles se dibujan como interfaz y se alinean con el área de vídeo.
 
-Las etiquetas de audio se interpretan según [xtags.proto](https://github.com/TeamNewPipe/NewPipeExtractor/blob/dev/extractor/src/main/proto/youtube/video/xtags.proto) y [YoutubeParsingHelper](https://github.com/TeamNewPipe/NewPipeExtractor/blob/dev/extractor/src/main/java/org/schabi/newpipe/extractor/services/youtube/YoutubeParsingHelper.java). Se usa el par acont del metadato, no el idioma de interfaz ni la marca audioIsDefault. [YouTube documenta la selección por idioma preferido](https://support.google.com/youtube/answer/13339776?hl=es). Las entradas de Invidious conservan audioTrack y xtags cuando se reciben. El enlace con libmpv comprueba las pistas del contenedor al recibir FILE_LOADED.
+La selección de pistas considera resolución, bitrate, codec, preferencia de codec y capacidades de hardware detectadas. La configuración de mpv usa `hwdec=auto-safe`, pero eso es una solicitud, no evidencia de que una GPU esté decodificando. Para demostrarlo se debe consultar `hwdec-current` durante la reproducción y contrastarlo con herramientas del sistema.
+
+El reproductor se inicializa bajo demanda y se libera al terminar la sesión. Se observan propiedades de mpv para actualizar pausa, volumen, silencio, velocidad y duración. Algunos cambios de pista o de modo requieren volver a abrir el medio. La reanudación depende de que la fuente admita búsqueda.
+
+En Linux se requiere X11 o XWayland. No hay salida de vídeo Wayland pura en esta rama. En Wayland, la variable `DISPLAY` debe apuntar a XWayland.
+
+## Biblioteca y compatibilidad Room
+
+La base local es `newpipe.db`. El código valida la identidad de esquema y la versión Room 9 antes de utilizarla. El esquema de referencia procede de NewPipe para Android, en el commit documentado en el código y los esquemas incluidos en el repositorio.
+
+Las tablas relevantes incluyen:
+
+- Suscripciones y grupos.
+- Playlists locales y sus elementos ordenados.
+- Streams e historial.
+- Estado de progreso.
+
+La UI consulta solo los elementos del servicio YouTube (`service_id=0`) en las listas compatibles. Las suscripciones se guardan localmente; no se escriben en una cuenta remota.
+
+### Importación
+
+El ZIP debe contener `newpipe.db` en la raíz. El importador:
+
+1. Comprueba que el archivo exista y que su tamaño descomprimido no supere 512 MiB.
+2. Extrae a un archivo temporal.
+3. Acepta Room 2 a 9; las versiones 2 a 8 pasan por migraciones SQL.
+4. Valida versión, identidad, integridad y claves externas.
+5. Copia la base validada al destino.
+
+Las versiones futuras o los archivos inválidos se rechazan. La copia no sustituye las preferencias, miniaturas ni otros archivos del escritorio. Cierra la aplicación y guarda una copia de la base actual antes de importar.
+
+### Exportación
+
+La exportación toma una instantánea SQLite coherente y crea un ZIP nuevo con `newpipe.db`. No sobrescribe un archivo de respaldo existente. No exporta `settings.json`, `feed-cache.sqlite`, miniaturas ni ajustes de Android.
+
+## Archivos y directorio de datos
+
+Los archivos se resuelven respecto al directorio de trabajo. Si junto al ejecutable existe un archivo vacío llamado `portable`, `np-core` cambia el directorio de trabajo a la carpeta del ejecutable. De este modo, los datos quedan junto al paquete.
+
+| Ruta | Función |
+|---|---|
+| `settings.json` | Ajustes y selección de perfil. |
+| `newpipe.db` | Base de biblioteca y progreso. |
+| `feed-cache.sqlite` | Último feed guardado. |
+| `thumbnails/` | Caché de miniaturas. |
+| `playback-server.txt` | Preferencia recordada del servidor de reproducción. |
+| `extractors/youtube.js` | Script externo opcional del extractor. |
+
+No ejecutes dos instancias sobre el mismo directorio de datos. No mezcles bibliotecas de instalaciones distintas sin hacer antes un respaldo.
+
+## Presupuestos y concurrencia
+
+Los límites se aplican a componentes concretos: cola de miniaturas, textura, caché en disco, pool de feed, memoria y tiempo de QuickJS y buffers de demuxer. No son un límite de memoria total del proceso.
+
+La cuadrícula virtualiza filas. La caché de miniaturas separa la copia en disco de la textura residente. El perfil Nano reduce tamaños y trabajadores y puede descartar cargas fuera de pantalla. Las peticiones de red que ya comenzaron pueden seguir hasta completar o alcanzar el timeout.
+
+La biblioteca SQLite limita su caché principal, usa temporales en archivo y desactiva mmap. El guardado de ajustes utiliza un archivo temporal y una sustitución para evitar dejar un JSON parcialmente escrito.
+
+Los detalles, mediciones y límites están en [BUDGETS.md](BUDGETS.md).
+
+## Compilación y dependencias
+
+El workspace usa Cargo y Rust Edition 2024. La interfaz se compila con eframe y Glow; la extracción usa ureq/Rustls y QuickJS; SQLite se compila mediante rusqlite con la opción bundled; libmpv se carga dinámicamente y es una dependencia de ejecución opcional.
+
+Linux necesita bibliotecas del sistema para X11, GL y libmpv. Windows necesita una DLL x64 de libmpv y sus dependencias. Consulta [DEPENDENCIES.md](DEPENDENCIES.md) y [empaquetado Windows](../packaging/windows/README.md).
