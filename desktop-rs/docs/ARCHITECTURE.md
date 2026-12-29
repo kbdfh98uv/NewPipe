@@ -105,7 +105,7 @@ No ejecutes dos instancias sobre el mismo directorio de datos. No mezcles biblio
 
 Los límites se aplican a componentes concretos: cola de miniaturas, textura, caché en disco, pool de feed, memoria y tiempo de QuickJS y buffers de demuxer. No son un límite de memoria total del proceso.
 
-La cuadrícula virtualiza filas. La caché de miniaturas separa la copia en disco de la textura residente. El perfil Nano reduce tamaños y trabajadores y puede descartar cargas fuera de pantalla. Las peticiones de red que ya comenzaron pueden seguir hasta completar o alcanzar el timeout.
+La cuadrícula y la cola de reproducción virtualizan filas: la cola admite 256 elementos, pero solo dibuja los visibles dentro de un panel de altura acotada. La caché de miniaturas separa la copia en disco de la textura residente. El perfil Nano reduce tamaños y trabajadores y puede descartar cargas fuera de pantalla. Las peticiones de red que ya comenzaron pueden seguir hasta completar o alcanzar el timeout.
 
 La biblioteca SQLite limita su caché principal, usa temporales en archivo y desactiva mmap. El guardado de ajustes utiliza un archivo temporal y una sustitución para evitar dejar un JSON parcialmente escrito.
 

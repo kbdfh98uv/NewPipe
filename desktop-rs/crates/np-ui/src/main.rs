@@ -815,23 +815,24 @@ impl App {
             let height = ui.spacing().interact_size.y.max(
                 ui.text_style_height(&egui::TextStyle::Button) + 2. * ui.spacing().button_padding.y,
             );
-            for i in 0..self.queue.len() {
-                let size = egui::vec2(ui.available_width(), height);
-                if !ui.is_rect_visible(egui::Rect::from_min_size(ui.next_widget_position(), size)) {
-                    ui.allocate_space(size);
-                    continue;
-                }
-                if ui
-                    .add(
-                        egui::Button::new(&self.queue[i])
-                            .truncate()
-                            .min_size(egui::vec2(0., height)),
-                    )
-                    .clicked()
-                {
-                    self.jump(ui.ctx(), i)
-                }
-            }
+            let count = self.queue.len();
+            egui::ScrollArea::vertical()
+                .id_salt("playback-queue")
+                .max_height(240.)
+                .show_rows(ui, height, count, |ui, visible| {
+                    for i in visible {
+                        if ui
+                            .add(
+                                egui::Button::new(&self.queue[i])
+                                    .truncate()
+                                    .min_size(egui::vec2(0., height)),
+                            )
+                            .clicked()
+                        {
+                            self.jump(ui.ctx(), i);
+                        }
+                    }
+                });
         }
         let lists = if subs {
             [("Canales", List::Subscriptions), ("Grupos", List::Groups)]
