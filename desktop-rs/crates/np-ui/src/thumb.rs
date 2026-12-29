@@ -90,35 +90,69 @@ fn thumbnail_urls_require_http_schemes_and_a_size_limit() {
     assert!(!supported_thumbnail_url("file:///tmp/thumb.jpg"));
     assert!(!supported_thumbnail_url(&"x".repeat(MAX_THUMB_URL_LEN + 1)));
 }
-fn prune(limit: u64) -> u64 {
-    let mut files = Vec::new();
-    let mut total: u64 = 0;
-    for e in fs::read_dir(DIR).into_iter().flatten().flatten() {
-        let path = e.path();
-        if path.extension().is_some_and(|s| s == "npthumb")
-            && let Ok(m) = e.metadata()
-        {
-            files.push((
-                m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                m.len(),
-                path,
-            ));
-            total = total.saturating_add(m.len())
+fn disk_entries() -> impl Iterator<Item = (fs::DirEntry, fs::Metadata)> {
+    fs::read_dir(DIR)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            if Path::new(&e.file_name())
+                .extension()
+                .is_none_or(|s| s != "npthumb")
+            {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            meta.is_file().then_some((e, meta))
+        })
+}
+
+fn disk_usage() -> u64 {
+    disk_entries().fold(0u64, |sum, (_, meta)| sum.saturating_add(meta.len()))
+}
+
+// Normal startup needs only the total. Build a bounded list of deletion
+// candidates only on overflow. Compare modification times before allocating
+// paths, and rescan only when a whole batch did not free enough space.
+fn prune(limit: u64, mut total: u64) -> u64 {
+    const BATCH: usize = 512;
+    while total > limit {
+        let mut oldest = std::collections::BinaryHeap::with_capacity(BATCH);
+        for (entry, meta) in disk_entries() {
+            let time = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            if oldest.len() == BATCH {
+                if let Some((last, _, _)) = oldest.peek()
+                    && *last <= time
+                {
+                    continue;
+                }
+                oldest.pop();
+            }
+            oldest.push((time, meta.len(), entry.path()));
         }
-    }
-    if total <= limit {
-        return total;
-    }
-    files.sort_unstable();
-    for (_, n, path) in files {
-        if total <= limit {
+        let before = total;
+        for (_, len, path) in oldest.into_sorted_vec() {
+            if fs::remove_file(path).is_ok() {
+                total = total.saturating_sub(len);
+                if total <= limit {
+                    return total;
+                }
+            }
+        }
+        if total == before {
             break;
-        }
-        if fs::remove_file(path).is_ok() {
-            total = total.saturating_sub(n)
         }
     }
     total
+}
+fn initial_usage(limit: u64) -> u64 {
+    if limit == 0 {
+        // With disk caching disabled there is no need to order deletions.
+        return disk_entries()
+            .filter(|(entry, _)| fs::remove_file(entry.path()).is_err())
+            .fold(0u64, |sum, (_, meta)| sum.saturating_add(meta.len()));
+    }
+    prune(limit, disk_usage())
 }
 // Even at the smallest setting a full search page fits without evicting
 // its own visible tiles and scheduling another decode on every repaint.
@@ -279,13 +313,13 @@ fn store(path: &Path, bytes: &[u8], lock: &Mutex<u64>, max: u64) {
     };
     if *used > max - length {
         // Evict a batch to amortize directory scans at capacity.
-        *used = prune((max - length).min(max * 95 / 100));
+        *used = prune((max - length).min(max * 95 / 100), *used);
     }
     if *used <= max - length {
         if fs::write(path, bytes).is_ok() {
             *used += length;
         } else {
-            *used = prune(max);
+            *used = initial_usage(max);
         }
     }
 }
@@ -388,7 +422,7 @@ impl Cache {
                         if disk > 0 {
                             let _ = fs::create_dir_all(DIR);
                         }
-                        Mutex::new(prune(disk))
+                        Mutex::new(initial_usage(disk))
                     });
                     let mut scratch = Vec::new();
                     loop {
