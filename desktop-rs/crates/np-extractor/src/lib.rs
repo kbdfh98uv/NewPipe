@@ -1,4 +1,5 @@
 mod audio;
+mod catalog;
 mod discovery;
 mod extras;
 use np_core::{ChannelInfo, StreamInfo, Track};
@@ -741,18 +742,11 @@ pub fn browse(base: &str, cmd: &str, arg: &str) -> Result<(Page, String), String
         }
         return Ok((browse_direct(agent(), cmd, endpoint, arg)?, String::new()));
     }
-    let v = providers(agent(), base, cmd, arg, true)?;
-    let active = v["instance"]
-        .as_str()
-        .or_else(|| v.get(0)?.get("instance")?.as_str())
-        .unwrap_or(base)
-        .to_owned();
-    let page = if cmd == "channel" {
-        Page::Channel(serde_json::from_value(v).map_err(|e| e.to_string())?)
-    } else {
-        Page::Rows(serde_json::from_value(v).map_err(|e| e.to_string())?)
-    };
-    Ok((page, active))
+    let (cmd, page) = paged_command(cmd);
+    try_servers(base, |url| {
+        let req = api_request(agent(), url, cmd, arg, page)?;
+        Ok((catalog::page(req, cmd, arg)?, url.to_owned()))
+    })
 }
 
 fn browse_direct(
@@ -803,11 +797,7 @@ fn feed_rows(base: &str, id: &str) -> Reply {
         return serde_json::to_value(rows).map_err(|e| e.to_string());
     }
     try_servers(base, |url| {
-        let v = api_response(agent(), url, "channel", id, 1, false)?;
-        if let Some(error) = v["error"].as_str() {
-            return Err(error.to_owned());
-        }
-        api_rows(&v["latestVideos"], FEED_ROWS)
+        catalog::feed(api_request(agent(), url, "channel", id, 1)?)
     })
 }
 type Reply = Result<V, String>;
@@ -1138,9 +1128,13 @@ fn media_sources() {
     .unwrap();
     assert_eq!(m["tracks"].as_array().unwrap().len(), 2);
 }
-fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str, metadata: bool) -> Reply {
+fn paged_command(cmd: &str) -> (&str, u32) {
     let (cmd, p) = cmd.split_once(':').unwrap_or((cmd, "1"));
     let page = p.parse::<u32>().unwrap_or(1).clamp(1, 1000);
+    (cmd, page)
+}
+fn providers(a: &ureq::Agent, bases: &str, cmd: &str, arg: &str, metadata: bool) -> Reply {
+    let (cmd, page) = paged_command(cmd);
     try_servers(bases, |url| {
         let mut v = invidious(a, url, cmd, arg, page, metadata)?;
         if v.is_object() {
