@@ -1,112 +1,137 @@
-# Objetivos potato pendientes de medición
+# Presupuestos y benchmarks
 
-- Inicio en frío hasta primer cuadro inferior a 1 s.
-- Tras cargar miniaturas, medir RSS inferior a 60 MiB (ideal 50) y CPU cercana a cero durante 60 s sin entrada.
-- LRU de texturas 16 MiB, disco 100 MiB, dos trabajadores y tamaño máximo 320×180.
-- 1080p con VA-API o D3D11VA sin lectura de cuadros por CPU. Demuxer 20 MiB por delante y 8 MiB por detrás. Registrar el decodificador efectivo.
+La eficiencia de VoltTube se evalúa por separado para interfaz, extracción, biblioteca, reproductor y proceso completo. Una caché pequeña no garantiza un proceso pequeño: también existen memoria del runtime, bibliotecas compartidas, ventanas, controladores, buffers de decodificación y memoria de GPU.
 
-## Comparación en Xvfb y Mesa
+**No se promete 1 MiB de RAM, 0 % de CPU ni 0 % de GPU.** Esos valores no describen de forma útil una aplicación gráfica con reproducción de vídeo. El objetivo es limitar trabajo innecesario, medirlo y poder repetir las pruebas.
 
-Mismo escritorio virtual de 1024×768, ventana 800×600, procesos nuevos y directorios de datos vacíos. Servidor local compatible con Invidious con imágenes JPEG distintas por URL. Buscar un resultado, después veinte incluyendo el anterior y recorrer la lista completa. Leer VmRSS y VmHWM de /proc/PID/status tras cargar la caché. Para la ventana visible se midió desde el lanzamiento hasta xdotool search --sync --onlyvisible. Una ejecución por versión, sin purgar la caché del sistema.
+## Perfiles disponibles
 
-| Medida | 8336f39 | Fase 12 |
+Los perfiles ajustan varios presupuestos; no son límites duros de memoria total.
+
+| Perfil | Límite inicial de resolución | Caché de texturas | Demuxer delante / detrás |
+|---|---:|---:|---:|
+| Nano | 360p | 4 MiB | 4 / 1 MiB |
+| Potato | 480p | 8 MiB | 16 / 8 MiB |
+| Normal | 720p | 16 MiB | 20 / 8 MiB |
+
+El límite de resolución afecta a las pistas explícitas. Un manifiesto adaptativo puede seleccionar otra calidad a través de libmpv. La selección manual puede tener reglas distintas de la automática. Los buffers de demuxer pueden multiplicarse si se utilizan pistas separadas de audio y vídeo.
+
+Nano también reduce tamaño de miniaturas, concurrencia y actividad de caché. El perfil puede ajustar límites dinámicamente según la memoria que informa el sistema. Los valores de perfil no incluyen la memoria de vídeo, el servidor de ventanas ni otros procesos.
+
+## Evidencia disponible
+
+Las cifras siguientes proceden de ejecuciones diferentes. No deben compararse como si fueran una única prueba.
+
+### Interfaz bajo Xvfb/Mesa
+
+Configuración documentada: escritorio virtual de 1024×768, ventana 800×600, procesos nuevos, directorios de datos vacíos, servidor local compatible con Invidious y miniaturas JPEG distintas. Se midió una ejecución por versión, sin vaciar la caché del sistema operativo.
+
+| Medida | Revisión 8336f39 | Fase 12 |
 |---|---:|---:|
 | Ventana visible | 506 ms | 508 ms |
-| Primer cuadro preparado, NP_TIMING=1 | sin instrumentar | 73 ms |
+| Primer cuadro preparado con `NP_TIMING=1` | No instrumentado | 73 ms |
 | RSS con una miniatura | 79,0 MiB | 78,7 MiB |
-| RSS con veinte | 86,5 MiB | 81,6 MiB |
+| RSS con veinte miniaturas | 86,5 MiB | 81,6 MiB |
 | Pico observado hasta veinte | 86,5 MiB | 81,6 MiB |
-| np-cli, bytes | 4 619 272 | 4 690 824 |
-| np-ui, bytes | 9 531 120 | 9 884 144 |
+| Tamaño de `np-cli` | 4 619 272 bytes | 4 690 824 bytes |
+| Tamaño de `np-ui` | 9 531 120 bytes | 9 884 144 bytes |
 
-El tiempo de preparación excluye presentación y espera del compositor. No se midió con caché del SO fría. RSS supera el objetivo. No extrapolar a una GPU física.
+El tiempo de primer cuadro preparado excluye presentación y espera del compositor. RSS supera el objetivo histórico de 60 MiB de esa prueba. Xvfb y Mesa por software no representan una GPU física y no permiten concluir nada sobre decodificación por hardware.
 
-### Estrés de desarrollo
+### Ciclos headless de libmpv
 
-Con una URL local H.264 de 20 segundos, desde un directorio de prueba, ejecutar el ejemplo stress con --features mpv y NP_TEST_HEADLESS=1. Realiza 20 ciclos de reproducción, 400 llamadas a QuickJS y 400 escrituras y consultas de historial. Requiere /proc en Linux. El perfil de prueba desactiva hwdec y usa audio nulo. En las primeras pruebas crear y destruir el cliente cada vez creció de 80,3 a 383,9 MiB. La prueba posterior de controles con salida persistente dio 145,0, 157,2 y 157,8 MiB en ciclos 1, 10 y 20. Cambiaron las condiciones de salida, por lo que no se puede atribuir todo el ahorro a una optimización. No demuestra ausencia de fugas. Falta estrés largo de pistas adaptativas que recrean el cliente.
+Una prueba antigua creó y destruyó el cliente repetidamente y pasó de 80,3 a 383,9 MiB. Una prueba posterior con una salida persistente registró 145,0, 157,2 y 157,8 MiB en los ciclos 1, 10 y 20. Las condiciones de salida cambiaron; no se puede atribuir todo el cambio a una sola optimización ni afirmar que no existan fugas.
 
-En una prueba separada de UI con 241 miniaturas únicas se registraron 78,2, 87,5 y 94,7 MiB al cargar 1, 121 y 241. El aumento incluye texturas residentes. La prueba unitaria de expulsión introduce 500 texturas en una caché de una entrada.
+Estas pruebas utilizan `NP_TEST_HEADLESS=1`, que activa audio nulo y desactiva la decodificación por hardware. No representan la reproducción normal en una GPU real.
 
-## Nano · primera iteración
+### Nano: comparación de un ensayo de reproductor aislado
 
-Las cifras anteriores corresponden a versiones históricas. Los valores actuales están en README.md. Se mantiene el objetivo de 60 MiB de RSS al navegar y 150 MiB a 360p en el equipo físico de referencia.
+Una ejecución separada comparó el cliente inicial y el perfil Nano, midiendo RSS después de cada ciclo de reproducción. Se usó Linux, Xvfb, Mesa por software, audio nulo, libmpv API 2 y archivos locales 360p H.264/AAC. No se midió la interfaz egui completa.
 
-Medición Linux con Xvfb, Mesa por software, audio nulo, libmpv API 2, compilación de desarrollo y archivos locales 360p H.264 y AAC separados. Se crea y destruye el reproductor por ciclo. Se mide RSS después de destruirlo, sin interfaz egui. Se comparó e17b8df con Nano de 3c412f3. La espera de 700 ms en el segundo caso admite extensión si todavía no cargó el video.
-
-| RSS en MiB | Ciclo 1 | Ciclo 10 | Ciclo 30 |
+| RSS | Ciclo 1 | Ciclo 10 | Ciclo 30 |
 |---|---:|---:|---:|
-| Inicial | 109,4 | 325,4 | 481,1 |
-| Nano | 57,7 | 75,3 | 77,1 |
+| Configuración inicial | 109,4 MiB | 325,4 MiB | 481,1 MiB |
+| Nano | 57,7 MiB | 75,3 MiB | 77,1 MiB |
 
-Una ejecución por variante. En un ensayo intermedio con malloc_trim y sin limitar arenas el ciclo 30 terminó en 174,2 MiB. Nano limita a dos las arenas de glibc si el usuario no fijó MALLOC_ARENA_MAX. Windows no usa estas funciones. El cambio de RSS no demuestra ausencia de fugas ni se puede extrapolar al reproductor completo.
+Hubo una ejecución por variante. Los datos no prueban ausencia de fugas ni son una medición del consumo total de VoltTube durante una sesión de escritorio.
 
-Para repetir, compilar con cargo build --locked -p np-cli --features mpv --example stress. Ejecutar desde un directorio de prueba, con DISPLAY válido, rutas absolutas y material local propio de al menos cinco segundos. Omitir el segundo archivo para probar reutilización del reproductor. El ejemplo escribe stress.db en el directorio de trabajo.
+### Miniaturas y UI sintética
 
-```sh
-NP_TEST_HEADLESS=1 NP_STRESS_NANO=1 "$BIN/stress" "$VIDEO" "$AUDIO"
-bash benchmarks/memory.sh "$PID" 60 > memoria.csv
-```
+En una prueba separada con 241 miniaturas únicas, se registraron 78,2 MiB con una miniatura, 87,5 MiB con 121 y 94,7 MiB con 241. El crecimiento incluye texturas residentes.
 
-El segundo comando se ejecuta desde desktop-rs con el PID de la interfaz. La CPU se estima por intervalos de un segundo y el intercambio de páginas es acumulado de todo el sistema. Comparar ventana, controlador y secuencia equivalentes. Registrar RSS, PSS y memoria privada por separado. En un equipo de 1 GB probar una hora sin paginación sostenida, al menos 100 MiB disponibles, menos de 1 % de cuadros perdidos en archivo local y menos de 10 MiB de crecimiento privado entre ciclos 10 y 30. Repetir con aceleración real y sin NP_TEST_HEADLESS.
+El banco `np-ui --bench-ui` dibuja cuadros de egui con datos sintéticos. No realiza consultas de red, no reproduce vídeo y no mide la GPU. Sus artefactos sirven para comparar componentes de UI y asignadores, no para afirmar el coste de una sesión completa.
 
-## Banco de pruebas de VoltTube
+## Objetivos, no garantías
 
-Desde desktop-rs, usar una compilación idéntica en cada comparación. En Linux hacen falta libmpv.so.2, ffmpeg con libx264, X11 o Xvfb y un controlador GL. Los vídeos sintéticos y el audio silencioso se generan fuera de la aplicación.
+| Objetivo de ingeniería | Cómo comprobarlo |
+|---|---|
+| Inicio frío razonable | Medir desde proceso nuevo hasta ventana visible y primer cuadro presentado, por separado. |
+| CPU baja en reposo | Medir varios intervalos después de cargar la vista; no inferirlo solo porque la UI no programe un temporizador. |
+| Memoria estable | Registrar RSS, PSS, memoria privada y memoria de GPU durante sesiones largas. |
+| Cachés acotadas | Verificar los límites de texturas, disco, miniaturas y demuxer por separado. |
+| Vídeo acelerado | Confirmar `hwdec-current`, cuadros descartados y el motor de vídeo del sistema. |
+| Compatibilidad con equipos modestos | Repetir las mismas pruebas en hardware físico y anotar sistema, RAM, GPU, driver y resolución. |
+
+Existe un criterio experimental de pico de 100 MiB para el perfil Nano en una prueba controlada. No es una garantía universal ni un límite impuesto al espacio de direcciones; la RAM de GPU y el servidor de ventanas se analizan por separado.
+
+## Reproducir los benchmarks
+
+Ejecuta los comandos desde `desktop-rs/` y usa la misma compilación, perfil, ventana, secuencia y fuente de medios en cada comparación.
+
+### Banco sintético de interfaz
+
+Linux:
 
 ```sh
 NP_METRICS=1 NP_BENCH_PROFILE=nano target/release/np-ui --bench-ui
-xvfb-run -a -s '-screen 0 1024x600x24' benchmarks/playback.sh | tee playback.log
-benchmarks/memory.sh "$PID" 60 > idle.csv
-benchmarks/graphics.sh "$PID"
 ```
 
-En Windows ejecutar desde PowerShell con el PID de np-ui.
+Windows PowerShell:
 
 ```powershell
 $env:NP_METRICS='1'
 $env:NP_BENCH_PROFILE='nano'
-.\np-ui.exe --bench-ui
-.\benchmarks\memory.ps1 -ProcessId (Get-Process np-ui).Id -Seconds 60 | Export-Csv idle.csv -NoTypeInformation
+.\target\release\np-ui.exe --bench-ui
 ```
 
-Los artefactos metrics de Actions contienen instantáneas acumuladas por fase en tres perfiles, con 90 cuadros alternando 1024×600 y 1366×768. El ensayo usa egui sin ventana, sin red y sin GPU. Las diferencias incluyen el asignador, la carga de bibliotecas y el trabajo diferido. Los bytes de textura de egui representan tamaño lógico. GPU dedicada, memoria compartida y RSS pueden solaparse. Datos ausentes indican que el controlador o el sistema no informan el contador.
+### Memoria y CPU de un proceso
 
-playback.sh mide avance, descartes y hwdec-current durante diez segundos a cada resolución y compara 30 ciclos con y sin reutilización de mpv. NP_CYCLES=90 prolonga ambos ensayos. Se alternan dos rutas de audio externas y se verifica la ruta cargada. La alerta requiere crecimiento privado superior a 10 MiB desde el ciclo 10 y cuatro medias crecientes de cinco muestras al final. Repetir aislado y revisar Private_Dirty en Linux si cambió el número de procesos que comparten bibliotecas. Una alerta requiere investigación. Un resultado estable no descarta fugas pequeñas.
+Linux:
 
-En la primera ejecución con dos procesadores lógicos o menos se mantiene 480p incluso con mucha RAM, salvo que corresponda Nano. Los ajustes guardados tienen prioridad. En Nano el atlas empieza con un ancho máximo de 2048, las miniaturas pendientes fuera de pantalla se cancelan entre etapas y el demuxer anticipa seis segundos. Durante la reproducción en primer plano, con menos de 256, 128 o 64 MiB disponibles, la caché de texturas se recorta a 2, 1 o 0 MiB respectivamente. Una petición de red ya iniciada puede tardar hasta el timeout. El perfil de VA-API se consulta fuera del hilo gráfico en Linux. En Windows se aprende del decodificador que comunica mpv durante la reproducción. Confirmar siempre hwdec-current y los cuadros descartados en el equipo real.
+```sh
+bash benchmarks/memory.sh PID 60 > memory.csv
+```
 
-Para JPEG grandes, el decodificador zune-jpeg ya incluido por image usa la menor escala IDCT nativa que cubra el recuadro. Un JPEG de 1280×720 se convierte a RGB de 160×90 en Nano, 43 200 bytes de salida frente a 2 764 800 bytes de RGB completo. Es una comparación del búfer de salida, no de la memoria total del decodificador. En JPEG incompatibles, PNG y WebP sigue vigente el camino limitado de image. La cancelación se comprueba también entre lecturas de hasta 16 KiB.
+Windows:
 
-## Aperturas repetidas y salida de vídeo
+```powershell
+.\benchmarks\memory.ps1 -ProcessId PID -Seconds 60 | Export-Csv memory.csv -NoTypeInformation
+```
 
-En Linux con DISPLAY, Nano solicita OpenGL si libEGL está disponible. La interfaz ya usa OpenGL. Se mantiene el despachador EGL cargado porque descargarlo y volverlo a cargar interrumpió la imagen al undécimo vídeo con Mesa en Xvfb. NP_MPV_AUTO_GPU=1 conserva la elección automática de mpv. No se impone este cambio a Windows ni a los otros perfiles. En Nano con glibc se limita el número de arenas a una y el umbral mmap a 128 KiB si el usuario no fijó las variables correspondientes. En modo solo audio de Nano los límites de caché son 2 MiB por delante y hasta 1 MiB por detrás.
+En Windows, `PeakWorkingSet64` es acumulado desde el inicio. No lo compares directamente con la memoria privada de Task Manager. En Linux, registra RSS, PSS y memoria privada por separado.
 
-El cliente de mpv se destruye al terminar. En Linux, a partir de la segunda apertura se conserva una referencia al módulo dinámico. Esto aumenta el RSS tras el segundo cierre porque quedan mapeadas bibliotecas. Su finalidad es evitar acumulación de memoria privada por cargas y descargas sucesivas. Las páginas limpias de archivos se pueden recuperar bajo presión. No se mantiene el decodificador ni una ventana de mpv en segundo plano. La presencia de libmpv en maps ya no indica por sí misma que haya reproducción activa.
+### Reproducción repetida
 
-Prueba de la ventana X11 desde desktop-rs, con Xvfb, ImageMagick, ffmpeg con libx264, xdotool, util-linux y libmpv API 2.
+Las pruebas de `benchmarks/playback.sh` y `benchmarks/window.sh` requieren herramientas del sistema, libmpv y archivos locales de prueba. Usa medios propios o generados para la prueba. `NP_TEST_HEADLESS=1` es útil para aislar rutas de software, pero desactiva hardware decoding y audio real.
 
 ```sh
 cargo build --locked -p np-ui --features mpv
-CORES=0,1 NP_CYCLES=75 benchmarks/window.sh target/debug/np-ui >window.csv
-```
-
-Ajustar CORES según la afinidad disponible u omitirlo. El script rechaza la modalidad portable para proteger la biblioteca, crea una base temporal, sirve datos sintéticos por loopback y simula clics en una pantalla de 1024×600 con escala 1. Examina los colores del patrón central para detectar vídeo negro y comprueba que al cerrar vuelva la cantidad inicial de hilos. Guarda el CSV en la salida estándar y escribe la ubicación de las muestras adicionales en stderr. El límite de datos de 640 MiB del proceso no equivale a una máquina de 1 GB. Comparar crecimiento tras calentamiento con las demás aplicaciones gráficas cerradas. Private_Dirty es más útil que las páginas privadas totales cuando otros procesos comparten bibliotecas.
-
-## Nano y objetivo de 100 MiB
-
-El criterio es un pico del proceso completo inferior a 102400 KiB, incluyendo páginas compartidas. No se limita artificialmente el espacio de direcciones ni se fuerza al SO a paginar la aplicación. La RAM de la GPU y el servidor gráfico se deben investigar aparte. No hay garantía universal de cumplimiento.
-
-Nano nuevo a 360p usa 4 MiB delante y 1 detrás por demuxer, un hilo de decodificación por software y dos superficies de reserva para hwdec. Los topes por demuxer pueden multiplicarse al usar audio externo. Los perfiles existentes conservan el tamaño de caché elegido. Para aplicar los nuevos valores a uno existente, seleccionar de nuevo Nano y guardar. En conexiones irregulares puede convenir aumentar el búfer. El reproductor descarta las otras miniaturas de búsqueda y deja sus copias de disco disponibles.
-
-Con un np-ui fuera del directorio portable, ejecutar desde desktop-rs:
-
-```bash
-NP_CYCLES=30 bash benchmarks/window.sh /ruta/a/np-ui > window.csv
+NP_CYCLES=30 bash benchmarks/window.sh target/debug/np-ui > window.csv
 awk -f benchmarks/budget.awk window.csv
 ```
 
-La segunda orden devuelve 0 bajo el objetivo, 1 al alcanzarlo o superarlo y 2 ante una serie incompleta o incorrecta. Para medir en Windows, benchmarks/memory.ps1 incluye PeakWorkingSet64 acumulado desde el arranque. No comparar el total con la memoria privada de Task Manager. El ensayo de componentes sin ventana tampoco mide el reproductor.
+El script de ventana utiliza Xvfb, ImageMagick, FFmpeg con libx264, xdotool y util-linux. Puede comprobar patrones de vídeo, creación y cierre de ventanas e hilos; no representa una sesión de usuario normal. El límite de datos de proceso configurado por la prueba tampoco equivale a una máquina con esa cantidad de RAM física.
 
-En Linux, la interfaz Nano da 15 segundos de margen tras cerrar el cliente. Si no arrancó otro vídeo, suelta la referencia al módulo dinámico y pide a glibc que devuelva páginas libres. La caché de EGL se conserva. Solo se programa una reactivación al vencer el plazo, sin mantener un temporizador periódico. No se intenta descargar bibliotecas requeridas por un cliente activo.
+### Confirmar hardware decoding
 
-Para probar también la liberación y la reapertura en Linux, añadir NP_REST_EVERY=3 a la orden de window.sh. Después de cada tercer cierre el ensayo deja pasar 17 segundos, añade una muestra a rest.csv en el directorio temporal y verifica que libmpv ya no figure en los mapas del proceso. Las demás muestras siguen en el CSV principal, con la misma comprobación de colores al reproducir.
+Durante una reproducción normal, consulta el diagnóstico de mpv y confirma `hwdec-current`. En Linux, `vainfo` ayuda a conocer lo que expone VA-API; en Windows hay que confirmar D3D11VA en el reproductor y contrastarlo con herramientas del sistema. Un perfil guardado o `hwdec=auto-safe` no demuestra por sí mismo que el vídeo se esté decodificando en la GPU.
+
+## Cómo interpretar una posible fuga
+
+RSS puede aumentar por bibliotecas compartidas, cachés, asignadores y páginas que el sistema puede recuperar. Para investigar una fuga se debe observar crecimiento de memoria privada después del calentamiento, repetir ciclos idénticos, separar mapas de memoria y controlar el número de procesos que comparten bibliotecas.
+
+Un resultado estable durante treinta ciclos reduce incertidumbre, pero no demuestra que no existan fugas pequeñas o dependientes de otro proveedor. Repetir también con manifiestos adaptativos, pistas de audio externas y sesiones prolongadas.
+
+## Conclusión
+
+Los datos disponibles muestran mejoras en algunas pruebas aisladas y también muestran que ciertas metas todavía no se cumplen o no están medidas. La documentación no debe convertir una medición puntual en una promesa universal. Toda nueva cifra debería incluir revisión de código, plataforma, perfil, carga, duración, métrica y si se usó hardware real o un entorno sintético.
