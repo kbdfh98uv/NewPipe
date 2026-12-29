@@ -18,6 +18,17 @@ enum Content {
 }
 type Reply = Result<(Content, String), String>;
 
+struct LoadJob {
+    instance: String,
+    cmd: String,
+    arg: String,
+    automatic: bool,
+    nano: bool,
+    alternate: bool,
+    ctx: Context,
+    reply: mpsc::Sender<Reply>,
+}
+
 fn load_content(instance: String, cmd: &str, arg: &str, automatic: bool, nano: bool) -> Reply {
     if cmd == "info" {
         let (item, server) = np_extractor::playback_item(&instance, arg, automatic)?;
@@ -163,6 +174,7 @@ struct App {
     status: String,
     items: Vec<StreamInfo>,
     pending: Option<(String, mpsc::Receiver<Reply>)>,
+    loader: mpsc::Sender<LoadJob>,
     full: bool,
     controls: controls::Controls,
 }
@@ -216,6 +228,42 @@ impl App {
         db: Db,
         start: Option<std::time::Instant>,
     ) -> std::io::Result<Self> {
+        let (loader, jobs) = mpsc::channel::<LoadJob>();
+        drop(
+            std::thread::Builder::new()
+                .name("volt-loader".into())
+                .stack_size(1024 * 1024)
+                .spawn(move || {
+                    while let Ok(job) = jobs.recv() {
+                        let LoadJob {
+                            instance,
+                            cmd,
+                            arg,
+                            automatic,
+                            nano,
+                            alternate,
+                            ctx,
+                            reply,
+                        } = job;
+                        let loaded = std::panic::catch_unwind(
+                            std::panic::AssertUnwindSafe(|| {
+                                load_content(instance, &cmd, &arg, automatic, nano)
+                            }),
+                        )
+                        .unwrap_or_else(|_| {
+                            Err("Error interno al cargar el contenido".to_owned())
+                        });
+                        let _ = reply.send(loaded.map_err(|error| {
+                            if alternate && !automatic {
+                                format!("Invidious · {error}")
+                            } else {
+                                error
+                            }
+                        }));
+                        ctx.request_repaint();
+                    }
+                })?,
+        );
         Ok(Self {
             diagnostics: Default::default(),
             sized: false,
@@ -289,6 +337,7 @@ impl App {
             status: String::new(),
             items: vec![],
             pending: None,
+            loader,
             full: false,
             controls: Default::default(),
         })
@@ -592,24 +641,20 @@ impl App {
         let nano = self.s.nano();
         let automatic =
             self.s.instance.trim().is_empty() && !self.s.direct_experimental && cmd == "info";
-        let cmd = cmd.to_owned();
-        let worker = std::thread::Builder::new()
-            .stack_size(1024 * 1024)
-            .spawn(move || {
-                let r = load_content(instance, &cmd, &arg, automatic, nano);
-                let _ = tx.send(r.map_err(|e| {
-                    if alternate && !automatic {
-                        format!("Invidious · {e}")
-                    } else {
-                        e
-                    }
-                }));
-                ctx.request_repaint();
-            });
-        if let Err(e) = worker {
+        let job = LoadJob {
+            instance,
+            cmd: cmd.to_owned(),
+            arg,
+            automatic,
+            nano,
+            alternate,
+            ctx,
+            reply: tx,
+        };
+        if let Err(error) = self.loader.send(job) {
             self.pending = None;
             self.failed = true;
-            self.status = e.to_string()
+            self.status = error.to_string();
         }
     }
     fn receive(&mut self, frame: &eframe::Frame) -> Result<(), String> {
