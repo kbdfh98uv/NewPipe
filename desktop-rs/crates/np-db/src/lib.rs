@@ -99,7 +99,8 @@ impl Db {
         // desktop library's stable sort orders once per database.
         c.execute_batch(
             "CREATE INDEX IF NOT EXISTS np_desktop_subscriptions_order ON subscriptions(service_id,name);
-             CREATE INDEX IF NOT EXISTS np_desktop_playlists_order ON playlists(display_index);",
+             CREATE INDEX IF NOT EXISTS np_desktop_playlists_order ON playlists(display_index);
+             CREATE INDEX IF NOT EXISTS np_desktop_history_order ON stream_history(access_date DESC,stream_id);",
         )?;
         Ok(Self {
             connection: c,

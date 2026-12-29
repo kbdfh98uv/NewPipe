@@ -68,7 +68,7 @@ Las tablas relevantes incluyen:
 
 La UI consulta solo los elementos del servicio YouTube (`service_id=0`) en las listas compatibles. Las suscripciones se guardan localmente; no se escriben en una cuenta remota.
 
-El escritorio crea dos índices auxiliares después de validar Room v9: `(service_id, name)` para el listado ordenado de suscripciones y `(display_index)` para el orden de playlists. Se administran fuera de `v9.sql`, por lo que no alteran `user_version` ni `identity_hash` del esquema móvil.
+El escritorio crea tres índices auxiliares después de validar Room v9: `(service_id, name)` para suscripciones, `(display_index)` para playlists y `(access_date DESC, stream_id)` para el historial reciente. El último evita ordenar todo el historial para mostrar su ventana de 500 entradas. Se administran fuera de `v9.sql`, por lo que no alteran `user_version` ni `identity_hash` del esquema móvil.
 
 ### Importación
 
