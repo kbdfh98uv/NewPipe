@@ -51,12 +51,11 @@ struct Thread {
     error: Option<String>,
     visible: bool,
 }
-fn token(v: &Value) -> String {
-    v["continuation"]
-        .as_str()
-        .filter(|t| t.len() <= 16384)
-        .unwrap_or_default()
-        .into()
+fn token(v: &mut Value) -> String {
+    match v.get_mut("continuation").map(Value::take) {
+        Some(Value::String(t)) if t.len() <= 16384 => t,
+        _ => String::new(),
+    }
 }
 fn parse(v: &Value) -> Result<Vec<Entry>, String> {
     let page = serde_json::from_value::<np_extractor::DiscussionPage>(v.clone())
@@ -67,7 +66,7 @@ fn parse(v: &Value) -> Result<Vec<Entry>, String> {
 fn entries(items: Vec<np_extractor::CommentFields>) -> Vec<Entry> {
     items
         .into_iter()
-        .filter_map(|x| {
+        .filter_map(|mut x| {
             let Value::String(mut text) = x.content else {
                 return None;
             };
@@ -96,7 +95,7 @@ fn entries(items: Vec<np_extractor::CommentFields>) -> Vec<Entry> {
                     Value::String(id) => id,
                     _ => String::new(),
                 },
-                token: token(&x.replies),
+                token: token(&mut x.replies),
                 author: x
                     .author
                     .as_str()

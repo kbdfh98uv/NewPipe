@@ -909,10 +909,13 @@ pub fn discussion(bases: &str, id: &str) -> Result<(DiscussionPage, String), Str
     })
 }
 pub fn replies(base: &str, id: &str, token: &str) -> Reply {
-    serde_json::to_value(discussion_replies(base, id, token)?).map_err(|e| e.to_string())
+    read_api(reply_request(base, id, token)?, "comments", false)
 }
 /// Continuations belong to the server that returned the parent thread.
 pub fn discussion_replies(base: &str, id: &str, token: &str) -> Result<DiscussionPage, String> {
+    read_discussion(reply_request(base, id, token)?)
+}
+fn reply_request(base: &str, id: &str, token: &str) -> Result<ApiRequest, String> {
     if id.is_empty()
         || !id
             .bytes()
@@ -924,7 +927,7 @@ pub fn discussion_replies(base: &str, id: &str, token: &str) -> Result<Discussio
         return Err("Hilo no disponible".into());
     }
     let req = api_request(agent(), base, "comments", id, 1)?.query("continuation", token);
-    read_discussion(req)
+    Ok(req)
 }
 // The UI only needs playback fields. Invidious can also send large arrays of
 // recommendations and HTML descriptions. Skip these in the streaming reader.
@@ -966,8 +969,8 @@ impl<'de> serde::Deserialize<'de> for PlaybackFields {
 }
 // Skip nested HTML, avatars and unrelated channel metadata before creating a JSON tree.
 #[derive(serde::Deserialize, serde::Serialize)]
-pub struct DiscussionPage {
-    pub comments: Vec<CommentFields>,
+pub struct DiscussionPage<Rows = Vec<CommentFields>> {
+    pub comments: Rows,
     #[serde(default)]
     pub continuation: V,
 }
@@ -990,8 +993,18 @@ fn compact_thread_keeps_replies() {
     assert_eq!(row["replies"]["continuation"], "x");
     assert!(row.get("contentHtml").is_none());
 }
+impl catalog::Row for CommentFields {
+    fn visible(&self) -> bool {
+        self.content.as_str().is_some_and(|s| !s.trim().is_empty())
+    }
+}
+
 fn read_discussion(req: ApiRequest) -> Result<DiscussionPage, String> {
-    read_body(req, 2 << 20)
+    let page: DiscussionPage<catalog::Limited<CommentFields, 50>> = read_body(req, 2 << 20)?;
+    Ok(DiscussionPage {
+        comments: page.comments.0,
+        continuation: page.continuation,
+    })
 }
 
 fn read_body<T: serde::de::DeserializeOwned>(req: ApiRequest, limit: u64) -> Result<T, String> {
@@ -1017,7 +1030,8 @@ fn read_body<T: serde::de::DeserializeOwned>(req: ApiRequest, limit: u64) -> Res
 }
 fn read_api(req: ApiRequest, cmd: &str, metadata: bool) -> Reply {
     match cmd {
-        "comments" => serde_json::to_value(read_discussion(req)?).map_err(|e| e.to_string()),
+        "comments" => serde_json::to_value(read_body::<DiscussionPage>(req, 2 << 20)?)
+            .map_err(|e| e.to_string()),
         "info" if !metadata => read_body::<PlaybackFields>(req, 8 << 20).map(|v| v.0),
         "info" => read_body(req, 8 << 20),
         _ => read_body(req, 4 << 20),

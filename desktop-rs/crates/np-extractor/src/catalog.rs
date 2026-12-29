@@ -49,33 +49,44 @@ impl Video {
     }
 }
 
-struct Videos<const N: usize>(Vec<Video>);
+type Videos<const N: usize> = Limited<Video, N>;
 
-impl<'de, const N: usize> Deserialize<'de> for Videos<N> {
+pub(super) trait Row {
+    fn visible(&self) -> bool;
+}
+impl Row for Video {
+    fn visible(&self) -> bool {
+        self.video_id.is_string()
+    }
+}
+
+// Bound retained rows even for responses containing many tiny records.
+// Empty rows do not consume a visible slot.
+pub(super) struct Limited<T, const N: usize>(pub Vec<T>);
+impl<'de, T: Deserialize<'de> + Row, const N: usize> Deserialize<'de> for Limited<T, N> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Rows<const LIMIT: usize>;
-        impl<'de, const LIMIT: usize> Visitor<'de> for Rows<LIMIT> {
-            type Value = Videos<LIMIT>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("lista de videos")
-            }
-            fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self::Value, S::Error> {
-                let mut videos = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(LIMIT));
-                while videos.len() < LIMIT {
-                    let Some(row) = seq.next_element::<Option<Video>>()? else {
-                        return Ok(Videos(videos));
-                    };
-                    if let Some(video) = row
-                        && video.video_id.is_string()
-                    {
-                        videos.push(video);
-                    }
-                }
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(Videos(videos))
+        d.deserialize_seq(Self(Vec::new()))
+    }
+}
+impl<'de, T: Deserialize<'de> + Row, const N: usize> Visitor<'de> for Limited<T, N> {
+    type Value = Self;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("lista de resultados")
+    }
+    fn visit_seq<S: SeqAccess<'de>>(mut self, mut seq: S) -> Result<Self, S::Error> {
+        self.0.reserve(seq.size_hint().unwrap_or(0).min(N));
+        while self.0.len() < N {
+            let Some(row) = seq.next_element::<Option<T>>()? else {
+                return Ok(self);
+            };
+            if let Some(row) = row
+                && row.visible()
+            {
+                self.0.push(row);
             }
         }
-        d.deserialize_seq(Rows::<N>)
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(self)
     }
 }
 
