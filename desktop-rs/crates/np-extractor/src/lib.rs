@@ -51,15 +51,18 @@ fn duration(v: &V) -> String {
     }
 }
 pub fn videos(v: &V) -> Vec<StreamInfo> {
-    fn visit(v: &V, out: &mut Vec<StreamInfo>) {
-        if out.len() >= 60 {
+    videos_up_to(v, 60)
+}
+fn videos_up_to(v: &V, limit: usize) -> Vec<StreamInfo> {
+    fn visit(v: &V, out: &mut Vec<StreamInfo>, limit: usize) {
+        if out.len() >= limit {
             return;
         }
         match v {
             V::Array(a) => {
                 for item in a {
-                    visit(item, out);
-                    if out.len() >= 60 {
+                    visit(item, out, limit);
+                    if out.len() >= limit {
                         break;
                     }
                 }
@@ -108,8 +111,8 @@ pub fn videos(v: &V) -> Vec<StreamInfo> {
                     }
                 } else {
                     for child in m.values() {
-                        visit(child, out);
-                        if out.len() >= 60 {
+                        visit(child, out, limit);
+                        if out.len() >= limit {
                             break;
                         }
                     }
@@ -119,7 +122,7 @@ pub fn videos(v: &V) -> Vec<StreamInfo> {
         }
     }
     let mut out = vec![];
-    visit(v, &mut out);
+    visit(v, &mut out, limit);
     out
 }
 #[derive(Debug, PartialEq)]
@@ -783,6 +786,25 @@ fn browse_direct(
     endpoint: &str,
     arg: &str,
 ) -> Result<Page, String> {
+    let fields = direct_fields(agent, cmd, endpoint, arg)?;
+    Ok(match cmd {
+        "search" => Page::Rows(videos(&fields.contents)),
+        _ => Page::Channel(channel_fields(arg, &fields.metadata, &fields.contents)),
+    })
+}
+#[derive(serde::Deserialize)]
+struct BrowseFields {
+    #[serde(default)]
+    contents: V,
+    #[serde(default)]
+    metadata: V,
+}
+fn direct_fields(
+    agent: &ureq::Agent,
+    cmd: &str,
+    endpoint: &str,
+    arg: &str,
+) -> Result<BrowseFields, String> {
     let path = script_path()?;
     let body = script("payload", &path, cmd, arg)?;
     let mut response = agent
@@ -797,14 +819,6 @@ fn browse_direct(
         .limit(if cmd == "search" { 4 << 20 } else { 6 << 20 })
         .read_to_string()
         .map_err(|e| e.to_string())?;
-    // Ignore tracking, top-level response context and other unrelated trees.
-    #[derive(serde::Deserialize)]
-    struct BrowseFields {
-        #[serde(default)]
-        contents: V,
-        #[serde(default)]
-        metadata: V,
-    }
     let mapped = run_script("mapResponse", &path, cmd, &raw)?;
     if !mapped.trim_start().starts_with('{') {
         return Err("Esquema de script incompatible".into());
@@ -816,9 +830,23 @@ fn browse_direct(
     if fields.contents.is_null() {
         return Err("Respuesta sin contenido compatible".into());
     }
-    Ok(match cmd {
-        "search" => Page::Rows(videos(&fields.contents)),
-        _ => Page::Channel(channel_fields(arg, &fields.metadata, &fields.contents)),
+    Ok(fields)
+}
+
+const FEED_ROWS: usize = 10;
+// The feed consumes only the first ten videos, never the channel profile.
+fn feed_rows(base: &str, id: &str) -> Reply {
+    if base.is_empty() {
+        let fields = direct_fields(agent(), "channel", "browse", id)?;
+        return serde_json::to_value(videos_up_to(&fields.contents, FEED_ROWS))
+            .map_err(|e| e.to_string());
+    }
+    try_servers(base, |url| {
+        let v = api_response(agent(), url, "channel", id, 1, false)?;
+        if let Some(error) = v["error"].as_str() {
+            return Err(error.to_owned());
+        }
+        api_rows(&v["latestVideos"], FEED_ROWS)
     })
 }
 type Reply = Result<V, String>;
@@ -848,7 +876,12 @@ impl Pool {
                             Err(_) => break,
                         };
                         let Ok((cmd, arg, reply)) = job else { break };
-                        let _ = reply.send(fetch(&base, &cmd, &arg));
+                        let result = if cmd == "feed-channel" {
+                            feed_rows(&base, &arg)
+                        } else {
+                            fetch(&base, &cmd, &arg)
+                        };
+                        let _ = reply.send(result);
                     }
                 })?;
         }
@@ -1075,6 +1108,10 @@ fn absolute(v: &mut V, base: &str) {
         *v = json!(format!("{}{path}", base.trim_end_matches('/')))
     }
 }
+fn api_rows(list: &V, limit: usize) -> Reply {
+    let items:Vec<_>=list.as_array().ok_or("Lista ausente")?.iter().filter(|x|x["videoId"].is_string()).take(limit).map(|x|json!({"id":x["videoId"],"author":string(&x["author"]),"channel_id":string(&x["authorId"]),"duration":duration(&x["lengthSeconds"]),"detail":string(&x["publishedText"]),"published":x["published"],"title":x["title"],"thumbnail":string(&x["videoThumbnails"][1]["url"]),"tracks":[]})).collect();
+    Ok(V::Array(items))
+}
 fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
     if let Some(e) = v["error"].as_str() {
         return Err(e.into());
@@ -1088,8 +1125,7 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
     } else {
         v
     };
-    let items:Vec<_>=list.as_array().ok_or("Lista ausente")?.iter().filter(|x|x["videoId"].is_string()).take(60).map(|x|json!({"id":x["videoId"],"author":string(&x["author"]),"channel_id":string(&x["authorId"]),"duration":duration(&x["lengthSeconds"]),"detail":string(&x["publishedText"]),"published":x["published"],"title":x["title"],"thumbnail":string(&x["videoThumbnails"][1]["url"]),"tracks":[]})).collect();
-    let rows = V::Array(items);
+    let rows = api_rows(list, 60)?;
     if cmd != "channel" {
         return Ok(rows);
     }
@@ -1229,13 +1265,11 @@ impl Pool {
         for pair in ids.chunks(2) {
             let jobs: Vec<_> = pair
                 .iter()
-                .filter_map(|s| self.submit("channel".into(), s.to_string()).ok())
+                .filter_map(|s| self.submit("feed-channel".into(), s.to_string()).ok())
                 .collect();
             for job in jobs {
-                if let Ok(Ok(mut v)) = job.recv()
-                    && let Some(rows) = v.get_mut("videos").and_then(V::as_array_mut)
-                {
-                    channels.push(rows.drain(..rows.len().min(10)).collect());
+                if let Ok(Ok(V::Array(rows))) = job.recv() {
+                    channels.push(rows);
                 }
             }
         }
