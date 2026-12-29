@@ -161,6 +161,32 @@ impl Db {
         Ok(())
     }
 }
+fn backup_connection(c: &Connection) -> Result<()> {
+    c.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
+    c.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA cache_size=-512; PRAGMA mmap_size=0; PRAGMA temp_store=FILE;")?;
+    Ok(())
+}
+
+// Step the snapshot without sleeping on successful page copies. Only actual
+// lock contention backs off, bounded by the existing SQLite timeout.
+fn copy_snapshot(src: &Connection, dst: &mut Connection) -> Result<()> {
+    use rusqlite::backup::{Backup, StepResult};
+    let backup = Backup::new(src, dst)?;
+    let mut last_progress = std::time::Instant::now();
+    loop {
+        match backup.step(128)? {
+            StepResult::Done => return Ok(()),
+            StepResult::More => last_progress = std::time::Instant::now(),
+            StepResult::Busy | StepResult::Locked
+                if last_progress.elapsed() < SQLITE_BUSY_TIMEOUT =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => return Err("La base de datos está ocupada. Volvé a intentarlo.".into()),
+        }
+    }
+}
+
 pub fn import(zip: &Path, path: &Path) -> Result<()> {
     if path.exists() && zip.canonicalize()? == path.canonicalize()? {
         return Err("Destino idéntico al archivo".into());
@@ -171,34 +197,27 @@ pub fn import(zip: &Path, path: &Path) -> Result<()> {
         .map_err(|_| BackupError::Corrupt)?;
     let mut tmp = NamedTempFile::new_in(parent_dir(path))?;
     let limit = 512 << 20;
-    if io::copy(&mut entry.take(limit + 1), &mut tmp)? > limit {
+    if entry.size() > limit || io::copy(&mut entry.take(limit + 1), &mut tmp)? > limit {
         return Err("DB >512 MiB".into());
     }
+    drop(archive);
     let mut src = Connection::open(tmp.path()).map_err(|_| BackupError::Corrupt)?;
-    src.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
+    backup_connection(&src).map_err(|_| BackupError::Corrupt)?;
     migrate(&mut src)?;
-    src.execute_batch("PRAGMA trusted_schema=OFF")?;
-    validate(&src).map_err(|_| BackupError::Corrupt)?;
     let mut dst = Connection::open(path)?;
-    dst.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
-    rusqlite::backup::Backup::new(&src, &mut dst)?.run_to_completion(
-        256,
-        std::time::Duration::from_millis(10),
-        None,
-    )?;
-    Ok(())
+    backup_connection(&dst)?;
+    copy_snapshot(&src, &mut dst)
 }
 pub fn export(path: &Path, out: &Path) -> Result<()> {
-    let src = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    src.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
-    validate(&src).map_err(|_| BackupError::Corrupt)?;
-
     let snapshot = NamedTempFile::new()?;
-    src.backup(
-        "main",
-        snapshot.path(),
-        None::<fn(rusqlite::backup::Progress)>,
-    )?;
+    {
+        let src = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        backup_connection(&src)?;
+        validate(&src).map_err(|_| BackupError::Corrupt)?;
+        let mut dst = Connection::open(snapshot.path())?;
+        backup_connection(&dst)?;
+        copy_snapshot(&src, &mut dst)?;
+    }
 
     // Build the archive beside its destination, then publish it in one rename.
     // A failed write never leaves a partial backup at the user-visible path.
@@ -302,6 +321,7 @@ fn migrate(c: &mut Connection) -> Result<()> {
         return Err(BackupError::Version(v).into());
     }
     if v == 9 {
+        validate(c).map_err(|_| BackupError::Corrupt)?;
         return Ok(());
     }
     c.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=OFF;")?;
@@ -313,7 +333,7 @@ fn migrate(c: &mut Connection) -> Result<()> {
         t.execute_batch(sql)?;
     }
     t.execute_batch(include_str!("v9.sql"))?;
-    validate(&t)?;
+    validate(&t).map_err(|_| BackupError::Corrupt)?;
     t.commit()?;
     Ok(())
 }
