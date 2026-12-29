@@ -37,6 +37,7 @@ struct Choices {
     caption: Option<usize>,
     translation: Option<usize>,
     native_audio: Option<String>,
+    native_menu: NativeMenu,
     native_sub: Option<String>,
     native_video: Option<String>,
     last_card: Option<usize>,
@@ -253,10 +254,27 @@ impl Controls {
         }
     }
 }
+#[derive(Default)]
+struct NativeMenu {
+    kind: &'static str,
+    rows: Vec<(String, String, bool)>,
+}
+
+#[cfg(feature = "mpv")]
+impl NativeMenu {
+    fn rows(&mut self, p: &np_player::Player, kind: &'static str) -> &[(String, String, bool)] {
+        if p.take_tracks_changed() || self.kind != kind {
+            self.kind = kind;
+            self.rows = native_tracks(p, kind);
+        }
+        &self.rows
+    }
+}
+
 #[cfg(feature = "mpv")]
 fn native_tracks(p: &np_player::Player, kind: &str) -> Vec<(String, String, bool)> {
     let n = p
-        .property("track-list/count")
+        .property_cstr(c"track-list/count")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0);
     (0..n.min(128))
@@ -755,17 +773,17 @@ impl App {
                     }
                 }
                 if count == 0 {
-                    let tracks = native_tracks(p, if video { "video" } else { "audio" });
+                    let tracks = v.native_menu.rows(p, if video { "video" } else { "audio" });
                     if tracks.len() < 2 {
                         ui.weak("El proveedor no ofrece más pistas.");
                     }
                     for (id, label, selected) in tracks {
-                        if row(ui, &label, "", selected) {
-                            p.command(&["set", if video { "vid" } else { "aid" }, &id])?;
+                        if row(ui, label, "", *selected) {
+                            p.command(&["set", if video { "vid" } else { "aid" }, id])?;
                             if video {
-                                v.native_video = Some(id)
+                                v.native_video = Some(id.clone())
                             } else {
-                                v.native_audio = Some(id)
+                                v.native_audio = Some(id.clone())
                             }
                         }
                     }
@@ -813,15 +831,15 @@ impl App {
                         c.page = Some(Translate);
                     }
                     ui.separator();
-                    let native = native_tracks(p, "sub");
+                    let native = v.native_menu.rows(p, "sub");
                     if native.is_empty() && v.item.captions.is_empty() {
                         ui.weak("Este video no ofrece subtítulos.");
                     }
                     for (id, label, _) in native {
                         if label != "NewPipe"
-                            && row(ui, &label, "", v.native_sub.as_ref() == Some(&id))
+                            && row(ui, label, "", v.native_sub.as_ref() == Some(id))
                         {
-                            v.native_sub = Some(id);
+                            v.native_sub = Some(id.clone());
                             v.caption = None;
                             v.translation = None;
                             apply = true;
