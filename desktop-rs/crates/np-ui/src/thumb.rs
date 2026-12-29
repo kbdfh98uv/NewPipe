@@ -13,13 +13,48 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 type Item = (Arc<str>, Option<ColorImage>);
+struct Thumbnail {
+    texture: TextureHandle,
+    aspect: f32,
+    accent: Color32,
+    bytes: usize,
+    used: u64,
+}
+
+// Bound the key/handle overhead even for tiny or transparent placeholders.
+const MAX_TEXTURES: usize = 512;
+#[derive(Default)]
+struct Textures {
+    entries: HashMap<Arc<str>, Thumbnail>,
+    clock: u64,
+}
+impl Textures {
+    fn get(&mut self, url: &str) -> Option<&Thumbnail> {
+        let item = self.entries.get_mut(url)?;
+        self.clock = self.clock.wrapping_add(1);
+        item.used = self.clock;
+        Some(item)
+    }
+
+    fn evict(&mut self) -> Option<usize> {
+        // Scan only on eviction, never when painting a page of cache hits.
+        let key = self
+            .entries
+            .iter()
+            .min_by_key(|(_, item)| item.used)?
+            .0
+            .clone();
+        self.entries.remove(&key).map(|t| t.bytes)
+    }
+}
+
 pub struct Cache {
     tx: mpsc::SyncSender<(Arc<str>, Arc<AtomicBool>)>,
     rx: mpsc::Receiver<Item>,
     pending: HashMap<Arc<str>, (Arc<AtomicBool>, bool)>,
     failed: HashMap<Arc<str>, Instant>,
     failed_order: VecDeque<Arc<str>>,
-    textures: VecDeque<(Arc<str>, TextureHandle, Color32)>,
+    textures: Textures,
     pub bytes: usize,
     cap: usize,
     disk: Arc<OnceLock<Mutex<u64>>>,
@@ -394,11 +429,16 @@ impl Cache {
         self.disk.get()?.try_lock().ok().map(|v| *v)
     }
     pub fn trim_to(&mut self, budget: usize) {
+        if budget == 0 {
+            self.textures.entries.clear();
+            self.bytes = 0;
+            return;
+        }
         while self.bytes > budget {
-            let Some((_, old, _)) = self.textures.pop_front() else {
+            let Some(n) = self.textures.evict() else {
                 break;
             };
-            self.bytes -= old.byte_size();
+            self.bytes -= n;
         }
     }
     // The player only needs the current cover for its ambient tint. Keep
@@ -411,8 +451,9 @@ impl Cache {
             }
         }
         self.textures
-            .retain(|(url, _, _)| Some(url.as_ref()) == cover);
-        self.bytes = self.textures.iter().map(|(_, t, _)| t.byte_size()).sum();
+            .entries
+            .retain(|url, _| Some(url.as_ref()) == cover);
+        self.bytes = self.textures.entries.values().map(|t| t.bytes).sum();
     }
     pub fn finish_frame(&mut self) {
         for (cancel, visible) in self.pending.values_mut() {
@@ -436,7 +477,15 @@ impl Cache {
                 if cost > self.cap {
                     continue;
                 }
+                if let Some(old) = self.textures.entries.remove(&url) {
+                    self.bytes -= old.bytes;
+                }
                 self.trim_to(self.cap - cost);
+                if self.textures.entries.len() >= MAX_TEXTURES
+                    && let Some(n) = self.textures.evict()
+                {
+                    self.bytes -= n;
+                }
                 self.bytes += cost;
                 let accent = img
                     .pixels()
@@ -449,43 +498,40 @@ impl Cache {
                             - rgb.iter().min().copied().unwrap_or_default()
                     })
                     .unwrap_or(Color32::GRAY);
-                self.textures.push_back((
+                let [width, height] = img.resolution();
+                self.textures.clock = self.textures.clock.wrapping_add(1);
+                self.textures.entries.insert(
                     url,
-                    ctx.load_texture("thumb", img, Default::default()),
-                    accent,
-                ));
+                    Thumbnail {
+                        texture: ctx.load_texture("thumb", img, Default::default()),
+                        aspect: width as f32 / height.max(1) as f32,
+                        accent,
+                        bytes: cost,
+                        used: self.textures.clock,
+                    },
+                );
             } else {
                 self.remember_failure(url);
             }
         }
     }
     pub fn accent(&self, url: &str) -> Option<Color32> {
-        self.textures
-            .iter()
-            .rfind(|t| t.0.as_ref() == url)
-            .map(|t| t.2)
+        self.textures.entries.get(url).map(|item| item.accent)
     }
     pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) {
         if !ui.is_rect_visible(rect) || self.cap == 0 || !supported_thumbnail_url(url) {
             return;
         }
-        if let Some(i) = self.textures.iter().rposition(|p| p.0.as_ref() == url) {
-            // Only promote once per visit when multiple passes paint the same tile.
-            let item = &self.textures[i];
-            let ratio = item.1.aspect_ratio() / rect.aspect_ratio();
+        if let Some(item) = self.textures.get(url) {
+            let ratio = item.aspect / rect.aspect_ratio();
             let uv = eframe::egui::Rect::from_center_size(
                 eframe::egui::pos2(0.5, 0.5),
                 eframe::egui::vec2((1. / ratio).min(1.), ratio.min(1.)),
             );
-            eframe::egui::Image::new((item.1.id(), rect.size()))
+            eframe::egui::Image::new((item.texture.id(), rect.size()))
                 .uv(uv)
                 .corner_radius(11)
                 .paint_at(ui, rect);
-            if i + 1 < self.textures.len()
-                && let Some(item) = self.textures.remove(i)
-            {
-                self.textures.push_back(item);
-            }
         } else if let Some((_, visible)) = self.pending.get_mut(url) {
             *visible = true;
         } else if !self.is_failed(url) {
@@ -563,7 +609,7 @@ fn texture_eviction() {
         c.drain(&ctx)
     }
     assert_eq!(c.bytes, 16);
-    assert_eq!(c.textures[0].0.as_ref(), "499");
+    assert!(c.textures.entries.contains_key("499"));
     let ticket = Arc::new(AtomicBool::new(false));
     c.pending.insert("hidden".into(), (ticket.clone(), true));
     c.enter_player(Some("499"));
@@ -572,7 +618,7 @@ fn texture_eviction() {
     c.enter_player(None);
     assert_eq!(c.bytes, 0);
     c.trim_to(0);
-    assert!(c.textures.is_empty() && c.bytes == 0);
+    assert!(c.textures.entries.is_empty() && c.bytes == 0);
 }
 #[test]
 fn failed_urls_expire_and_can_be_retried() {
