@@ -3,7 +3,9 @@
 #![cfg_attr(not(feature = "mpv"), allow(dead_code))]
 use super::App;
 use eframe::egui::*;
-use np_core::{AudioRole, StreamInfo, Track};
+use np_core::StreamInfo;
+#[cfg(feature = "mpv")]
+use np_core::{AudioRole, Track};
 #[cfg(feature = "mpv")]
 use std::time::Duration;
 use std::time::Instant;
@@ -115,37 +117,6 @@ fn subtitle_url(url: &str, lang: Option<&str>) -> String {
         result.push_str(code);
     }
     result
-}
-
-fn manual_tracks(tracks: &[Track], height: Option<u32>, audio: Option<usize>) -> Vec<Track> {
-    tracks
-        .iter()
-        .enumerate()
-        .filter_map(|(i, t)| {
-            if t.mime.starts_with("audio/") {
-                if let Some(selected) = audio {
-                    if i != selected {
-                        return None;
-                    }
-                    let mut selected = t.clone();
-                    // Only this explicitly requested track is eligible. Never label it original.
-                    if selected.role == AudioRole::Alternate {
-                        selected.role = AudioRole::Unknown;
-                    }
-                    return Some(selected);
-                }
-            } else if height.is_some_and(|h| t.height != h)
-                || audio.is_some()
-                    && (t.height == 0
-                        || ["mp4a", "opus", "vorbis"]
-                            .iter()
-                            .any(|k| t.mime.contains(k)))
-            {
-                return None;
-            }
-            Some(t.clone())
-        })
-        .collect()
 }
 
 impl Controls {
@@ -363,13 +334,16 @@ impl App {
     }
     #[cfg(feature = "mpv")]
     fn switch(&mut self, height: Option<u32>, audio: Option<usize>) -> Result<(), String> {
-        let tracks = manual_tracks(&self.controls.choices.item.tracks, height, audio);
+        let tracks = &self.controls.choices.item.tracks;
         let mut settings = self.s.clone();
         if let Some(h) = height {
             settings.height = h;
         }
-        let pair = np_player::select_tracks(&tracks, &settings)
+        let pair = np_player::select_manual(tracks, &settings, height, audio)
             .map_err(|_| "Combinación no disponible. Probá con calidad automática.")?;
+        let selected_height = pair.primary().height;
+        let fallback = (height.is_none() && audio.is_none() && !settings.audio_only)
+            .then(|| pair.primary().url.clone());
         let state = self.player_snapshot.ok_or("No hay reproducción activa")?;
         let pos = self
             .player
@@ -418,9 +392,8 @@ impl App {
         self.retry.position = pos;
         self.deadline = None;
         self.buffering_since = None;
-        self.selected_height = pair.primary().height;
-        self.fallback = (height.is_none() && audio.is_none() && !settings.audio_only)
-            .then(|| pair.primary().url.clone());
+        self.selected_height = selected_height;
+        self.fallback = fallback;
         self.controls.page = None;
         Ok(())
     }
@@ -921,12 +894,14 @@ fn explicit_dub_is_local_and_manual_quality_is_exact() {
         ..Default::default()
     };
     assert_eq!(
-        np_player::select(&manual_tracks(&item.tracks, Some(360), Some(3)), &s).unwrap(),
+        np_player::select_manual(&item.tracks, &s, Some(360), Some(3))
+            .unwrap()
+            .urls(),
         ("lo", Some("alt"))
     );
     assert_eq!(
         np_player::select(&item.tracks, &s).unwrap(),
         ("hi", Some("orig"))
     );
-    assert!(np_player::select(&manual_tracks(&item.tracks, Some(144), None), &s).is_err());
+    assert!(np_player::select_manual(&item.tracks, &s, Some(144), None).is_err());
 }

@@ -229,7 +229,7 @@ impl Player {
                 wait_event,
                 observe,
                 changed: Default::default(),
-                audio_role: std::cell::Cell::new(pair.audio.unwrap_or(pair.primary).role),
+                audio_role: std::cell::Cell::new(pair.role),
                 output: Output::new(wid, s),
                 url: pair.primary.url.clone(),
                 wake: None,
@@ -475,7 +475,7 @@ impl Player {
         self.url = pair.primary.url.clone();
         self.loaded.set(false);
         self.subtitle_result.set(None);
-        self.audio_role.set(pair.audio.unwrap_or(pair.primary).role);
+        self.audio_role.set(pair.role);
         Ok(())
     }
     pub fn resume(&self, pos: f64) -> Result<(), String> {

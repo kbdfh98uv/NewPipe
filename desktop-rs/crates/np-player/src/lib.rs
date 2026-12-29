@@ -1,10 +1,6 @@
 use np_core::{AudioRole, Settings, Track};
 pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a str>), String> {
-    let pair = select_tracks(t, s)?;
-    Ok((
-        pair.primary.url.as_ref(),
-        pair.audio.map(|a| a.url.as_ref()),
-    ))
+    select_tracks(t, s).map(Selection::urls)
 }
 
 /// Borrow both tracks for the entire reload/open decision.
@@ -12,34 +8,68 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
 pub struct Selection<'a> {
     primary: &'a Track,
     audio: Option<&'a Track>,
+    role: AudioRole,
 }
 impl<'a> Selection<'a> {
+    pub fn urls(self) -> (&'a str, Option<&'a str>) {
+        (
+            self.primary.url.as_ref(),
+            self.audio.map(|a| a.url.as_ref()),
+        )
+    }
     pub fn primary(self) -> &'a Track {
         self.primary
     }
 }
 
 pub fn select_tracks<'a>(t: &'a [Track], s: &Settings) -> Result<Selection<'a>, String> {
-    let original = t.iter().any(|a| a.role == AudioRole::Original);
-    let eligible = |a: &Track| {
-        if original {
-            a.role == AudioRole::Original
-        } else {
-            a.role == AudioRole::Unknown
-        }
-    };
+    select_manual(t, s, None, None)
+}
+
+/// Filter borrowed candidates without duplicating track strings or changing
+/// the original audio tags when the user explicitly chooses a dub.
+pub fn select_manual<'a>(
+    t: &'a [Track],
+    s: &Settings,
+    height: Option<u32>,
+    audio_index: Option<usize>,
+) -> Result<Selection<'a>, String> {
     let muxed =
         |v: &Track| v.mime.contains("mp4a") || v.mime.contains("opus") || v.mime.contains("vorbis");
-    let audio = t
-        .iter()
-        .filter(|x| x.mime.starts_with("audio/") && eligible(x))
-        .max_by_key(|x| x.bitrate);
+    let chosen = match audio_index {
+        Some(i) => Some(
+            t.get(i)
+                .filter(|a| a.mime.starts_with("audio/"))
+                .ok_or("Pista de audio no disponible")?,
+        ),
+        None => None,
+    };
+    let visible = |v: &Track| height.is_none_or(|h| v.height == h);
+    let original = chosen.map_or_else(
+        || {
+            t.iter().any(|x| {
+                x.role == AudioRole::Original && (x.mime.starts_with("audio/") || visible(x))
+            })
+        },
+        |a| a.role == AudioRole::Original,
+    );
+    let role = if original {
+        AudioRole::Original
+    } else {
+        AudioRole::Unknown
+    };
+    let audio = chosen.or_else(|| {
+        t.iter()
+            .filter(|a| a.mime.starts_with("audio/") && a.role == role)
+            .max_by_key(|a| a.bitrate)
+    });
     if s.audio_only
         && let Some(a) = audio
     {
         return Ok(Selection {
             primary: a,
             audio: None,
+            role,
         });
     }
     let has = |c: &str| s.hardware.iter().any(|x| x == c);
@@ -48,10 +78,12 @@ pub fn select_tracks<'a>(t: &'a [Track], s: &Settings) -> Result<Selection<'a>, 
     let prefer_vp9 = s.codec == "vp9";
     let video = t
         .iter()
-        .filter(|x| x.height > 0 && x.height <= s.height && x.role != AudioRole::Alternate)
+        .filter(|x| {
+            visible(x) && x.height > 0 && x.height <= s.height && x.role != AudioRole::Alternate
+        })
         .filter(|x| {
             if muxed(x) {
-                eligible(x)
+                chosen.is_none() && x.role == role
             } else {
                 audio.is_some() || !original
             }
@@ -74,14 +106,16 @@ pub fn select_tracks<'a>(t: &'a [Track], s: &Settings) -> Result<Selection<'a>, 
     if let Some(v) = video {
         return Ok(Selection {
             primary: v,
+            role,
             audio: if muxed(v) { None } else { audio },
         });
     }
     t.iter()
-        .find(|x| x.mime.starts_with("application/") && !original)
+        .find(|x| x.mime.starts_with("application/") && !original && chosen.is_none() && visible(x))
         .map(|x| Selection {
             primary: x,
             audio: None,
+            role: x.role,
         })
         .ok_or_else(|| {
             format!(
