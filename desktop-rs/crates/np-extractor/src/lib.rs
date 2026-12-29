@@ -802,7 +802,10 @@ fn feed_rows(base: &str, id: &str) -> Reply {
 }
 type Reply = Result<V, String>;
 type Job = (String, String, mpsc::Sender<Reply>);
-pub struct Pool(mpsc::SyncSender<Job>);
+pub struct Pool {
+    tx: mpsc::SyncSender<Job>,
+    feed_limit: usize,
+}
 impl Pool {
     pub fn new() -> std::io::Result<Self> {
         Self::with_instance(std::env::var("NP_INSTANCE").unwrap_or_default())
@@ -812,6 +815,7 @@ impl Pool {
     }
     pub fn for_profile(instance: String, nano: bool) -> std::io::Result<Self> {
         let workers = if nano { 1 } else { 2 };
+        let feed_limit = if nano { 8 } else { FEED_LIMIT };
         let (tx, rx) = mpsc::sync_channel::<Job>(8);
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..workers {
@@ -819,6 +823,7 @@ impl Pool {
 
             let base = instance.clone();
             thread::Builder::new()
+                .name("np-extractor".into())
                 .stack_size(1024 * 1024)
                 .spawn(move || {
                     loop {
@@ -836,11 +841,11 @@ impl Pool {
                     }
                 })?;
         }
-        Ok(Self(tx))
+        Ok(Self { tx, feed_limit })
     }
     pub fn submit(&self, cmd: String, arg: String) -> Result<mpsc::Receiver<Reply>, String> {
         let (tx, rx) = mpsc::channel();
-        self.0.try_send((cmd, arg, tx)).map_err(|e| e.to_string())?;
+        self.tx.try_send((cmd, arg, tx)).map_err(|e| e.to_string())?;
         Ok(rx)
     }
 }
@@ -1233,7 +1238,7 @@ impl Pool {
         let ids: Vec<_> = ids
             .lines()
             .filter(|s| !s.is_empty())
-            .take(FEED_LIMIT)
+            .take(self.feed_limit)
             .collect();
         for pair in ids.chunks(2) {
             let jobs: Vec<_> = pair

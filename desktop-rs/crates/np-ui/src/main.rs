@@ -40,8 +40,10 @@ fn load_content(instance: String, cmd: &str, arg: &str, automatic: bool, nano: b
                 .map_err(|e| e.to_string())?;
             let v = pool.feed(arg)?;
             drop(pool);
-            np_db::save_feed(&v.to_string()).map_err(|e| e.to_string())?;
-            let rows = serde_json::from_value(v).map_err(|e| e.to_string())?;
+            let rows: Vec<StreamInfo> =
+                serde_json::from_value(v).map_err(|e| e.to_string())?;
+            let cached = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
+            np_db::save_feed(&cached).map_err(|e| e.to_string())?;
             (Page::Rows(rows), instance)
         }
         _ => np_extractor::browse(&instance, cmd, arg)?,
