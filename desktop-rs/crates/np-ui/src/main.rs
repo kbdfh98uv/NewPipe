@@ -334,6 +334,7 @@ impl App {
     fn end_session(&mut self) {
         // Save progress before releasing the native player.
         self.checkpoint_progress();
+        self.cache.leave_player();
         // Keep the queue,
         // visible discussion and session-wide preferences available for replay.
         self.player = None;

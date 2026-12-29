@@ -68,6 +68,7 @@ pub struct Cache {
     cap: usize,
     pressure: Pressure,
     disk: Arc<OnceLock<Mutex<u64>>>,
+    playing: bool,
 }
 const DIR: &str = "thumbnails";
 const FAILURE_TTL: Duration = Duration::from_secs(30);
@@ -489,6 +490,7 @@ impl Cache {
             rx,
             bytes: 0,
             saturated: false,
+            playing: false,
             pending: Default::default(),
             failed: Default::default(),
             failed_order: Default::default(),
@@ -549,6 +551,7 @@ impl Cache {
     // on-disk thumbnails so returning to search does not require the network.
     #[cfg(any(feature = "mpv", test))]
     pub fn enter_player(&mut self, cover: Option<&str>) {
+        self.playing = true;
         for (url, (ticket, _)) in &self.pending {
             if Some(url.as_ref()) != cover {
                 ticket.store(true, Ordering::Relaxed);
@@ -558,6 +561,9 @@ impl Cache {
             .entries
             .retain(|url, _| Some(url.as_ref()) == cover);
         self.bytes = self.textures.entries.values().map(|t| t.bytes).sum();
+    }
+    pub fn leave_player(&mut self) {
+        self.playing = false;
     }
     pub fn finish_frame(&mut self) {
         for (cancel, visible) in self.pending.values_mut() {
@@ -649,7 +655,7 @@ impl Cache {
                 .paint_at(ui, rect);
         } else if let Some((_, visible)) = self.pending.get_mut(url) {
             *visible = true;
-        } else if !self.saturated && !self.is_failed(url) {
+        } else if !self.playing && !self.saturated && !self.is_failed(url) {
             let ticket = Arc::new(AtomicBool::new(false));
             let url: Arc<str> = url.into();
             if self.tx.try_send((url.clone(), ticket.clone())).is_ok() {
@@ -749,6 +755,7 @@ fn failed_urls_expire_and_can_be_retried() {
         tx,
         rx,
         saturated: false,
+        playing: false,
         pending: Default::default(),
         failed: HashMap::from([(
             "https://example.org/image.jpg".into(),
@@ -774,6 +781,7 @@ fn failed_url_cooldown_is_active() {
         tx,
         rx,
         saturated: false,
+        playing: false,
         pending: Default::default(),
         failed: HashMap::from([(
             "https://example.org/image.jpg".into(),
@@ -798,6 +806,7 @@ fn failed_thumbnail_cache_evicts_the_oldest_entry() {
         tx,
         rx,
         saturated: false,
+        playing: false,
         pending: Default::default(),
         failed: HashMap::new(),
         failed_order: VecDeque::new(),
@@ -826,6 +835,7 @@ fn repeated_thumbnail_failure_refreshes_without_duplicates() {
         tx,
         rx,
         saturated: false,
+        playing: false,
         pending: Default::default(),
         failed: HashMap::new(),
         failed_order: VecDeque::new(),
