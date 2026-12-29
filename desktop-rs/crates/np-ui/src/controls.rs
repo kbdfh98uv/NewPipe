@@ -386,8 +386,7 @@ impl App {
                 Err(e) => {
                     self.failed = true;
                     self.status = format!("No se pudo abrir la pista · {e}");
-                    self.controls.page = None;
-                    self.player_snapshot = None;
+                    self.end_session();
                     return Err(e);
                 }
             };

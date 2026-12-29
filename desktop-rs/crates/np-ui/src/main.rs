@@ -309,6 +309,26 @@ impl App {
         }
     }
     #[cfg(feature = "mpv")]
+    fn end_session(&mut self) {
+        // Terminate mpv before destroying its native parent. Keep the queue,
+        // visible discussion and session-wide preferences available for replay.
+        self.player = None;
+        self.surface = None;
+        self.player_snapshot = None;
+        self.player_poll_at = None;
+        self.pressure_check_at = None;
+        self.buffering_since = None;
+        self.deadline = None;
+        self.candidate = None;
+        self.next_servers = None;
+        self.fallback = None;
+        self.controls.new_item(StreamInfo::default());
+        self.diagnostics = Default::default();
+        if !self.comments.open {
+            self.comments = Default::default();
+        }
+    }
+    #[cfg(feature = "mpv")]
     fn events(&mut self, ctx: &Context, frame: &eframe::Frame) {
         if let Some((quiet, rx)) = &self.probe
             && let Ok(v) = rx.try_recv()
@@ -495,22 +515,15 @@ impl App {
                             Err(e) => self.status = e,
                         }
                     }
-                    self.player = None;
-                    self.player_snapshot = None;
+                    self.end_session();
                     self.failed = true;
                     self.status = format!("Error de reproducción {code}")
                 }
             }
             Ok(Some(np_player::Outcome::Ended)) => {
-                self.fallback = None;
-                self.controls.new_item(StreamInfo::default());
                 self.status = "Fin de la reproducción".into();
                 let _ = self.db.progress(&self.current, Some(0));
-                // Release the idle decoder and stop scheduling progress updates.
-                self.player = None;
-                self.player_snapshot = None;
-                self.player_poll_at = None;
-                self.controls.page = None;
+                self.end_session();
                 if self.controls.autoplay && self.next_item().is_some() {
                     self.next(ctx);
                 } else if self.controls.mini.is_some() {
@@ -519,12 +532,7 @@ impl App {
             }
             Ok(Some(np_player::Outcome::Closed)) => {
                 // The mpv core is gone: keep the saved position and do not advance.
-                self.player = None;
-                self.player_snapshot = None;
-                self.player_poll_at = None;
-                self.pressure_check_at = None;
-                self.deadline = None;
-                self.candidate = None;
+                self.end_session();
                 self.status = "Reproductor cerrado".into();
             }
             Err(e) => self.status = e,
@@ -674,6 +682,7 @@ impl App {
     }
     #[cfg(feature = "mpv")]
     fn play(&mut self, frame: &eframe::Frame, item: &StreamInfo) -> Result<(), String> {
+        let pair = np_player::select_tracks(&item.tracks, &self.s)?;
         let wid = if self.s.audio_only {
             None
         } else {
@@ -687,7 +696,6 @@ impl App {
             Ok(milliseconds) => (milliseconds.max(0) as f64 / 1000., None),
             Err(error) => (0., Some(format!("No se pudo leer el progreso: {error}"))),
         };
-        let pair = np_player::select_tracks(&item.tracks, &self.s)?;
         if self.s.nano() {
             let cover = self
                 .items
@@ -703,9 +711,16 @@ impl App {
             });
         if !reused {
             self.player = None;
-            self.player = Some(np_player::Player::open_selected(
-                &self.s, pair, wid, seconds,
-            )?);
+            match np_player::Player::open_selected(&self.s, pair, wid, seconds) {
+                Ok(player) => self.player = Some(player),
+                Err(error) => {
+                    self.end_session();
+                    return Err(error);
+                }
+            }
+            if self.s.audio_only {
+                self.surface = None;
+            }
             if let Some((volume, muted)) = self.controls.sound {
                 self.mpv(&["set", "volume", &volume.to_string()]);
                 self.mpv(&["set", "mute", if muted { "yes" } else { "no" }]);
