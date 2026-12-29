@@ -175,7 +175,7 @@ fn dimensions(mib: u8) -> (u32, u32) {
 const MAX_THUMB_BYTES: usize = 2 << 20;
 const MAX_IMAGE_WIDTH: u32 = 1280;
 const MAX_IMAGE_HEIGHT: u32 = 720;
-const MAX_IMAGE_ALLOC: u64 = 6 << 20;
+const MAX_IMAGE_ALLOC: u64 = 4 << 20;
 
 // Choose the smallest native IDCT that still covers the fitted thumbnail.
 // Other JPEG variants fall back to the same limited decoder as PNG and WebP.
