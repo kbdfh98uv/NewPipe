@@ -14,7 +14,7 @@ Los perfiles ajustan varios presupuestos; no son límites duros de memoria total
 | Potato | 480p | 8 MiB | 16 / 8 MiB |
 | Normal | 720p | 16 MiB | 20 / 8 MiB |
 
-En una instalación nueva, la detección automática elige Nano con hasta 4 GiB de RAM o menos de 768 MiB disponibles. Elige Normal con más de dos núcleos, al menos 7 GiB de RAM y 2 GiB disponibles; en los demás casos usa Potato. Un `settings.json` existente conserva las preferencias guardadas.
+En una instalación nueva, la detección automática elige Nano con hasta 4 GiB de RAM o menos de 768 MiB disponibles. Elige Normal con más de dos núcleos, al menos 7 GiB de RAM y 2 GiB disponibles; en los demás casos usa Potato. Un `settings.json` existente conserva las preferencias guardadas. Nano también limita las texturas de interfaz a 1024 px por lado y abre una ventana de 800 × 450 px.
 
 El límite de resolución afecta a las pistas explícitas. Un manifiesto adaptativo puede seleccionar otra calidad a través de libmpv. La selección manual puede tener reglas distintas de la automática. Los buffers de demuxer pueden multiplicarse si se utilizan pistas separadas de audio y vídeo.
 

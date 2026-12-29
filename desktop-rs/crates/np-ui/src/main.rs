@@ -186,7 +186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             viewport: egui::ViewportBuilder::default()
                 .with_icon(browse::app_icon())
                 .with_inner_size(if s.nano() {
-                    [960., 540.]
+                    [800., 450.]
                 } else {
                     [1152., 780.]
                 })
@@ -1035,10 +1035,10 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
         // egui uses the maximum texture side as the initial glyph atlas
         // width. Avoid allocating a desktop GPU's full 16K width for text.
-        let atlas = if self.s.profile == "normal" {
-            4096
-        } else {
-            2048
+        let atlas = match self.s.profile.as_str() {
+            "normal" => 4096,
+            "nano" => 1024,
+            _ => 2048,
         };
         raw.max_texture_side = Some(raw.max_texture_side.unwrap_or(atlas).min(atlas));
         if !self.sized
