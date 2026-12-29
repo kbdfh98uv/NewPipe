@@ -78,6 +78,12 @@ impl Db {
         }
         c.execute_batch("PRAGMA cache_size=-512;PRAGMA mmap_size=0;PRAGMA temp_store=FILE;PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
         validate(&c)?;
+        // Keep the imported Room v9 schema untouched while indexing the
+        // desktop library's stable sort orders once per database.
+        c.execute_batch(
+            "CREATE INDEX IF NOT EXISTS np_desktop_subscriptions_order ON subscriptions(service_id,name);
+             CREATE INDEX IF NOT EXISTS np_desktop_playlists_order ON playlists(display_index);",
+        )?;
         Ok(Self {
             connection: c,
             list_revision: 0,

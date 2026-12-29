@@ -66,6 +66,8 @@ Las tablas relevantes incluyen:
 
 La UI consulta solo los elementos del servicio YouTube (`service_id=0`) en las listas compatibles. Las suscripciones se guardan localmente; no se escriben en una cuenta remota.
 
+El escritorio crea dos índices auxiliares después de validar Room v9: `(service_id, name)` para el listado ordenado de suscripciones y `(display_index)` para el orden de playlists. Se administran fuera de `v9.sql`, por lo que no alteran `user_version` ni `identity_hash` del esquema móvil.
+
 ### Importación
 
 El ZIP debe contener `newpipe.db` en la raíz. El importador:
