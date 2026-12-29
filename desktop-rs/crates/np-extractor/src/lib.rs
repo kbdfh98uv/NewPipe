@@ -1225,7 +1225,7 @@ fn merge(channels: Vec<Vec<FeedItem>>) -> Vec<FeedItem> {
 }
 #[test]
 fn feed_order() {
-    let ids = |v: Vec<FeedItem>| v.iter().map(|v| v.stream.id.as_str()).collect::<String>();
+    let ids = |v: Vec<FeedItem>| v.iter().map(|v| v.stream.id.as_str()).collect::<Vec<_>>().join("");
     let plain = |id: &str| FeedItem {
         stream: StreamInfo { id: id.into(), ..Default::default() },
         published: None,
