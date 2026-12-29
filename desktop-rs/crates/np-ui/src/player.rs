@@ -30,6 +30,7 @@ enum Icon {
     More,
 }
 
+#[derive(Clone, Copy)]
 enum Action {
     Previous,
     Next,
@@ -46,6 +47,18 @@ enum Action {
     Mini,
     Cinema,
 }
+const ACTION_CAPACITY: usize = 32;
+fn queue_action(
+    actions: &mut [Option<Action>; ACTION_CAPACITY],
+    len: &mut usize,
+    action: Action,
+) {
+    if let Some(slot) = actions.get_mut(*len) {
+        *slot = Some(action);
+        *len += 1;
+    }
+}
+
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct State {
@@ -387,9 +400,10 @@ impl App {
             );
         }
 
-        let mut actions = Vec::new();
+        let mut actions = [None; ACTION_CAPACITY];
+        let mut action_count = 0;
         if let Some(position) = ui.add_enabled_ui(loaded, |ui| seek_bar(ui, &state)).inner {
-            actions.push(Action::SeekTo(position));
+            queue_action(&mut actions, &mut action_count, Action::SeekTo(position));
         }
         ui.horizontal(|ui| {
             if loaded {
@@ -429,13 +443,13 @@ impl App {
             if width >= 565. {
                 ui.add_enabled_ui(self.cursor > 0 && !self.queue.is_empty(), |ui| {
                     if icon_button(ui, Icon::Previous, "Anterior") {
-                        actions.push(Action::Previous);
+                        queue_action(&mut actions, &mut action_count, Action::Previous);
                     }
                 });
             }
             ui.add_enabled_ui(loaded, |ui| {
                 if width >= 800. && icon_button(ui, Icon::Back, "Retroceder 5 s (←)") {
-                    actions.push(Action::Seek(-5.));
+                    queue_action(&mut actions, &mut action_count, Action::Seek(-5.));
                 }
                 let (icon, tip) = if state.paused {
                     (Icon::Play, "Reproducir (espacio)")
@@ -443,15 +457,15 @@ impl App {
                     (Icon::Pause, "Pausar (espacio)")
                 };
                 if button(ui, tip, true, |p, c, color| paint(p, c, icon, color)) {
-                    actions.push(Action::Pause);
+                    queue_action(&mut actions, &mut action_count, Action::Pause);
                 }
                 if width >= 800. && icon_button(ui, Icon::Forward, "Avanzar 5 s (→)") {
-                    actions.push(Action::Seek(5.));
+                    queue_action(&mut actions, &mut action_count, Action::Seek(5.));
                 }
             });
             ui.add_enabled_ui(self.next_item().is_some(), |ui| {
                 if icon_button(ui, Icon::Next, "Siguiente") {
-                    actions.push(Action::Next);
+                    queue_action(&mut actions, &mut action_count, Action::Next);
                 }
             });
             ui.add_enabled_ui(loaded, |ui| {
@@ -461,7 +475,7 @@ impl App {
                     Icon::Volume
                 };
                 if icon_button(ui, icon, "Silencio (M) · volumen (↑ ↓)") {
-                    actions.push(Action::Mute);
+                    queue_action(&mut actions, &mut action_count, Action::Mute);
                 }
                 if wide {
                     let mut volume = state.volume;
@@ -470,7 +484,7 @@ impl App {
                         .add(Slider::new(&mut volume, 0.0..=130.0).show_value(false))
                         .changed()
                     {
-                        actions.push(Action::Volume(volume));
+                        queue_action(&mut actions, &mut action_count, Action::Volume(volume));
                     }
                 }
             });
@@ -481,13 +495,13 @@ impl App {
                     (Icon::Expand, "Pantalla completa (F)")
                 };
                 if icon_button(ui, icon, tip) {
-                    actions.push(Action::Full);
+                    queue_action(&mut actions, &mut action_count, Action::Full);
                 }
                 if icon_button(ui, Icon::Mini, "Minirreproductor (I)") {
-                    actions.push(Action::Mini);
+                    queue_action(&mut actions, &mut action_count, Action::Mini);
                 }
                 if width >= 465. && icon_button(ui, Icon::Cinema, "Modo cine (T)") {
-                    actions.push(Action::Cinema);
+                    queue_action(&mut actions, &mut action_count, Action::Cinema);
                 }
                 if loaded {
                     if icon_button(ui, Icon::Gear, "Configuración") {
@@ -520,10 +534,10 @@ impl App {
                             )
                         })
                     {
-                        actions.push(Action::Audio);
+                        queue_action(&mut actions, &mut action_count, Action::Audio);
                     }
                     if width >= 605. && icon_button(ui, Icon::Comments, "Comentarios") {
-                        actions.push(Action::Comments);
+                        queue_action(&mut actions, &mut action_count, Action::Comments);
                     }
                 }
             });
@@ -532,10 +546,10 @@ impl App {
         if !ctx.egui_wants_keyboard_input() {
             ui.input(|i| {
                 if self.controls.mini.is_some() && i.key_pressed(Key::Escape) {
-                    actions.push(Action::Mini);
+                    queue_action(&mut actions, &mut action_count, Action::Mini);
                 }
                 if i.key_pressed(Key::F) || self.full && i.key_pressed(Key::Escape) {
-                    actions.push(Action::Full);
+                    queue_action(&mut actions, &mut action_count, Action::Full);
                 }
                 if loaded {
                     for (key, action) in [
@@ -618,7 +632,7 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Comentarios").clicked() {
-                        actions.push(Action::Comments);
+                        queue_action(&mut actions, &mut action_count, Action::Comments);
                     }
                     if ui.available_width() > 120.
                         && ui.button("Guardar").clicked()
@@ -636,7 +650,7 @@ impl App {
                 });
             });
         }
-        for action in actions {
+        for action in actions.into_iter().take(action_count).flatten() {
             self.apply(&ctx, action);
             ctx.request_repaint();
         }
