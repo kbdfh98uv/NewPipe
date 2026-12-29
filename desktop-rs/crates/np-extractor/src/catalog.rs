@@ -8,9 +8,6 @@ use serde::{
 };
 use std::fmt;
 
-fn text(v: V) -> String {
-    text_limited(v, 4096)
-}
 fn text_limited(v: V, max_chars: usize) -> String {
     match v {
         V::String(s) => s.chars().take(max_chars).collect(),
@@ -70,7 +67,9 @@ pub(super) trait Row {
 }
 impl Row for Video {
     fn visible(&self) -> bool {
-        self.video_id.is_string()
+        self.video_id
+            .as_str()
+            .is_some_and(|id| id.len() <= 128)
     }
 }
 
@@ -160,7 +159,8 @@ pub(super) fn feed(req: ApiRequest) -> Result<Vec<FeedItem>, String> {
     for mut row in rows(channel.error, channel.videos)? {
         let published = match row.published.take() {
             V::Null => None,
-            V::String(value) => Some(value),
+            V::String(value) if value.len() <= 128 => Some(value),
+            V::String(_) => None,
             V::Number(value) => Some(
                 value
                     .as_u64()

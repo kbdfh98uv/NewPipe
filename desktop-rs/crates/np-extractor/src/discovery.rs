@@ -88,6 +88,9 @@ fn video(mut r: V) -> Option<StreamInfo> {
     let V::String(id) = r.get_mut("videoId")?.take() else {
         return None;
     };
+    if id.len() > 128 {
+        return None;
+    }
     let bylines = [&r["ownerText"], &r["longBylineText"], &r["shortBylineText"]];
     let mut detail = title_limit(&r["shortViewCountText"], 96);
     let date = title_limit(&r["publishedTimeText"], 64);
