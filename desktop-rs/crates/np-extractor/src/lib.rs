@@ -136,6 +136,12 @@ impl From<String> for MediaError {
     }
 }
 pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
+    media_info(v, false)
+}
+
+// Both providers expose the same track metadata with different field names.
+// Read it in place instead of constructing a second tree of signed URLs.
+fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
     let status = &v["playabilityStatus"];
     if let Some(code) = status["status"].as_str()
         && code != "OK"
@@ -145,13 +151,17 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
             .unwrap_or("El proveedor no permite reproducir este video");
         return Err(MediaError::Unavailable(format!("{code} · {reason}")));
     }
-    let d = &v["videoDetails"];
+    let d = if flat { v } else { &v["videoDetails"] };
     let id = d["videoId"]
         .as_str()
         .ok_or_else(|| format!("Vídeo no disponible: {}", v["playabilityStatus"]["reason"]))?;
-    let data = &v["streamingData"];
-    let mut tracks = vec![];
-    for k in ["formats", "adaptiveFormats"] {
+    let data = if flat { v } else { &v["streamingData"] };
+    let keys = [
+        if flat { "formatStreams" } else { "formats" },
+        "adaptiveFormats",
+    ];
+    let mut tracks = Vec::new();
+    for k in keys {
         for t in data[k].as_array().into_iter().flatten() {
             if let Some(url) = t["url"]
                 .as_str()
@@ -159,16 +169,34 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
             {
                 tracks.push(Track {
                     url: url.into(),
-                    mime: string(&t["mimeType"]),
+                    mime: string(&t[if flat { "type" } else { "mimeType" }]),
                     height: t["height"]
                         .as_u64()
+                        .or_else(|| {
+                            if !flat {
+                                return None;
+                            }
+                            ["resolution", "qualityLabel", "size"].iter().find_map(|k| {
+                                t[*k]
+                                    .as_str()?
+                                    .rsplit('x')
+                                    .next()?
+                                    .split('p')
+                                    .next()?
+                                    .parse()
+                                    .ok()
+                            })
+                        })
                         .and_then(|h| h.try_into().ok())
                         .unwrap_or_default(),
                     fps: t["fps"]
                         .as_u64()
                         .and_then(|n| n.try_into().ok())
                         .unwrap_or_default(),
-                    bitrate: t["bitrate"].as_u64().unwrap_or_default(),
+                    bitrate: t["bitrate"]
+                        .as_u64()
+                        .or_else(|| t["bitrate"].as_str()?.parse().ok())
+                        .unwrap_or_default(),
                     label: audio::label(t),
                     role: audio::role(t),
                 })
@@ -176,8 +204,14 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
         }
     }
     for (key, mime) in [
-        ("hlsManifestUrl", "application/vnd.apple.mpegurl"),
-        ("dashManifestUrl", "application/dash+xml"),
+        (
+            if flat { "hlsUrl" } else { "hlsManifestUrl" },
+            "application/vnd.apple.mpegurl",
+        ),
+        (
+            if flat { "dashUrl" } else { "dashManifestUrl" },
+            "application/dash+xml",
+        ),
     ] {
         if let Some(url) = data[key]
             .as_str()
@@ -206,7 +240,7 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
         ));
     }
     if tracks.is_empty() {
-        if ["formats", "adaptiveFormats"]
+        if keys
             .iter()
             .all(|k| data[k].as_array().is_none_or(Vec::is_empty))
         {
@@ -688,6 +722,7 @@ fn request(agent: &ureq::Agent, cmd: &str, arg: &str) -> Result<V, String> {
         .read_to_string()
         .map_err(|e| e.to_string())?;
     let v = script("mapResponse", &path, cmd, &raw)?;
+    drop(raw);
     if v["contents"].is_null() {
         return Err("Respuesta sin contenido compatible".into());
     }
@@ -761,7 +796,7 @@ fn invidious(
         "info" if id => a.get(format!("{root}/videos/{arg}")),
         _ => return Err("Comando o ID no válido".into()),
     };
-    let v = read_api(req, cmd)?;
+    let v = read_api(req, cmd, metadata)?;
     if cmd == "comments" && v["comments"].is_array() {
         return Ok(v);
     }
@@ -790,7 +825,46 @@ pub fn replies(base: &str, id: &str, token: &str) -> Reply {
             ))
             .query("continuation", token),
         "comments",
+        false,
     )
+}
+// The UI only needs playback fields. Invidious can also send large arrays of
+// recommendations and HTML descriptions. Skip these in the streaming reader.
+// The CLI metadata route still gets the entire document.
+struct PlaybackFields(V);
+
+impl<'de> serde::Deserialize<'de> for PlaybackFields {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = PlaybackFields;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("objeto de video")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut kept = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "error" | "videoId" | "title" | "author" | "authorId" | "channelId"
+                        | "thumbnail" | "hlsUrl" | "dashUrl" | "formatStreams"
+                        | "adaptiveFormats" | "captions" | "cards" => {
+                            kept.insert(key, map.next_value()?);
+                        }
+                        _ => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(PlaybackFields(V::Object(kept)))
+            }
+        }
+        d.deserialize_map(Fields)
+    }
 }
 // Skip nested HTML, avatars and unrelated channel metadata before creating a JSON tree.
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -818,7 +892,11 @@ fn compact_thread_keeps_replies() {
     assert_eq!(row["replies"]["continuation"], "x");
     assert!(row.get("contentHtml").is_none());
 }
-fn read_api(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>, cmd: &str) -> Reply {
+fn read_api(
+    req: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+    cmd: &str,
+    metadata: bool,
+) -> Reply {
     let mut response = req
         .config()
         .timeout_global(Some(Duration::from_secs(4)))
@@ -833,6 +911,12 @@ fn read_api(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>, cmd: &str) 
         "info" => 8 << 20,
         _ => 4 << 20,
     });
+    if cmd == "info" && !metadata {
+        return body
+            .read_json::<PlaybackFields>()
+            .map(|v| v.0)
+            .map_err(|e| e.to_string());
+    }
     if cmd == "comments" {
         let page = body
             .read_json::<DiscussionPage>()
@@ -881,18 +965,7 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
         return Err(e.into());
     }
     if cmd == "info" {
-        let mut data = json!({"hlsManifestUrl":v["hlsUrl"],"dashManifestUrl":v["dashUrl"]});
-        for (src, dst) in [
-            ("formatStreams", "formats"),
-            ("adaptiveFormats", "adaptiveFormats"),
-        ] {
-            data[dst]=V::Array(v[src].as_array().into_iter().flatten().map(|t|json!({"url":t["url"],"mimeType":t["type"],"audioTrack":t["audioTrack"],"xtags":t["xtags"],"fps":t["fps"],"height":t["height"].as_u64().or_else(||["resolution","qualityLabel","size"].iter().find_map(|k|{let label=t[k].as_str()?.rsplit('x').next()?;label.split('p').next()?.parse::<u64>().ok()})),"bitrate":t["bitrate"].as_str().and_then(|b|b.parse::<u64>().ok()).or(t["bitrate"].as_u64())})).collect())
-        }
-        let details = json!({"videoId":v["videoId"],"author":v["author"],"title":v["title"],"authorId":v["authorId"],"channelId":v["channelId"],"thumbnail":v["thumbnail"]});
-        let mut mapped = json!({"captions":v["captions"],"cards":v["cards"]});
-        mapped["videoDetails"] = details;
-        mapped["streamingData"] = data;
-        return serde_json::to_value(info(&mapped).map_err(|e| e.to_string())?)
+        return serde_json::to_value(media_info(v, true).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string());
     }
     let list = if cmd == "channel" {
@@ -901,11 +974,14 @@ fn map_api(cmd: &str, arg: &str, v: &V) -> Reply {
         v
     };
     let items:Vec<_>=list.as_array().ok_or("Lista ausente")?.iter().filter(|x|x["videoId"].is_string()).take(60).map(|x|json!({"id":x["videoId"],"author":string(&x["author"]),"channel_id":string(&x["authorId"]),"duration":duration(&x["lengthSeconds"]),"detail":string(&x["publishedText"]),"published":x["published"],"title":x["title"],"thumbnail":string(&x["videoThumbnails"][1]["url"]),"tracks":[]})).collect();
-    Ok(if cmd == "channel" {
-        json!({"name":string(&v["author"]),"description":string(&v["description"]),"id":arg,"videos":items})
-    } else {
-        json!(items)
-    })
+    let rows = V::Array(items);
+    if cmd != "channel" {
+        return Ok(rows);
+    }
+    let mut channel =
+        json!({"name":string(&v["author"]),"description":string(&v["description"]),"id":arg});
+    channel["videos"] = rows;
+    Ok(channel)
 }
 #[test]
 fn small_player_reply_keeps_tracks_and_drops_metadata() {
@@ -983,11 +1059,13 @@ fn merge(channels: Vec<Vec<V>>) -> Vec<V> {
     let dated = channels.iter().flatten().all(|v| !v["published"].is_null());
     let longest = channels.iter().map(Vec::len).max().unwrap_or(0);
     let mut channels: Vec<_> = channels.into_iter().map(Vec::into_iter).collect();
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(channels.iter().map(Vec::len).sum());
     for _ in 0..longest {
         items.extend(channels.iter_mut().filter_map(Iterator::next));
     }
-    if dated {
+    if dated && items.iter().all(|v| v["published"].is_u64()) {
+        items.sort_by_key(|v| std::cmp::Reverse(v["published"].as_u64()));
+    } else if dated {
         items.sort_by_cached_key(|v| {
             std::cmp::Reverse(
                 v["published"]
@@ -1032,10 +1110,10 @@ impl Pool {
                 .filter_map(|s| self.submit("channel".into(), s.to_string()).ok())
                 .collect();
             for job in jobs {
-                if let Ok(Ok(v)) = job.recv()
-                    && let Some(rows) = v["videos"].as_array()
+                if let Ok(Ok(mut v)) = job.recv()
+                    && let Some(rows) = v.get_mut("videos").and_then(V::as_array_mut)
                 {
-                    channels.push(rows.iter().take(10).cloned().collect());
+                    channels.push(rows.drain(..rows.len().min(10)).collect());
                 }
             }
         }
