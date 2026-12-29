@@ -713,14 +713,14 @@ impl App {
             Ok(milliseconds) => (milliseconds.max(0) as f64 / 1000., None),
             Err(error) => (0., Some(format!("No se pudo leer el progreso: {error}"))),
         };
-        if self.s.nano() {
-            let cover = self
-                .items
-                .iter()
-                .find(|row| row.id == item.id)
-                .map(|row| row.thumbnail.as_str());
-            self.cache.enter_player(cover);
-        }
+        let cover = self
+            .items
+            .iter()
+            .find(|row| row.id == item.id)
+            .map(|row| row.thumbnail.as_str());
+        // The player only needs the active cover. Keep the disk cache warm,
+        // but release every other decoded image and GPU texture in all profiles.
+        self.cache.enter_player(cover);
         let reused = !self.controls.subtitle_loading()
             && self.player.as_mut().is_some_and(|p| {
                 p.reload_selected(&self.s, pair, wid, seconds, false)
