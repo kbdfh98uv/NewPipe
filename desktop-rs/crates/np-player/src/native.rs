@@ -92,7 +92,7 @@ pub struct Player {
     changed: std::cell::Cell<bool>,
     audio_role: std::cell::Cell<AudioRole>,
     output: Output,
-    url: String,
+    url: Arc<str>,
     wake: Option<Box<Box<dyn Fn() + Send + Sync>>>,
     // Keep the DLL loaded until every player field has been dropped.
     _lib: Arc<Library>,
@@ -170,7 +170,16 @@ impl Player {
         wid: Option<u64>,
         seconds: f64,
     ) -> Result<Self, String> {
-        let (url, audio) = select(tracks, s)?;
+        Self::open_selected(s, select_tracks(tracks, s)?, wid, seconds)
+    }
+    pub fn open_selected(
+        s: &Settings,
+        pair: Selection<'_>,
+        wid: Option<u64>,
+        seconds: f64,
+    ) -> Result<Self, String> {
+        let url = pair.primary.url.as_ref();
+        let audio = pair.audio.map(|a| a.url.as_ref());
         let path = if cfg!(windows) {
             std::env::current_exe()
                 .map_err(err)?
@@ -220,15 +229,9 @@ impl Player {
                 wait_event,
                 observe,
                 changed: Default::default(),
-                audio_role: std::cell::Cell::new(
-                    tracks
-                        .iter()
-                        .find(|t| t.url.as_ref() == audio.unwrap_or(url))
-                        .map(|t| t.role)
-                        .unwrap_or_default(),
-                ),
+                audio_role: std::cell::Cell::new(pair.audio.unwrap_or(pair.primary).role),
                 output: Output::new(wid, s),
-                url: url.into(),
+                url: pair.primary.url.clone(),
                 wake: None,
                 _lib: lib,
                 _trim: TrimAfterUnload,
@@ -374,12 +377,22 @@ impl Player {
         self.long_command(args)
     }
     fn long_command(&self, args: &[&str]) -> Result<(), String> {
-        let a = args
-            .iter()
-            .map(|x| CString::new(*x))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(err)?;
-        let mut ptrs: Vec<_> = a.iter().map(|s| s.as_ptr()).collect();
+        // Build all strings before taking pointers, so no reallocation
+        // can invalidate them while libmpv consumes the command.
+        let mut storage = Vec::with_capacity(args.iter().map(|arg| arg.len() + 1).sum());
+        for arg in args {
+            if arg.as_bytes().contains(&0) {
+                return Err("Argumento de mpv con byte nulo".into());
+            }
+            storage.extend_from_slice(arg.as_bytes());
+            storage.push(0);
+        }
+        let mut ptrs = Vec::with_capacity(args.len() + 1);
+        let mut offset = 0;
+        for arg in args {
+            ptrs.push(storage[offset..].as_ptr().cast::<c_char>());
+            offset += arg.len() + 1;
+        }
         ptrs.push(std::ptr::null());
         unsafe { check((self.command_fn)(self.h, ptrs.as_ptr())) }
     }
@@ -434,7 +447,18 @@ impl Player {
         seconds: f64,
         paused: bool,
     ) -> Result<(), String> {
-        let (url, audio) = select(tracks, s)?;
+        self.reload_selected(s, select_tracks(tracks, s)?, wid, seconds, paused)
+    }
+    pub fn reload_selected(
+        &mut self,
+        s: &Settings,
+        pair: Selection<'_>,
+        wid: Option<u64>,
+        seconds: f64,
+        paused: bool,
+    ) -> Result<(), String> {
+        let url = pair.primary.url.as_ref();
+        let audio = pair.audio.map(|a| a.url.as_ref());
         if self.output != Output::new(wid, s) || !self.can_reuse(url) {
             return Err("Cambió la configuración de salida".into());
         }
@@ -448,16 +472,10 @@ impl Player {
         self.command(&["set", "aid", "auto"])?;
         self.command(&["set", "vid", if s.audio_only { "no" } else { "auto" }])?;
         self.command(&["loadfile", url, "replace"])?;
-        self.url = url.into();
+        self.url = pair.primary.url.clone();
         self.loaded.set(false);
         self.subtitle_result.set(None);
-        self.audio_role.set(
-            tracks
-                .iter()
-                .find(|t| t.url.as_ref() == audio.unwrap_or(url))
-                .map(|t| t.role)
-                .unwrap_or_default(),
-        );
+        self.audio_role.set(pair.audio.unwrap_or(pair.primary).role);
         Ok(())
     }
     pub fn resume(&self, pos: f64) -> Result<(), String> {

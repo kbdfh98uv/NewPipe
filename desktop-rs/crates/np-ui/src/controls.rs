@@ -368,7 +368,7 @@ impl App {
         if let Some(h) = height {
             settings.height = h;
         }
-        let (url, _) = np_player::select(&tracks, &settings)
+        let pair = np_player::select_tracks(&tracks, &settings)
             .map_err(|_| "Combinación no disponible. Probá con calidad automática.")?;
         let state = self.player_snapshot.ok_or("No hay reproducción activa")?;
         let pos = self
@@ -383,13 +383,13 @@ impl App {
             .filter(|_| !settings.audio_only)
             .map(|s| s.id);
         let reused = !self.controls.subtitle_loading()
-            && self
-                .player
-                .as_mut()
-                .is_some_and(|p| p.reload(&settings, &tracks, wid, pos, state.paused).is_ok());
+            && self.player.as_mut().is_some_and(|p| {
+                p.reload_selected(&settings, pair, wid, pos, state.paused)
+                    .is_ok()
+            });
         if !reused {
             self.player = None;
-            self.player = match np_player::Player::open_at(&settings, &tracks, wid, pos) {
+            self.player = match np_player::Player::open_selected(&settings, pair, wid, pos) {
                 Ok(new) => Some(new),
                 Err(e) => {
                     self.failed = true;
@@ -418,11 +418,9 @@ impl App {
         self.retry.position = pos;
         self.deadline = None;
         self.buffering_since = None;
-        let selected = tracks.iter().find(|t| t.url.as_ref() == url);
-        self.selected_height = selected.map_or(0, |t| t.height);
-        self.fallback = selected
-            .filter(|_| height.is_none() && audio.is_none() && !settings.audio_only)
-            .map(|t| t.url.clone());
+        self.selected_height = pair.primary().height;
+        self.fallback = (height.is_none() && audio.is_none() && !settings.audio_only)
+            .then(|| pair.primary().url.clone());
         self.controls.page = None;
         Ok(())
     }

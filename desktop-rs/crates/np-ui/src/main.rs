@@ -686,7 +686,7 @@ impl App {
             Ok(milliseconds) => (milliseconds.max(0) as f64 / 1000., None),
             Err(error) => (0., Some(format!("No se pudo leer el progreso: {error}"))),
         };
-        let (url, _) = np_player::select(&item.tracks, &self.s)?;
+        let pair = np_player::select_tracks(&item.tracks, &self.s)?;
         if self.s.nano() {
             let cover = self
                 .items
@@ -696,17 +696,14 @@ impl App {
             self.cache.enter_player(cover);
         }
         let reused = !self.controls.subtitle_loading()
-            && self
-                .player
-                .as_mut()
-                .is_some_and(|p| p.reload(&self.s, &item.tracks, wid, seconds, false).is_ok());
+            && self.player.as_mut().is_some_and(|p| {
+                p.reload_selected(&self.s, pair, wid, seconds, false)
+                    .is_ok()
+            });
         if !reused {
             self.player = None;
-            self.player = Some(np_player::Player::open_at(
-                &self.s,
-                &item.tracks,
-                wid,
-                seconds,
+            self.player = Some(np_player::Player::open_selected(
+                &self.s, pair, wid, seconds,
             )?);
             if let Some((volume, muted)) = self.controls.sound {
                 self.mpv(&["set", "volume", &volume.to_string()]);
@@ -714,9 +711,8 @@ impl App {
             }
         }
         self.buffering_since = None;
-        let selected = item.tracks.iter().find(|t| t.url.as_ref() == url);
-        self.selected_height = selected.map_or(0, |t| t.height);
-        self.fallback = selected.map(|t| t.url.clone());
+        self.selected_height = pair.primary().height;
+        self.fallback = Some(pair.primary().url.clone());
         self.player_diagnostics_at = None;
         self.diagnostics.updated = None;
         self.player_snapshot = self.player.as_ref().map(player::State::read);

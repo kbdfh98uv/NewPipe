@@ -1,5 +1,25 @@
 use np_core::{AudioRole, Settings, Track};
 pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a str>), String> {
+    let pair = select_tracks(t, s)?;
+    Ok((
+        pair.primary.url.as_ref(),
+        pair.audio.map(|a| a.url.as_ref()),
+    ))
+}
+
+/// Borrow both tracks for the entire reload/open decision.
+#[derive(Clone, Copy)]
+pub struct Selection<'a> {
+    primary: &'a Track,
+    audio: Option<&'a Track>,
+}
+impl<'a> Selection<'a> {
+    pub fn primary(self) -> &'a Track {
+        self.primary
+    }
+}
+
+pub fn select_tracks<'a>(t: &'a [Track], s: &Settings) -> Result<Selection<'a>, String> {
     let original = t.iter().any(|a| a.role == AudioRole::Original);
     let eligible = |a: &Track| {
         if original {
@@ -13,13 +33,19 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
     let audio = t
         .iter()
         .filter(|x| x.mime.starts_with("audio/") && eligible(x))
-        .max_by_key(|x| x.bitrate)
-        .map(|x| x.url.as_ref());
+        .max_by_key(|x| x.bitrate);
     if s.audio_only
         && let Some(a) = audio
     {
-        return Ok((a, None));
+        return Ok(Selection {
+            primary: a,
+            audio: None,
+        });
     }
+    let has = |c: &str| s.hardware.iter().any(|x| x == c);
+    let (av1_hw, h264_hw, vp9_hw) = (has("av1"), has("h264"), has("vp9"));
+    let nano = s.nano();
+    let prefer_vp9 = s.codec == "vp9";
     let video = t
         .iter()
         .filter(|x| x.height > 0 && x.height <= s.height && x.role != AudioRole::Alternate)
@@ -33,25 +59,30 @@ pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a s
         .max_by_key(|x| {
             let m = &x.mime;
             let av = m.contains("av01") || m.contains("av1");
-            let has = |c: &str| s.hardware.iter().any(|x| x == c);
             let h = m.contains("avc") || m.contains("h264");
             let vp = m.contains("vp9") || m.contains("vp09");
             (
-                !s.nano() || x.fps <= 30,
-                av && has("av1"),
-                h && has("h264") || vp && has("vp9"),
+                !nano || x.fps <= 30,
+                av && av1_hw,
+                h && h264_hw || vp && vp9_hw,
                 h || vp,
-                if s.codec == "vp9" { vp } else { h },
+                if prefer_vp9 { vp } else { h },
                 x.height,
                 x.bitrate,
             )
         });
     if let Some(v) = video {
-        return Ok((&v.url, if muxed(v) { None } else { audio }));
+        return Ok(Selection {
+            primary: v,
+            audio: if muxed(v) { None } else { audio },
+        });
     }
     t.iter()
         .find(|x| x.mime.starts_with("application/") && !original)
-        .map(|x| (x.url.as_ref(), None))
+        .map(|x| Selection {
+            primary: x,
+            audio: None,
+        })
         .ok_or_else(|| {
             format!(
                 "Sin pista compatible con {}p. Probá otra calidad en Ajustes o activá Solo audio.",
@@ -79,7 +110,10 @@ fn is_youtube_cdn(url: &str) -> bool {
         .next()
         .unwrap_or("");
     host.eq_ignore_ascii_case("googlevideo.com")
-        || host.to_ascii_lowercase().ends_with(".googlevideo.com")
+        || host
+            .as_bytes()
+            .last_chunk::<16>()
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(b".googlevideo.com"))
 }
 
 /// HTTP headers expected by YouTube's Google Video CDN.
