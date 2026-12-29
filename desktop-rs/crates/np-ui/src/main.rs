@@ -955,7 +955,7 @@ impl App {
         ui.heading("Perfil de recursos");
         ui.horizontal_wrapped(|ui| {
             for (key, name) in [
-                ("nano", "Nano · 1 GB"),
+                ("nano", "Nano · ultra bajo consumo"),
                 ("potato", "Potato"),
                 ("normal", "Normal"),
             ] {

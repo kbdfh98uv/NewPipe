@@ -237,7 +237,7 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
             "demuxer-readahead-secs",
             if s.nano() { "6" } else { "12" }.into(),
         ),
-        ("framedrop", "vo".into()),
+        ("framedrop", if s.nano() { "decoder" } else { "vo" }.into()),
         ("idle", "yes".into()),
         (
             "force-window",
