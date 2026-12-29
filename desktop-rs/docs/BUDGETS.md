@@ -18,7 +18,7 @@ En una instalación nueva, la detección automática elige Nano con hasta 4 GiB 
 
 El límite de resolución afecta a las pistas explícitas. Un manifiesto adaptativo puede seleccionar otra calidad a través de libmpv. La selección manual puede tener reglas distintas de la automática. Los buffers de demuxer pueden multiplicarse si se utilizan pistas separadas de audio y vídeo.
 
-Nano también reduce tamaño de miniaturas, concurrencia y actividad de caché. En reproducción permite descartar cuadros antes de decodificarlos cuando la CPU no llega a tiempo, priorizando audio continuo sobre procesar cada cuadro. El perfil puede ajustar límites dinámicamente según la memoria que informa el sistema. Los valores de perfil no incluyen la memoria de vídeo, el servidor de ventanas ni otros procesos.
+Nano también reduce tamaño de miniaturas, concurrencia y actividad de caché. En reproducción permite descartar cuadros antes de decodificarlos cuando la CPU no llega a tiempo, priorizando audio continuo sobre procesar cada cuadro. El efecto visual ambiental del reproductor también se omite en Nano. El perfil puede ajustar límites dinámicamente según la memoria que informa el sistema. Los valores de perfil no incluyen la memoria de vídeo, el servidor de ventanas ni otros procesos.
 
 ## Evidencia disponible
 

@@ -344,7 +344,7 @@ impl App {
         if loaded && response.clicked() {
             self.apply(&ctx, Action::Pause);
         }
-        let video = if loaded && self.controls.ambient && video.height() > 40. {
+        let video = if loaded && self.controls.ambient && !self.s.nano() && video.height() > 40. {
             let tint = self
                 .queue
                 .get(self.cursor)
