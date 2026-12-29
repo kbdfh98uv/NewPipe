@@ -152,11 +152,11 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
             if let Some(url) = t["url"]
                 .as_str()
                 .filter(|s| {
-                   s.len() <= MAX_MEDIA_URL_BYTES
-                       && (s.starts_with("https://") || s.starts_with("http://"))
-               })
-           {
-               let (label, role) = audio::metadata(t);
+                    s.len() <= MAX_MEDIA_URL_BYTES
+                        && (s.starts_with("https://") || s.starts_with("http://"))
+                })
+            {
+                let (label, role) = audio::metadata(t);
                 tracks.push(Track {
                     url: url.into(),
                     mime: bounded_string(&t[if flat { "type" } else { "mimeType" }], 128),
@@ -205,12 +205,12 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
     ] {
         if let Some(url) = data[key]
             .as_str()
-           .filter(|s| {
-               s.len() <= MAX_MEDIA_URL_BYTES
-                   && (s.starts_with("https://") || s.starts_with("http://"))
-           })
-       {
-           tracks.push(Track {
+            .filter(|s| {
+                s.len() <= MAX_MEDIA_URL_BYTES
+                    && (s.starts_with("https://") || s.starts_with("http://"))
+            })
+        {
+            tracks.push(Track {
                 url: url.into(),
                 mime: mime.into(),
                 height: 0,

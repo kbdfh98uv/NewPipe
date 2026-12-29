@@ -18,9 +18,9 @@ pub(super) fn read(v: &V, item: &mut StreamInfo) {
             .as_str()
             .or_else(|| t["url"].as_str())
             .filter(|url| {
-               url.len() <= MAX_CAPTION_URL_BYTES
-                   && (url.starts_with("https://") || url.starts_with("http://"))
-           })
+                url.len() <= MAX_CAPTION_URL_BYTES
+                    && (url.starts_with("https://") || url.starts_with("http://"))
+            })
         else {
             continue;
         };
