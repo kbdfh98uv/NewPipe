@@ -72,14 +72,15 @@ impl Settings {
         if self.nano() { 4 } else { 16 }
     }
     pub fn preset(&mut self, profile: &str) {
-        let (name, height, textures, ahead, back) = match profile {
-            "nano" => ("nano", 360, 4, 4, 1),
-            "normal" => ("normal", 720, 16, 20, 8),
-            _ => ("potato", 480, 8, 16, 8),
+        let (name, height, textures, disk, ahead, back) = match profile {
+            "nano" => ("nano", 360, 4, 32, 4, 1),
+            "normal" => ("normal", 720, 16, 100, 20, 8),
+            _ => ("potato", 480, 8, 64, 16, 8),
         };
         self.profile = name.into();
         self.height = height;
         self.textures_mib = textures;
+        self.disk_mib = disk;
         self.ahead_mib = ahead;
         self.back_mib = back;
         self.codec = "h264".into();

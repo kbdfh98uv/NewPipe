@@ -8,11 +8,11 @@ La eficiencia de VoltTube se evalúa por separado para interfaz, extracción, bi
 
 Los perfiles ajustan varios presupuestos; no son límites duros de memoria total.
 
-| Perfil | Límite inicial de resolución | Caché de texturas | Demuxer delante / detrás |
-|---|---:|---:|---:|
-| Nano | 360p | 4 MiB | 4 / 1 MiB |
-| Potato | 480p | 8 MiB | 16 / 8 MiB |
-| Normal | 720p | 16 MiB | 20 / 8 MiB |
+| Perfil | Resolución inicial | Texturas en RAM | Miniaturas en disco | Demuxer delante / detrás |
+|---|---:|---:|---:|---:|
+| Nano | 360p | 4 MiB | 32 MiB | 4 / 1 MiB |
+| Potato | 480p | 8 MiB | 64 MiB | 16 / 8 MiB |
+| Normal | 720p | 16 MiB | 100 MiB | 20 / 8 MiB |
 
 En una instalación nueva, la detección automática elige Nano con hasta 4 GiB de RAM o menos de 768 MiB disponibles. Elige Normal con más de dos núcleos, al menos 7 GiB de RAM y 2 GiB disponibles; en los demás casos usa Potato. Un `settings.json` existente conserva las preferencias guardadas. Nano también limita las texturas de interfaz a 1024 px por lado y abre una ventana de 800 × 450 px.
 
