@@ -172,9 +172,9 @@ fn dimensions(mib: u8) -> (u32, u32) {
 }
 
 const MAX_THUMB_BYTES: usize = 2 << 20;
-const MAX_IMAGE_WIDTH: u32 = 1920;
-const MAX_IMAGE_HEIGHT: u32 = 1080;
-const MAX_IMAGE_ALLOC: u64 = 12 << 20;
+const MAX_IMAGE_WIDTH: u32 = 1280;
+const MAX_IMAGE_HEIGHT: u32 = 720;
+const MAX_IMAGE_ALLOC: u64 = 6 << 20;
 
 // Choose the smallest native IDCT that still covers the fitted thumbnail.
 // Other JPEG variants fall back to the same limited decoder as PNG and WebP.
@@ -202,7 +202,7 @@ fn reduced_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<image::RgbImage> {
     .find(|&s| {
         decoder
             .scaled_dimensions(s)
-            .is_some_and(|(w, h)| w >= size.0 as usize || h >= size.1 as usize)
+            .is_some_and(|(w, h)| w >= size.0 as usize && h >= size.1 as usize)
     })?;
     let (w, h) = decoder.scaled_dimensions(scale)?;
     let len = decoder.scaled_output_buffer_size(scale)?;

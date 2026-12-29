@@ -310,8 +310,31 @@ impl App {
         }
     }
     #[cfg(feature = "mpv")]
+    fn checkpoint_progress(&mut self) {
+        if self.current.is_empty() {
+            return;
+        }
+        let position = self
+            .player
+            .as_ref()
+            .and_then(|player| player.position())
+            .or_else(|| self.player_snapshot.and_then(|state| state.position))
+            .filter(|position| position.is_finite() && *position >= 0.0);
+        if let Some(position) = position
+            && (position - self.saved).abs() >= 1.0
+        {
+            let _ = self
+                .db
+                .progress(&self.current, Some((position * 1000.0) as i64));
+            self.saved = position;
+        }
+    }
+
+    #[cfg(feature = "mpv")]
     fn end_session(&mut self) {
-        // Terminate mpv before destroying its native parent. Keep the queue,
+        // Save progress before releasing the native player.
+        self.checkpoint_progress();
+        // Keep the queue,
         // visible discussion and session-wide preferences available for replay.
         self.player = None;
         self.surface = None;
@@ -672,6 +695,8 @@ impl App {
     }
     #[cfg(feature = "mpv")]
     fn play(&mut self, frame: &eframe::Frame, item: &StreamInfo) -> Result<(), String> {
+        // Save the previous item before reusing or replacing its mpv client.
+        self.checkpoint_progress();
         let pair = np_player::select_tracks(&item.tracks, &self.s)?;
         let wid = if self.s.audio_only {
             None

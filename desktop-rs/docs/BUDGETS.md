@@ -134,6 +134,8 @@ RSS puede aumentar por bibliotecas compartidas, cachés, asignadores y páginas 
 
 Un resultado estable durante treinta ciclos reduce incertidumbre, pero no demuestra que no existan fugas pequeñas o dependientes de otro proveedor. Repetir también con manifiestos adaptativos, pistas de audio externas y sesiones prolongadas.
 
+El decodificador de miniaturas limita las imágenes de entrada a 1280 × 720 y 6 MiB de asignación antes de reducirlas al tamaño visible. Para JPEG selecciona una escala IDCT que cubre ambas dimensiones del destino. El progreso de reproducción se persiste cuando cambia al menos cinco segundos y se guarda un checkpoint al cambiar de video o liberar la sesión.
+
 ## Conclusión
 
 Los datos disponibles muestran mejoras en algunas pruebas aisladas y también muestran que ciertas metas todavía no se cumplen o no están medidas. La documentación no debe convertir una medición puntual en una promesa universal. Toda nueva cifra debería incluir revisión de código, plataforma, perfil, carga, duración, métrica y si se usó hardware real o un entorno sintético.

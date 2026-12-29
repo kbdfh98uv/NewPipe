@@ -288,7 +288,7 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
 }
 /// Compares against the last saved position, not the previous frame.
 pub fn progress_due(saved: f64, position: f64) -> bool {
-    (position - saved).abs() >= 2.
+    (position - saved).abs() >= 5.
 }
 #[cfg(feature = "mpv")]
 #[test]
