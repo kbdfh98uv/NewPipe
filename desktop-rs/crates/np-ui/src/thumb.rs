@@ -178,14 +178,20 @@ const MAX_IMAGE_ALLOC: u64 = 6 << 20;
 
 // Choose the smallest native IDCT that still covers the fitted thumbnail.
 // Other JPEG variants fall back to the same limited decoder as PNG and WebP.
-fn reduced_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<image::RgbImage> {
+fn reduced_jpeg(
+    bytes: &[u8],
+    size: (u32, u32),
+    max_width: u32,
+    max_height: u32,
+    max_alloc: u64,
+) -> Option<image::RgbImage> {
     use zune_jpeg::{
         JpegDecoder, JpegScale,
         zune_core::{colorspace::ColorSpace, options::DecoderOptions},
     };
     let opts = DecoderOptions::default()
-        .set_max_width(MAX_IMAGE_WIDTH as usize)
-        .set_max_height(MAX_IMAGE_HEIGHT as usize)
+        .set_max_width(max_width as usize)
+        .set_max_height(max_height as usize)
         .jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut decoder = JpegDecoder::new_with_options(std::io::Cursor::new(bytes), opts);
     decoder.decode_headers().ok()?;
@@ -206,7 +212,7 @@ fn reduced_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<image::RgbImage> {
     })?;
     let (w, h) = decoder.scaled_dimensions(scale)?;
     let len = decoder.scaled_output_buffer_size(scale)?;
-    if len != w * h * 3 || len > MAX_IMAGE_ALLOC as usize {
+    if len != w * h * 3 || len as u64 > max_alloc {
         return None;
     }
     let mut rgb = vec![0; len];
@@ -230,9 +236,15 @@ fn reduced_jpeg_keeps_colors_and_aspect() {
     );
 }
 fn decode(bytes: &[u8], size: (u32, u32)) -> Option<ColorImage> {
+    // Decode only up to 4x the displayed dimensions. Nano thumbnails are
+    // therefore capped at 640x360 instead of decoding full-size source art.
+    let max_width = size.0.saturating_mul(4).clamp(1, MAX_IMAGE_WIDTH);
+    let max_height = size.1.saturating_mul(4).clamp(1, MAX_IMAGE_HEIGHT);
+    let max_alloc = (u64::from(max_width) * u64::from(max_height) * 4)
+        .min(MAX_IMAGE_ALLOC);
     let reduced = bytes
         .starts_with(&[0xff, 0xd8])
-        .then(|| reduced_jpeg(bytes, size))
+        .then(|| reduced_jpeg(bytes, size, max_width, max_height, max_alloc))
         .flatten();
     let image = if let Some(rgb) = reduced {
         image::DynamicImage::ImageRgb8(rgb)
@@ -241,9 +253,9 @@ fn decode(bytes: &[u8], size: (u32, u32)) -> Option<ColorImage> {
             .with_guessed_format()
             .ok()?;
         let mut limits = image::Limits::default();
-        limits.max_image_width = Some(MAX_IMAGE_WIDTH);
-        limits.max_image_height = Some(MAX_IMAGE_HEIGHT);
-        limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+        limits.max_image_width = Some(max_width);
+        limits.max_image_height = Some(max_height);
+        limits.max_alloc = Some(max_alloc);
         reader.limits(limits);
 
         reader.decode().ok()?

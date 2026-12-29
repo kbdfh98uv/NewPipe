@@ -134,7 +134,7 @@ RSS puede aumentar por bibliotecas compartidas, cachés, asignadores y páginas 
 
 Un resultado estable durante treinta ciclos reduce incertidumbre, pero no demuestra que no existan fugas pequeñas o dependientes de otro proveedor. Repetir también con manifiestos adaptativos, pistas de audio externas y sesiones prolongadas.
 
-El decodificador de miniaturas limita las imágenes de entrada a 1280 × 720 y 6 MiB de asignación antes de reducirlas al tamaño visible. Para JPEG selecciona una escala IDCT que cubre ambas dimensiones del destino. El progreso de reproducción se persiste cuando cambia al menos cinco segundos y se guarda un checkpoint al cambiar de video o liberar la sesión.
+El decodificador de miniaturas limita la entrada a un máximo de cuatro veces el tamaño visible, con topes absolutos de 1280 × 720 y 6 MiB. En Nano, la fuente queda limitada a 640 × 360 antes de reducirse a 160 × 90; JPEG usa una escala IDCT que cubre ambas dimensiones del destino. El progreso de reproducción se persiste cuando cambia al menos cinco segundos y se guarda un checkpoint al cambiar de video o liberar la sesión.
 
 ## Conclusión
 
