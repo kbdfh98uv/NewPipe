@@ -172,13 +172,20 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
         if flat { "formatStreams" } else { "formats" },
         "adaptiveFormats",
     ];
-    let mut tracks = Vec::new();
+    let capacity = keys
+        .iter()
+        .filter_map(|&k| data[k].as_array())
+        .map(Vec::len)
+        .sum::<usize>()
+        .min(128);
+    let mut tracks = Vec::with_capacity(capacity);
     for k in keys {
         for t in data[k].as_array().into_iter().flatten() {
             if let Some(url) = t["url"]
                 .as_str()
                 .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
             {
+                let (label, role) = audio::metadata(t);
                 tracks.push(Track {
                     url: url.into(),
                     mime: string(&t[if flat { "type" } else { "mimeType" }]),
@@ -209,8 +216,8 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
                         .as_u64()
                         .or_else(|| t["bitrate"].as_str()?.parse().ok())
                         .unwrap_or_default(),
-                    label: audio::label(t),
-                    role: audio::role(t),
+                    label,
+                    role,
                 })
             }
         }

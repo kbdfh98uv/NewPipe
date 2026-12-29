@@ -21,14 +21,18 @@ fn field<'a>(bytes: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
     }
     None
 }
-fn tag(input: &str, requested: &str) -> Option<String> {
+// Borrow both tags from one bounded decode. Avoid allocating a Vec per
+// format, including for video-only streams with unrelated metadata.
+fn tags(input: &str, raw: &mut [u8; 3072]) -> Option<(Option<AudioRole>, Option<String>)> {
     if input.len() > 4096 {
         return None;
     }
-    let raw = BASE64_URL_SAFE_NO_PAD
-        .decode(input.trim_end_matches('='))
+    let n = BASE64_URL_SAFE_NO_PAD
+        .decode_slice(input.trim_end_matches('='), raw)
         .ok()?;
-    let mut bytes = raw.as_slice();
+    let mut bytes = &raw[..n];
+    let mut role = None;
+    let mut language = None;
     while !bytes.is_empty() {
         let (1, mut pair) = field(&mut bytes)? else {
             continue;
@@ -42,43 +46,55 @@ fn tag(input: &str, requested: &str) -> Option<String> {
                 _ => (),
             }
         }
-        if key == requested {
-            return Some(value.chars().take(70).collect());
+        match key {
+            "acont" if role.is_none() => {
+                role = match value {
+                    "original" => Some(AudioRole::Original),
+                    "dubbed" | "dubbed-auto" | "descriptive" | "secondary" => {
+                        Some(AudioRole::Alternate)
+                    }
+                    _ => None,
+                }
+            }
+            "lang" if language.is_none() => language = Some(value.chars().take(70).collect()),
+            _ => (),
+        }
+        if role.is_some() && language.is_some() {
+            break;
         }
     }
-    None
+    Some((role, language))
 }
-pub fn label(format: &Value) -> String {
+
+pub fn metadata(format: &Value) -> (String, AudioRole) {
     let meta = &format["audioTrack"];
-    meta["displayName"]
+    let (tag_role, lang) = format["xtags"]
+        .as_str()
+        .and_then(|input| tags(input, &mut [0; 3072]))
+        .unwrap_or_default();
+    let label = meta["displayName"]
         .as_str()
         .or_else(|| meta["id"].as_str())
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(70).collect())
-        .or_else(|| tag(format["xtags"].as_str()?, "lang"))
-        .unwrap_or_default()
+        .or(lang)
+        .unwrap_or_default();
+    (label, tag_role.unwrap_or_else(|| fallback_role(meta)))
 }
-fn tags(input: &str) -> Option<AudioRole> {
-    let value = tag(input, "acont")?;
-    match value.as_str() {
-        "original" => Some(AudioRole::Original),
-        "dubbed" | "dubbed-auto" | "descriptive" | "secondary" => Some(AudioRole::Alternate),
-        _ => None,
-    }
+#[cfg(test)]
+fn role(format: &Value) -> AudioRole {
+    metadata(format).1
 }
-pub fn role(format: &Value) -> AudioRole {
-    if let Some(role) = format["xtags"].as_str().and_then(tags) {
-        return role;
-    }
-    let meta = &format["audioTrack"];
+fn fallback_role(meta: &Value) -> AudioRole {
     let suffix = meta["id"]
         .as_str()
         .and_then(|s| s.rsplit_once('.'))
         .map(|v| v.1);
-    let name = meta["displayName"]
-        .as_str()
-        .unwrap_or_default()
-        .to_lowercase();
+    let name = meta["displayName"].as_str().unwrap_or_default();
+    if name.is_empty() && suffix.is_none() {
+        return AudioRole::Unknown;
+    }
+    let name = name.to_lowercase();
     if matches!(suffix, Some("dub" | "dub-auto" | "des" | "sec"))
         || name.contains("dubbed")
         || name.contains("doblado")
