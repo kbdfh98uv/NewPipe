@@ -232,7 +232,10 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ("cache", "yes".into()),
         ("cache-pause", "yes".into()),
         ("cache-pause-initial", "yes".into()),
-        ("cache-pause-wait", "2".into()),
+        (
+            "cache-pause-wait",
+            if s.nano() { "3" } else { "2" }.into(),
+        ),
         (
             "demuxer-readahead-secs",
             if s.nano() { "6" } else { "12" }.into(),
@@ -261,16 +264,18 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ("vid", if s.audio_only { "no" } else { "auto" }.into()),
         ("ytdl", "no".into()),
         ("load-scripts", "no".into()),
-        ("network-timeout", "10".into()),
+        // Give slow TCP/TLS handshakes and brief route changes time to recover.
+        ("network-timeout", "30".into()),
         (
             "stream-lavf-o",
-            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3".into(),
+            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=5,reconnect_max_retries=5,reconnect_delay_total_max=30".into(),
         ),
         ("input-default-bindings", "yes".into()),
         ("input-vo-keyboard", "yes".into()),
     ];
     if s.nano() {
-        opts.push(("stream-buffer-size", "64KiB".into()));
+        // Keep mpv's documented default-sized socket/demuxer handoff buffer.
+        opts.push(("stream-buffer-size", "128KiB".into()));
     }
     if s.nano() && !s.audio_only {
         // Keep the hardware surface pool and presentation queue bounded even
