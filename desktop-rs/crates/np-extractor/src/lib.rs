@@ -4,7 +4,7 @@ mod extras;
 use np_core::{ChannelInfo, StreamInfo, Track};
 use serde_json::{Value as V, json};
 use std::{
-    io::Read,
+    io::{BufRead, BufReader, Read},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
@@ -247,21 +247,9 @@ pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Resul
     Ok(v)
 }
 
-fn run_script<'a>(
-    name: &str,
-    path: &std::path::Path,
-    cmd: &str,
-    arg: &'a str,
-) -> Result<std::borrow::Cow<'a, str>, String> {
-    use rquickjs::{Context, Function, Runtime};
-
+const STOCK: &str = include_str!("../../../extractors/youtube.js");
+fn script_source(path: &std::path::Path) -> Result<String, String> {
     const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
-    const MAX_ARGUMENT_BYTES: usize = 8 * 1024 * 1024;
-    if arg.len() > MAX_ARGUMENT_BYTES {
-        return Err("Entrada del extractor supera el límite de 8 MiB".into());
-    }
-
-    const STOCK: &str = include_str!("../../../extractors/youtube.js");
     let source = match std::fs::File::open(path) {
         Ok(file) => {
             let mut source = String::new();
@@ -276,14 +264,37 @@ fn run_script<'a>(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => STOCK.to_owned(),
         Err(e) => return Err(e.to_string()),
     };
-    // The shipped mapper is an identity function. Check the complete file
-    // every time, including the version and prelude. Any edit goes through JS.
-    if name == "mapResponse"
-        && source == STOCK
+    Ok(source)
+}
+
+fn identity_mapper(source: &str) -> bool {
+    // Any edit, including a change to the prelude, goes through QuickJS.
+    source == STOCK
         && STOCK
             .trim_end()
             .ends_with("function mapResponse(cmd, json) { return json; }")
-    {
+}
+
+fn run_script<'a>(
+    name: &str,
+    path: &std::path::Path,
+    cmd: &str,
+    arg: &'a str,
+) -> Result<std::borrow::Cow<'a, str>, String> {
+    run_source(name, script_source(path)?, cmd, arg)
+}
+
+fn run_source<'a>(
+    name: &str,
+    source: String,
+    cmd: &str,
+    arg: &'a str,
+) -> Result<std::borrow::Cow<'a, str>, String> {
+    use rquickjs::{Context, Function, Runtime};
+    if arg.len() > 8 * 1024 * 1024 {
+        return Err("Entrada del extractor supera el límite de 8 MiB".into());
+    }
+    if name == "mapResponse" && identity_mapper(&source) {
         return Ok(std::borrow::Cow::Borrowed(arg));
     }
     let rt = Runtime::new().map_err(|e| e.to_string())?;
@@ -388,25 +399,61 @@ fn watch_data(html: &str, id: &str) -> Reply {
     Ok(json!(player_reply(&html[watch_json(html)?], id)?))
 }
 
-fn player_reply(raw: &str, id: &str) -> Result<StreamInfo, String> {
-    // Map first so a custom extractor still sees the entire original document.
-    // Skip telemetry, ads and storyboards instead of building trees for them.
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default, rename_all = "camelCase")]
-    struct PlayerFields {
-        playability_status: V,
-        video_details: V,
-        streaming_data: V,
-        captions: V,
-        cards: V,
+// The native path needs only a small input window. Custom scripts retain
+// the full mapResponse contract and the same per-endpoint byte ceiling.
+fn youtube_document<T: serde::de::DeserializeOwned>(
+    body: &mut ureq::Body,
+    path: &std::path::Path,
+    cmd: &str,
+    limit: u64,
+) -> Result<T, String> {
+    let source = script_source(path)?;
+    let response = body.with_config().limit(limit);
+    if !identity_mapper(&source) {
+        let raw = response.read_to_string().map_err(|e| e.to_string())?;
+        let mapped = run_source("mapResponse", source, cmd, &raw)?;
+        return parse_mapped(&mapped);
     }
-    let data = run_script("mapResponse", &script_path()?, "info", raw)?;
+    let mut input = BufReader::with_capacity(16 * 1024, response.reader());
+    loop {
+        let bytes = input.fill_buf().map_err(|e| e.to_string())?;
+        if bytes.is_empty() {
+            return Err("Respuesta de YouTube vacía".into());
+        }
+        if let Some(first) = bytes.iter().find(|c| !c.is_ascii_whitespace()) {
+            if *first != b'{' {
+                return Err("Esquema de script incompatible".into());
+            }
+            break;
+        }
+        let len = bytes.len();
+        input.consume(len);
+    }
+    serde_json::from_reader(input).map_err(|e| format!("JSON de YouTube inválido: {e}"))
+}
+
+fn parse_mapped<T: serde::de::DeserializeOwned>(data: &str) -> Result<T, String> {
     if !data.trim_start().starts_with('{') {
         return Err("Esquema de script incompatible".into());
     }
-    let fields: PlayerFields =
-        serde_json::from_str(&data).map_err(|e| format!("JSON de script inválido: {e}"))?;
-    drop(data);
+    serde_json::from_str(data).map_err(|e| format!("JSON de script inválido: {e}"))
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct PlayerFields {
+    playability_status: V,
+    video_details: V,
+    streaming_data: V,
+    captions: V,
+    cards: V,
+}
+
+fn player_reply(raw: &str, id: &str) -> Result<StreamInfo, String> {
+    let data = run_script("mapResponse", &script_path()?, "info", raw)?;
+    player_fields(parse_mapped(&data)?, id)
+}
+fn player_fields(fields: PlayerFields, id: &str) -> Result<StreamInfo, String> {
     let v = V::Object(
         [
             ("playabilityStatus".into(), fields.playability_status),
@@ -583,15 +630,11 @@ fn player_request(id: &str, body: &V, api_key: &str) -> Result<StreamInfo, Strin
     if let Some(visitor) = visitor {
         request = request.header("X-Goog-Visitor-Id", visitor);
     }
-    let raw = request
+    let mut response = request
         .send_json(body)
-        .map_err(|e| youtube_http_error("player", e))?
-        .body_mut()
-        .with_config()
-        .limit(8 << 20)
-        .read_to_string()
-        .map_err(|e| e.to_string())?;
-    player_reply(&raw, id)
+        .map_err(|e| youtube_http_error("player", e))?;
+    let fields = youtube_document(response.body_mut(), &script_path()?, "info", 8 << 20)?;
+    player_fields(fields, id)
 }
 #[test]
 fn watch_only_public_matches() {
@@ -744,18 +787,8 @@ fn direct_fields<const LIMIT: usize>(
         ))
         .send_json(body)
         .map_err(|e| e.to_string())?;
-    let raw = response
-        .body_mut()
-        .with_config()
-        .limit(if cmd == "search" { 4 << 20 } else { 6 << 20 })
-        .read_to_string()
-        .map_err(|e| e.to_string())?;
-    let mapped = run_script("mapResponse", &path, cmd, &raw)?;
-    if !mapped.trim_start().starts_with('{') {
-        return Err("Esquema de script incompatible".into());
-    }
-    let fields: BrowseFields<LIMIT> =
-        serde_json::from_str(&mapped).map_err(|e| format!("JSON de script inválido: {e}"))?;
+    let limit = if cmd == "search" { 4 << 20 } else { 6 << 20 };
+    let fields: BrowseFields<LIMIT> = youtube_document(response.body_mut(), &path, cmd, limit)?;
     let rows = fields
         .contents
         .ok_or("Respuesta sin contenido compatible")?;
@@ -981,12 +1014,16 @@ fn read_body<T: serde::de::DeserializeOwned>(req: ApiRequest, limit: u64) -> Res
             ureq::Error::StatusCode(code) => format!("HTTP {code}"),
             other => other.to_string(),
         })?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_json()
-        .map_err(|e| e.to_string())
+    let body = response.body_mut();
+    if body.content_length().is_some_and(|len| len <= 128 * 1024) {
+        return body
+            .with_config()
+            .limit(limit)
+            .read_json()
+            .map_err(|e| e.to_string());
+    }
+    let input = BufReader::with_capacity(16 * 1024, body.with_config().limit(limit).reader());
+    serde_json::from_reader(input).map_err(|e| e.to_string())
 }
 fn read_api(req: ApiRequest, cmd: &str, metadata: bool) -> Reply {
     match cmd {
