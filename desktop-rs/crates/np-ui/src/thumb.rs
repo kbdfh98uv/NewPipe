@@ -230,35 +230,40 @@ fn reduced_jpeg_keeps_colors_and_aspect() {
     );
 }
 fn decode(bytes: &[u8], size: (u32, u32)) -> Option<ColorImage> {
-    if bytes.starts_with(&[0xff, 0xd8])
-        && let Some(rgb) = reduced_jpeg(bytes, size)
-    {
-        let rgb = if rgb.width() > size.0 || rgb.height() > size.1 {
-            image::DynamicImage::ImageRgb8(rgb)
-                .thumbnail(size.0, size.1)
-                .into_rgb8()
-        } else {
-            rgb
-        };
-        return Some(ColorImage::from_rgb(
-            [rgb.width() as usize, rgb.height() as usize],
-            rgb.as_raw(),
-        ));
-    }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_IMAGE_WIDTH);
-    limits.max_image_height = Some(MAX_IMAGE_HEIGHT);
-    limits.max_alloc = Some(MAX_IMAGE_ALLOC);
-    reader.limits(limits);
+    let reduced = bytes
+        .starts_with(&[0xff, 0xd8])
+        .then(|| reduced_jpeg(bytes, size))
+        .flatten();
+    let image = if let Some(rgb) = reduced {
+        image::DynamicImage::ImageRgb8(rgb)
+    } else {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_IMAGE_WIDTH);
+        limits.max_image_height = Some(MAX_IMAGE_HEIGHT);
+        limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+        reader.limits(limits);
 
-    let image = reader.decode().ok()?.thumbnail(size.0, size.1).into_rgba8();
-    Some(ColorImage::from_rgba_unmultiplied(
-        [image.width() as usize, image.height() as usize],
-        image.as_raw(),
-    ))
+        reader.decode().ok()?
+    };
+    // Leave small images at native resolution. glow already scales them
+    // when painting. Do not materialize a second RGBA buffer for opaque RGB.
+    let fitted = if image.width() > size.0 || image.height() > size.1 {
+        image.thumbnail(size.0, size.1)
+    } else {
+        image
+    };
+    let dims = [fitted.width() as usize, fitted.height() as usize];
+    if dims.contains(&0) {
+        return None;
+    }
+    Some(match fitted {
+        image::DynamicImage::ImageRgb8(rgb) => ColorImage::from_rgb(dims, rgb.as_raw()),
+        image::DynamicImage::ImageLuma8(gray) => ColorImage::from_gray(dims, gray.as_raw()),
+        other => ColorImage::from_rgba_unmultiplied(dims, other.into_rgba8().as_raw()),
+    })
 }
 
 fn discard_cache(path: &Path, lock: &Mutex<u64>) {

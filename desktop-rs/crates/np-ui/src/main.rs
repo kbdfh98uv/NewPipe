@@ -1031,9 +1031,14 @@ impl App {
 }
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
-        if self.s.nano() {
-            raw.max_texture_side = Some(raw.max_texture_side.unwrap_or(2048).min(2048));
-        }
+        // egui uses the maximum texture side as the initial glyph atlas
+        // width. Avoid allocating a desktop GPU's full 16K width for text.
+        let atlas = if self.s.profile == "normal" {
+            4096
+        } else {
+            2048
+        };
+        raw.max_texture_side = Some(raw.max_texture_side.unwrap_or(atlas).min(atlas));
         if !self.sized
             && let Some(view) = raw.viewports.get(&egui::ViewportId::ROOT)
             && let (Some(screen), Some(inner)) = (view.monitor_size, view.inner_rect)
