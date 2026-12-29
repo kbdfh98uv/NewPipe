@@ -46,6 +46,8 @@ fn exercise() -> Result<(), Box<dyn std::error::Error>> {
                 np_extractor::script("payload", Path::new("youtube.js"), "search", "viajes")?;
             app.q = payload["query"].as_str().unwrap_or_default().into();
             app.items = np_extractor::videos(&json!(videos));
+            app.next_result.take();
+            app.generation = app.generation.wrapping_add(1);
             app.db
                 .record("Viaje", "https://example.invalid/local", None)?;
             #[cfg(feature = "mpv")]

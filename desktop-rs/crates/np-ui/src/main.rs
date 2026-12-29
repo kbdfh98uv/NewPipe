@@ -112,6 +112,7 @@ struct App {
     /// The last feed request left subscriptions out.
     feed_cut: bool,
     queue: Vec<String>,
+    next_result: std::cell::OnceCell<Option<usize>>,
     cursor: usize,
     pending_jump: Option<usize>,
     #[cfg(feature = "mpv")]
@@ -239,6 +240,7 @@ impl App {
             failed: false,
             feed_cut: false,
             queue: vec![],
+            next_result: Default::default(),
             cursor: 0,
             pending_jump: None,
             #[cfg(feature = "mpv")]
@@ -610,6 +612,7 @@ impl App {
         let (content, server) = result?;
         self.status.clear();
         self.active = server;
+        self.next_result.take();
         match content {
             Content::Video(item, rest) => {
                 #[cfg(not(feature = "mpv"))]
@@ -792,8 +795,23 @@ impl App {
             if self.queue.is_empty() {
                 ui.label("La cola está vacía.");
             }
+            let height = ui.spacing().interact_size.y.max(
+                ui.text_style_height(&egui::TextStyle::Button) + 2. * ui.spacing().button_padding.y,
+            );
             for i in 0..self.queue.len() {
-                if ui.button(&self.queue[i]).clicked() {
+                let size = egui::vec2(ui.available_width(), height);
+                if !ui.is_rect_visible(egui::Rect::from_min_size(ui.next_widget_position(), size)) {
+                    ui.allocate_space(size);
+                    continue;
+                }
+                if ui
+                    .add(
+                        egui::Button::new(&self.queue[i])
+                            .truncate()
+                            .min_size(egui::vec2(0., height)),
+                    )
+                    .clicked()
+                {
                     self.jump(ui.ctx(), i)
                 }
             }
@@ -1096,11 +1114,10 @@ impl eframe::App for App {
                     ui.label(&self.status);
                     if self.failed
                         && self.pending.is_none()
-                        && let Some((cmd, arg)) = self.last.clone()
+                        && let Some((cmd, arg)) = &self.last
                     {
-                        if ui.button("Reintentar").clicked() {
-                            self.request(&ctx, &cmd, arg.clone())
-                        }
+                        let retry = ui.button("Reintentar").clicked();
+                        let mut alternate = false;
                         if cmd == "info"
                             && self.s.instance.is_empty()
                             && !arg.is_empty()
@@ -1108,19 +1125,21 @@ impl eframe::App for App {
                                 .bytes()
                                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
                         {
-                            if self.s.direct_experimental
-                                && ui.button("Probar con Invidious").clicked()
-                            {
-                                self.request_from(
-                                    &ctx,
-                                    "info",
-                                    arg.clone(),
-                                    np_extractor::public_order(&self.preferred),
-                                );
-                            }
+                            alternate = self.s.direct_experimental
+                                && ui.button("Probar con Invidious").clicked();
                             if ui.button("Copiar enlace de YouTube").clicked() {
                                 ctx.copy_text(format!("https://www.youtube.com/watch?v={arg}"))
                             }
+                        }
+                        if alternate {
+                            self.request_from(
+                                &ctx,
+                                "info",
+                                arg.clone(),
+                                np_extractor::public_order(&self.preferred),
+                            );
+                        } else if retry && let Some((cmd, arg)) = self.last.take() {
+                            self.request(&ctx, &cmd, arg);
                         }
                     }
                 }

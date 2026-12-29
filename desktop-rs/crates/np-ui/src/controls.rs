@@ -294,12 +294,16 @@ impl App {
             .get(self.cursor + 1)
             .map(String::as_str)
             .or_else(|| {
-                let current = self.queue.get(self.cursor)?;
-                let i = self.items.iter().position(|v| &v.id == current)?;
-                self.items[i + 1..]
-                    .iter()
-                    .find(|v| !self.queue.contains(&v.id))
-                    .map(|v| v.id.as_str())
+                // Recompute only when the queue, cursor or result list changes.
+                let index = (*self.next_result.get_or_init(|| {
+                    let current = self.queue.get(self.cursor)?;
+                    let from = self.items.iter().position(|v| &v.id == current)? + 1;
+                    self.items[from..]
+                        .iter()
+                        .position(|v| !self.queue.contains(&v.id))
+                        .map(|offset| from + offset)
+                }))?;
+                self.items.get(index).map(|v| v.id.as_str())
             })
     }
     pub fn next(&mut self, ctx: &Context) {
@@ -469,19 +473,28 @@ impl App {
 #[cfg(feature = "mpv")]
 fn row(ui: &mut Ui, text: &str, right: &str, active: bool) -> bool {
     let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return hit.clicked();
+    }
     let painter = ui.painter();
     if hit.hovered() || hit.has_focus() || active {
         painter.rect_filled(rect, 8, Color32::from_gray(if active { 57 } else { 46 }));
     }
-    let right_rect = painter.text(
-        rect.right_center() - vec2(10., 0.),
-        Align2::RIGHT_CENTER,
-        right,
-        FontId::proportional(13.),
-        Color32::from_gray(190),
-    );
     let mut clip = rect;
-    clip.max.x = right_rect.left() - 6.;
+    clip.max.x = if right.is_empty() {
+        rect.right() - 16.
+    } else {
+        painter
+            .text(
+                rect.right_center() - vec2(10., 0.),
+                Align2::RIGHT_CENTER,
+                right,
+                FontId::proportional(13.),
+                Color32::from_gray(190),
+            )
+            .left()
+            - 6.
+    };
     painter.with_clip_rect(clip.intersect(ui.clip_rect())).text(
         rect.left_center() + vec2(10., 0.),
         Align2::LEFT_CENTER,

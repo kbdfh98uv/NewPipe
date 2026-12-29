@@ -175,7 +175,9 @@ impl App {
     fn home(&mut self) {
         self.tab = 0;
         self.clear_query();
-        self.items.clear();
+        self.items = Vec::new();
+        self.next_result.take();
+        self.related = Default::default();
         if self.pending.is_none() {
             self.failed = false;
             self.status.clear();
@@ -686,6 +688,7 @@ impl App {
                             }
                             if ui.button("Agregar a la cola").clicked() {
                                 self.status = if super::enqueue(&mut self.queue, &item.id) {
+                                    self.next_result.take();
                                     "Añadido a la cola".into()
                                 } else {
                                     format!("Cola llena · máximo {} videos", super::MAX_QUEUE_ITEMS)
