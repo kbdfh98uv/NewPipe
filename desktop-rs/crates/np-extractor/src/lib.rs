@@ -58,7 +58,10 @@ pub fn videos(v: &V) -> Vec<StreamInfo> {
         match v {
             V::Array(a) => {
                 for item in a {
-                    visit(item, out)
+                    visit(item, out);
+                    if out.len() >= 60 {
+                        break;
+                    }
                 }
             }
             V::Object(m) => {
@@ -86,20 +89,29 @@ pub fn videos(v: &V) -> Vec<StreamInfo> {
                                 .find(|s| !s.is_empty())
                                 .unwrap_or_default(),
                             duration: title(&r["lengthText"]),
-                            detail: [
-                                title(&r["shortViewCountText"]),
-                                title(&r["publishedTimeText"]),
-                            ]
-                            .into_iter()
-                            .filter(|s| !s.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" · "),
+                            detail: {
+                                let mut views = title(&r["shortViewCountText"]);
+                                let date = title(&r["publishedTimeText"]);
+                                if views.is_empty() {
+                                    date
+                                } else {
+                                    if !date.is_empty() {
+                                        views.reserve(" · ".len() + date.len());
+                                        views.push_str(" · ");
+                                        views.push_str(&date);
+                                    }
+                                    views
+                                }
+                            },
                             ..Default::default()
                         })
                     }
                 } else {
                     for child in m.values() {
-                        visit(child, out)
+                        visit(child, out);
+                        if out.len() >= 60 {
+                            break;
+                        }
                     }
                 }
             }
@@ -265,11 +277,14 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
     Ok(item)
 }
 pub fn channel(id: &str, v: &V) -> ChannelInfo {
+    channel_fields(id, &v["metadata"], &v["contents"])
+}
+fn channel_fields(id: &str, metadata: &V, contents: &V) -> ChannelInfo {
     ChannelInfo {
         id: id.into(),
-        name: string(&v["metadata"]["channelMetadataRenderer"]["title"]),
-        description: string(&v["metadata"]["channelMetadataRenderer"]["description"]),
-        videos: videos(&v["contents"]),
+        name: string(&metadata["channelMetadataRenderer"]["title"]),
+        description: string(&metadata["channelMetadataRenderer"]["description"]),
+        videos: videos(contents),
     }
 }
 pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
@@ -775,14 +790,28 @@ fn browse_direct(
         .limit(if cmd == "search" { 4 << 20 } else { 6 << 20 })
         .read_to_string()
         .map_err(|e| e.to_string())?;
-    let v = script("mapResponse", &path, cmd, &raw)?;
+    // Ignore tracking, top-level response context and other unrelated trees.
+    #[derive(serde::Deserialize)]
+    struct BrowseFields {
+        #[serde(default)]
+        contents: V,
+        #[serde(default)]
+        metadata: V,
+    }
+    let mapped = run_script("mapResponse", &path, cmd, &raw)?;
+    if !mapped.trim_start().starts_with('{') {
+        return Err("Esquema de script incompatible".into());
+    }
+    let fields: BrowseFields =
+        serde_json::from_str(&mapped).map_err(|e| format!("JSON de script inválido: {e}"))?;
+    drop(mapped);
     drop(raw);
-    if v["contents"].is_null() {
+    if fields.contents.is_null() {
         return Err("Respuesta sin contenido compatible".into());
     }
     Ok(match cmd {
-        "search" => Page::Rows(videos(&v["contents"])),
-        _ => Page::Channel(channel(arg, &v)),
+        "search" => Page::Rows(videos(&fields.contents)),
+        _ => Page::Channel(channel_fields(arg, &fields.metadata, &fields.contents)),
     })
 }
 type Reply = Result<V, String>;
