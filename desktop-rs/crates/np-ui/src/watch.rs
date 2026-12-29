@@ -13,6 +13,9 @@ struct Entry {
     token: String,
     author: String,
     text: String,
+    preview_end: Option<usize>,
+    links: Box<[TimeLink]>,
+    layout: Option<(f32, f32, f32)>,
     date: String,
     likes: u64,
     replies: u64,
@@ -57,6 +60,11 @@ fn parse(v: &Value) -> Result<Vec<Entry>, String> {
             if body.is_empty() {
                 return None;
             }
+            let text: String = body
+                .chars()
+                .filter(|c| !matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{fe0e}'))
+                .take(5000)
+                .collect();
             Some(Entry {
                 channel: x["authorId"].as_str().unwrap_or_default().into(),
                 token: token(&x["replies"]),
@@ -72,11 +80,10 @@ fn parse(v: &Value) -> Result<Vec<Entry>, String> {
                     .chars()
                     .take(64)
                     .collect(),
-                text: body
-                    .chars()
-                    .filter(|c| !matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{fe0e}'))
-                    .take(5000)
-                    .collect(),
+                preview_end: text.char_indices().nth(240).map(|v| v.0),
+                links: timestamps(&text),
+                layout: None,
+                text,
                 likes: x["likeCount"].as_u64().unwrap_or_default(),
                 replies: x["replies"]["replyCount"].as_u64().unwrap_or_default(),
                 pinned: x["isPinned"].as_bool().unwrap_or_default(),
@@ -98,7 +105,7 @@ impl Discussion {
 }
 impl App {
     pub(super) fn show_comments(&mut self, ctx: &Context) {
-        let Some(id) = self.queue.get(self.cursor).cloned() else {
+        let Some(id) = self.queue.get(self.cursor) else {
             return;
         };
         if self.full {
@@ -109,6 +116,7 @@ impl App {
         if self.comments.loaded || self.comments.pending.is_some() {
             return;
         }
+        let id = id.clone();
         let base = np_extractor::route(&self.s, "comments", &self.preferred);
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
@@ -277,68 +285,70 @@ impl App {
     fn related(&mut self, ui: &mut Ui) {
         let mut open = None;
         let mut channel = None;
-        ScrollArea::vertical().id_salt("related").show(ui, |ui| {
-            for item in self
-                .items
-                .iter()
-                .filter(|v| Some(&v.id) != self.queue.get(self.cursor))
-            {
-                let w = ui.available_width();
-                let (r, hit) = ui.allocate_exact_size(vec2(w, 84.), Sense::click());
-                if !ui.is_rect_visible(r) {
-                    continue;
-                }
-                let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-                if hit.clicked() {
-                    if !item.channel_id.is_empty()
-                        && hit.interact_pointer_pos().is_some_and(|point| {
-                            point.x > r.left() + 154. && (42.0..60.).contains(&(point.y - r.top()))
-                        })
-                    {
-                        channel = Some(item.channel_id.clone());
-                    } else {
-                        open = Some(item.id.clone());
+        let current = self.queue.get(self.cursor);
+        let related = self.items.iter().filter(|v| Some(&v.id) != current);
+        let count = related.clone().count();
+        ScrollArea::vertical()
+            .id_salt("related")
+            .show_rows(ui, 84., count, |ui, range| {
+                for item in related.skip(range.start).take(range.len()) {
+                    let w = ui.available_width();
+                    let (r, hit) = ui.allocate_exact_size(vec2(w, 84.), Sense::click());
+                    if !ui.is_rect_visible(r) {
+                        continue;
                     }
-                }
-                let thumb = Rect::from_min_size(r.min, vec2(144., 81.));
-                let p = ui.painter();
-                p.rect_filled(thumb, 10, Color32::from_gray(38));
-                self.cache.show(ui, &item.thumbnail, thumb);
-                if !item.duration.is_empty() {
-                    let g = p.layout_no_wrap(item.duration.clone(), bold(11.), Color32::WHITE);
-                    let pos = thumb.max - g.size() - vec2(8., 6.);
-                    p.rect_filled(
-                        Rect::from_min_size(pos, g.size()).expand(2.),
-                        3,
-                        Color32::from_black_alpha(210),
-                    );
-                    p.galley(pos, g, Color32::WHITE);
-                }
-                let title = Rect::from_min_max(r.min + vec2(154., 0.), r.max);
-                label(
-                    p,
-                    title,
-                    &item.title,
-                    bold(14.),
-                    if hit.hovered() {
-                        Color32::LIGHT_BLUE
-                    } else {
-                        Color32::WHITE
-                    },
-                    2,
-                );
-                for (y, text) in [(42., &item.author), (60., &item.detail)] {
+                    let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
+                    if hit.clicked() {
+                        if !item.channel_id.is_empty()
+                            && hit.interact_pointer_pos().is_some_and(|point| {
+                                point.x > r.left() + 154.
+                                    && (42.0..60.).contains(&(point.y - r.top()))
+                            })
+                        {
+                            channel = Some(item.channel_id.clone());
+                        } else {
+                            open = Some(item.id.clone());
+                        }
+                    }
+                    let thumb = Rect::from_min_size(r.min, vec2(144., 81.));
+                    let p = ui.painter();
+                    p.rect_filled(thumb, 10, Color32::from_gray(38));
+                    self.cache.show(ui, &item.thumbnail, thumb);
+                    if !item.duration.is_empty() {
+                        let g = p.layout_no_wrap(item.duration.clone(), bold(11.), Color32::WHITE);
+                        let pos = thumb.max - g.size() - vec2(8., 6.);
+                        p.rect_filled(
+                            Rect::from_min_size(pos, g.size()).expand(2.),
+                            3,
+                            Color32::from_black_alpha(210),
+                        );
+                        p.galley(pos, g, Color32::WHITE);
+                    }
+                    let title = Rect::from_min_max(r.min + vec2(154., 0.), r.max);
                     label(
                         p,
-                        title.translate(vec2(0., y)),
-                        text,
-                        FontId::proportional(12.),
-                        DIM,
-                        1,
+                        title,
+                        &item.title,
+                        bold(14.),
+                        if hit.hovered() {
+                            Color32::LIGHT_BLUE
+                        } else {
+                            Color32::WHITE
+                        },
+                        2,
                     );
+                    for (y, text) in [(42., &item.author), (60., &item.detail)] {
+                        label(
+                            p,
+                            title.translate(vec2(0., y)),
+                            text,
+                            FontId::proportional(12.),
+                            DIM,
+                            1,
+                        );
+                    }
                 }
-            }
-        });
+            });
         if let Some(id) = channel {
             self.request(ui.ctx(), "channel", id);
         } else if let Some(id) = open {
@@ -468,12 +478,20 @@ fn timestamp(word: &str) -> Option<u32> {
     }
     (count > 0).then_some(n)
 }
-fn body(ui: &mut Ui, text: &str, action: &mut Option<CommentAction>) {
-    let mut job = text::LayoutJob::default();
+// The 5000-character limit bounds both byte and character offsets to u16.
+// egui uses character positions for hit testing, Rust slices use bytes.
+struct TimeLink {
+    bytes: std::ops::Range<u16>,
+    chars: std::ops::Range<u16>,
+    seconds: u32,
+}
+
+fn timestamps(text: &str) -> Box<[TimeLink]> {
+    if !text.contains(':') {
+        return Box::default();
+    }
     let mut links = Vec::new();
-    let mut index = 0;
-    let mut offset = 0;
-    let normal = TextFormat::simple(FontId::proportional(14.), Color32::from_gray(240));
+    let mut index = 0u16;
     let mut chars = text.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
         if !ch.is_ascii_digit() && ch != ':' {
@@ -490,26 +508,64 @@ fn body(ui: &mut Ui, text: &str, action: &mut Option<CommentAction>) {
             index += 1;
         }
         let end = chars.peek().map_or(text.len(), |p| p.0);
-        if let Some(sec) = timestamp(&text[start..end]) {
-            job.append(&text[offset..start], 0., normal.clone());
-            job.append(
-                &text[start..end],
-                0.,
-                TextFormat::simple(FontId::proportional(14.), Color32::from_rgb(96, 184, 255)),
-            );
-            links.push((from..index, sec));
-            offset = end;
+        if let Some(seconds) = timestamp(&text[start..end]) {
+            links.push(TimeLink {
+                bytes: start as u16..end as u16,
+                chars: from..index,
+                seconds,
+            });
         }
     }
+    links.into_boxed_slice()
+}
+
+fn body(ui: &mut Ui, entry: &Entry, action: &mut Option<CommentAction>) {
+    let end = if entry.expanded {
+        entry.text.len()
+    } else {
+        entry.preview_end.unwrap_or(entry.text.len())
+    };
+    let text = &entry.text[..end];
+    let clipped = end < entry.text.len();
+    let links = &entry.links[..entry
+        .links
+        .partition_point(|l| usize::from(l.bytes.end) <= end)];
+    let normal = TextFormat::simple(FontId::proportional(14.), Color32::from_gray(240));
     if links.is_empty() {
+        let plain = if clipped {
+            RichText::new(format!("{text}…"))
+        } else {
+            RichText::new(text)
+        };
         ui.add(
-            Label::new(RichText::new(text).size(14.).color(normal.color))
+            Label::new(plain.size(14.).color(normal.color))
                 .wrap()
                 .selectable(true),
         );
         return;
     }
+    let mut job = text::LayoutJob::default();
+    job.text.reserve(text.len() + 3);
+    let mut offset = 0;
+    for link in links {
+        let start = usize::from(link.bytes.start);
+        let end = usize::from(link.bytes.end);
+        job.append(&text[offset..start], 0., normal.clone());
+        job.append(
+            &text[start..end],
+            0.,
+            TextFormat::simple(FontId::proportional(14.), Color32::from_rgb(96, 184, 255)),
+        );
+        offset = end;
+    }
     job.append(&text[offset..], 0., normal);
+    if clipped {
+        job.append(
+            "…",
+            0.,
+            TextFormat::simple(FontId::proportional(14.), Color32::from_gray(240)),
+        );
+    }
     let (pos, g, hit) = Label::new(job)
         .wrap()
         .sense(Sense::click())
@@ -524,17 +580,34 @@ fn body(ui: &mut Ui, text: &str, action: &mut Option<CommentAction>) {
         } else {
             cursor.index
         };
-        if let Some((_, sec)) = links.iter().find(|(range, _)| range.contains(&idx.0)) {
+        let index = idx.0 as u16;
+        if let Some(link) = links.get(links.partition_point(|l| l.chars.end <= index))
+            && link.chars.contains(&index)
+        {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             if hit.clicked() {
-                *action = Some(CommentAction::Seek(*sec));
+                *action = Some(CommentAction::Seek(link.seconds));
             }
         }
     }
     ui.painter().galley(pos, g, Color32::WHITE);
 }
 fn comment(ui: &mut Ui, entry: &mut Entry, action: &mut Option<CommentAction>) {
-    ui.horizontal_top(|ui| {
+    let width = ui.available_width();
+    let scale = ui.ctx().pixels_per_point();
+    if let Some((w, dpi, height)) = entry.layout
+        && w == width
+        && dpi == scale
+        && !ui.is_rect_visible(Rect::from_min_size(
+            ui.next_widget_position(),
+            vec2(width, height),
+        ))
+    {
+        ui.allocate_space(vec2(width, height));
+        return;
+    }
+    let expanded = entry.expanded;
+    let row = ui.horizontal_top(|ui| {
         let can_open = !entry.channel.is_empty();
         let (avatar, hit) = ui.allocate_exact_size(
             Vec2::splat(32.),
@@ -591,15 +664,8 @@ fn comment(ui: &mut Ui, entry: &mut Entry, action: &mut Option<CommentAction>) {
                 }
                 ui.label(RichText::new(&entry.date).size(12.).color(DIM));
             });
-            let cut = entry.text.char_indices().nth(240).map(|v| v.0);
-            if let Some(end) = cut
-                && !entry.expanded
-            {
-                body(ui, &format!("{}…", &entry.text[..end]), action);
-            } else {
-                body(ui, &entry.text, action);
-            }
-            if cut.is_some()
+            body(ui, entry, action);
+            if entry.preview_end.is_some()
                 && ui
                     .small_button(if entry.expanded {
                         "Mostrar menos"
@@ -617,6 +683,8 @@ fn comment(ui: &mut Ui, entry: &mut Entry, action: &mut Option<CommentAction>) {
             );
         });
     });
+    entry.layout =
+        (expanded == entry.expanded).then_some((width, scale, row.response.rect.height()));
 }
 #[test]
 fn timestamps_in_comments() {

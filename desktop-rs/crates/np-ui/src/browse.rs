@@ -17,7 +17,9 @@ const TOPICS: [&str; 9] = [
 ];
 const NAV: [&str; 4] = ["Inicio", "Suscripciones", "Biblioteca", "Reproductor"];
 pub(super) fn bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("bold".into()))
+    static FAMILY: std::sync::LazyLock<FontFamily> =
+        std::sync::LazyLock::new(|| FontFamily::Name("bold".into()));
+    FontId::new(size, FontFamily::clone(&FAMILY))
 }
 pub fn app_icon() -> IconData {
     let mut rgba = Vec::with_capacity(64 * 64 * 4);

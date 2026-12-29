@@ -200,7 +200,8 @@ fn cached(path: &Path, lock: &Mutex<u64>, size: (u32, u32)) -> Option<ColorImage
         return None;
     }
 
-    let mut bytes = Vec::with_capacity(length as usize);
+    // Leave room for the EOF probe without doubling the allocation.
+    let mut bytes = Vec::with_capacity(length as usize + 1);
     if (&file)
         .take(MAX_THUMB_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -249,6 +250,7 @@ fn load(
     max: u64,
     size: (u32, u32),
     cancel: &AtomicBool,
+    bytes: &mut Vec<u8>,
 ) -> Option<ColorImage> {
     if cancel.load(Ordering::Relaxed) {
         return None;
@@ -258,7 +260,9 @@ fn load(
     let path = format!("{DIR}/{:016x}.npthumb", h.finish());
     let path = Path::new(&path);
 
-    if let Some(image) = cached(path, lock, size) {
+    if max != 0
+        && let Some(image) = cached(path, lock, size)
+    {
         return Some(image);
     }
 
@@ -266,12 +270,20 @@ fn load(
         return None;
     }
     let mut response = a.get(url).call().ok()?;
+    bytes.clear();
+    if let Some(size) = response
+        .headers()
+        .get("content-length")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.parse::<usize>().ok())
+    {
+        bytes.reserve(size.min(64 * 1024));
+    }
     let mut stream = response
         .body_mut()
         .with_config()
         .limit(MAX_THUMB_BYTES as u64)
         .reader();
-    let mut bytes = Vec::new();
     let mut chunk = [0; 16384];
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -286,10 +298,12 @@ fn load(
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let image = decode(&bytes, size)?;
+    let image = decode(bytes, size)?;
 
     // Cache only verified images. A poisoned lock must not block display.
-    store(path, &bytes, lock, max);
+    if max > 0 && !cancel.load(Ordering::Relaxed) {
+        store(path, bytes, lock, max);
+    }
     Some(image)
 }
 impl Cache {
@@ -318,13 +332,26 @@ impl Cache {
                             .timeout_global(Some(Duration::from_secs(5)))
                             .build(),
                     );
+                    let mut scratch = Vec::new();
                     loop {
                         let msg = match q.lock() {
                             Ok(r) => r.recv(),
                             Err(_) => return,
                         };
                         let Ok((url, cancel)) = msg else { return };
-                        let img = load(&a, &url, &lock, disk, size, &cancel);
+                        let img = load(&a, &url, &lock, disk, size, &cancel, &mut scratch);
+                        // Reuse the buffer for small JPEGs only. Release large
+                        // responses before a potentially blocking channel send.
+                        if scratch.capacity() > 64 * 1024 {
+                            scratch = Vec::new();
+                        } else {
+                            scratch.clear();
+                        }
+                        let img = if cancel.load(Ordering::Relaxed) {
+                            None
+                        } else {
+                            img
+                        };
                         if out.send((url, img)).is_err() {
                             return;
                         }
@@ -420,13 +447,13 @@ impl Cache {
         }
     }
     pub fn accent(&self, url: &str) -> Option<Color32> {
-        self.textures.iter().find(|t| t.0 == url).map(|t| t.2)
+        self.textures.iter().rfind(|t| t.0 == url).map(|t| t.2)
     }
     pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) {
         if !ui.is_rect_visible(rect) || self.cap == 0 || !supported_thumbnail_url(url) {
             return;
         }
-        if let Some(i) = self.textures.iter().position(|p| p.0 == url)
+        if let Some(i) = self.textures.iter().rposition(|p| p.0 == url)
             && let Some(item) = self.textures.remove(i)
         {
             let ratio = item.1.aspect_ratio() / rect.aspect_ratio();
