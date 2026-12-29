@@ -707,6 +707,7 @@ fn comment(ui: &mut Ui, entry: &mut Entry, action: &mut Option<CommentAction>) {
                 ui.small("Fijado por el canal");
             }
             ui.horizontal_wrapped(|ui| {
+                let name = entry.author.trim_start_matches('@');
                 let author = RichText::new(format!("@{name}"))
                     .font(bold(13.))
                     .color(Color32::WHITE);

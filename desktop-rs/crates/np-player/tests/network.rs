@@ -118,6 +118,7 @@ fn position_appears_once_loaded() {
     ] {
         p.event(0.).unwrap();
         p.take_controls_changed();
+        p.take_sound_changed();
         p.command(&["set", property, value]).unwrap();
         let name = if property == "pause" {
             c"pause"
@@ -130,7 +131,12 @@ fn position_appears_once_loaded() {
             rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
                 .unwrap();
             p.event(0.).unwrap();
-            if p.take_controls_changed() && p.property(property).as_deref() == Some(value) {
+            let changed = if property == "mute" {
+                p.take_sound_changed()
+            } else {
+                p.take_controls_changed()
+            };
+            if changed && p.property(property).as_deref() == Some(value) {
                 break;
             }
         }

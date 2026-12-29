@@ -1190,7 +1190,7 @@ fn merge(channels: Vec<Vec<V>>) -> Vec<V> {
     let dated = channels.iter().flatten().all(|v| !v["published"].is_null());
     let longest = channels.iter().map(Vec::len).max().unwrap_or(0);
     let mut channels: Vec<_> = channels.into_iter().map(Vec::into_iter).collect();
-    let mut items = Vec::with_capacity(channels.iter().map(Vec::len).sum());
+    let mut items = Vec::with_capacity(channels.iter().map(|c| c.len()).sum());
     for _ in 0..longest {
         items.extend(channels.iter_mut().filter_map(Iterator::next));
     }
