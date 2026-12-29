@@ -73,7 +73,7 @@ pub struct Cache {
 const DIR: &str = "thumbnails";
 const FAILURE_TTL: Duration = Duration::from_secs(30);
 const MAX_FAILED_URLS: usize = 128;
-const MAX_THUMB_URL_LEN: usize = 16 * 1024;
+const MAX_THUMB_URL_LEN: usize = 4 * 1024;
 
 fn supported_thumbnail_url(url: &str) -> bool {
     url.len() <= MAX_THUMB_URL_LEN && (url.starts_with("https://") || url.starts_with("http://"))
