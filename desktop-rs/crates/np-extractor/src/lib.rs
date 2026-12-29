@@ -824,6 +824,16 @@ fn api_response(
     page: u32,
     metadata: bool,
 ) -> Reply {
+    read_api(api_request(a, base, cmd, arg, page)?, cmd, metadata)
+}
+type ApiRequest = ureq::RequestBuilder<ureq::typestate::WithoutBody>;
+fn api_request(
+    a: &ureq::Agent,
+    base: &str,
+    cmd: &str,
+    arg: &str,
+    page: u32,
+) -> Result<ApiRequest, String> {
     let root = format!("{}/api/v1", base.trim_end_matches('/'));
     let id = arg
         .bytes()
@@ -842,7 +852,7 @@ fn api_response(
         "info" if id => a.get(format!("{root}/videos/{arg}")),
         _ => return Err("Comando o ID no válido".into()),
     };
-    read_api(req, cmd, metadata)
+    Ok(req)
 }
 fn invidious(
     a: &ureq::Agent,
@@ -861,8 +871,20 @@ fn invidious(
     }
     normalize_api(base, cmd, arg, v, metadata)
 }
-/// Continuations belong to the server that returned the parent thread.
+pub fn discussion(bases: &str, id: &str) -> Result<(DiscussionPage, String), String> {
+    if bases.is_empty() {
+        return Err("Los comentarios requieren una instancia Invidious".into());
+    }
+    try_servers(bases, |base| {
+        let req = api_request(agent(), base, "comments", id, 1)?;
+        Ok((read_discussion(req)?, base.to_owned()))
+    })
+}
 pub fn replies(base: &str, id: &str, token: &str) -> Reply {
+    serde_json::to_value(discussion_replies(base, id, token)?).map_err(|e| e.to_string())
+}
+/// Continuations belong to the server that returned the parent thread.
+pub fn discussion_replies(base: &str, id: &str, token: &str) -> Result<DiscussionPage, String> {
     if id.is_empty()
         || !id
             .bytes()
@@ -873,16 +895,8 @@ pub fn replies(base: &str, id: &str, token: &str) -> Reply {
     {
         return Err("Hilo no disponible".into());
     }
-    read_api(
-        agent()
-            .get(format!(
-                "{}/api/v1/comments/{id}",
-                base.trim_end_matches('/')
-            ))
-            .query("continuation", token),
-        "comments",
-        false,
-    )
+    let req = api_request(agent(), base, "comments", id, 1)?.query("continuation", token);
+    read_discussion(req)
 }
 // The UI only needs playback fields. Invidious can also send large arrays of
 // recommendations and HTML descriptions. Skip these in the streaming reader.
@@ -924,21 +938,21 @@ impl<'de> serde::Deserialize<'de> for PlaybackFields {
 }
 // Skip nested HTML, avatars and unrelated channel metadata before creating a JSON tree.
 #[derive(serde::Deserialize, serde::Serialize)]
-struct DiscussionPage {
-    comments: Vec<CommentFields>,
+pub struct DiscussionPage {
+    pub comments: Vec<CommentFields>,
     #[serde(default)]
-    continuation: V,
+    pub continuation: V,
 }
 #[derive(serde::Deserialize, serde::Serialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct CommentFields {
-    author: V,
-    author_id: V,
-    content: V,
-    published_text: V,
-    is_pinned: V,
-    like_count: V,
-    replies: V,
+pub struct CommentFields {
+    pub author: V,
+    pub author_id: V,
+    pub content: V,
+    pub published_text: V,
+    pub is_pinned: V,
+    pub like_count: V,
+    pub replies: V,
 }
 #[test]
 fn compact_thread_keeps_replies() {
@@ -948,11 +962,11 @@ fn compact_thread_keeps_replies() {
     assert_eq!(row["replies"]["continuation"], "x");
     assert!(row.get("contentHtml").is_none());
 }
-fn read_api(
-    req: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
-    cmd: &str,
-    metadata: bool,
-) -> Reply {
+fn read_discussion(req: ApiRequest) -> Result<DiscussionPage, String> {
+    read_body(req, 2 << 20)
+}
+
+fn read_body<T: serde::de::DeserializeOwned>(req: ApiRequest, limit: u64) -> Result<T, String> {
     let mut response = req
         .config()
         .timeout_global(Some(Duration::from_secs(4)))
@@ -962,24 +976,20 @@ fn read_api(
             ureq::Error::StatusCode(code) => format!("HTTP {code}"),
             other => other.to_string(),
         })?;
-    let body = response.body_mut().with_config().limit(match cmd {
-        "comments" => 2 << 20,
-        "info" => 8 << 20,
-        _ => 4 << 20,
-    });
-    if cmd == "info" && !metadata {
-        return body
-            .read_json::<PlaybackFields>()
-            .map(|v| v.0)
-            .map_err(|e| e.to_string());
+    response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_json()
+        .map_err(|e| e.to_string())
+}
+fn read_api(req: ApiRequest, cmd: &str, metadata: bool) -> Reply {
+    match cmd {
+        "comments" => serde_json::to_value(read_discussion(req)?).map_err(|e| e.to_string()),
+        "info" if !metadata => read_body::<PlaybackFields>(req, 8 << 20).map(|v| v.0),
+        "info" => read_body(req, 8 << 20),
+        _ => read_body(req, 4 << 20),
     }
-    if cmd == "comments" {
-        let page = body
-            .read_json::<DiscussionPage>()
-            .map_err(|e| e.to_string())?;
-        return serde_json::to_value(page).map_err(|e| e.to_string());
-    }
-    body.read_json().map_err(|e| e.to_string())
 }
 fn normalize_video(base: &str, normalized: &mut V) -> Result<(), String> {
     if !normalized.is_object() {

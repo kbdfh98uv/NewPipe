@@ -50,31 +50,53 @@ fn token(v: &Value) -> String {
         .into()
 }
 fn parse(v: &Value) -> Result<Vec<Entry>, String> {
-    let items = v["comments"]
-        .as_array()
-        .ok_or("Comentarios no disponibles")?;
-    Ok(items
-        .iter()
+    let page = serde_json::from_value::<np_extractor::DiscussionPage>(v.clone())
+        .map_err(|e| e.to_string())?;
+    Ok(entries(page.comments))
+}
+
+fn entries(items: Vec<np_extractor::CommentFields>) -> Vec<Entry> {
+    items
+        .into_iter()
         .filter_map(|x| {
-            let body = x["content"].as_str()?.trim();
+            let Value::String(mut text) = x.content else {
+                return None;
+            };
+            let body = text.trim();
             if body.is_empty() {
                 return None;
             }
-            let text: String = body
-                .chars()
-                .filter(|c| !matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{fe0e}'))
-                .take(5000)
-                .collect();
+            let start = text.len() - text.trim_start().len();
+            text.truncate(start + body.len());
+            if start > 0 {
+                text.drain(..start);
+            }
+            let mut count = 0;
+            text.retain(|c| {
+                if matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{fe0e}') {
+                    return false;
+                }
+                count += 1;
+                count <= 5000
+            });
+            if text.capacity() > text.len().saturating_mul(2) {
+                text.shrink_to_fit();
+            }
             Some(Entry {
-                channel: x["authorId"].as_str().unwrap_or_default().into(),
-                token: token(&x["replies"]),
-                author: x["author"]
+                channel: match x.author_id {
+                    Value::String(id) => id,
+                    _ => String::new(),
+                },
+                token: token(&x.replies),
+                author: x
+                    .author
                     .as_str()
                     .unwrap_or("Usuario")
                     .chars()
                     .take(80)
                     .collect(),
-                date: x["publishedText"]
+                date: x
+                    .published_text
                     .as_str()
                     .unwrap_or_default()
                     .chars()
@@ -84,14 +106,14 @@ fn parse(v: &Value) -> Result<Vec<Entry>, String> {
                 links: timestamps(&text),
                 layout: None,
                 text,
-                likes: x["likeCount"].as_u64().unwrap_or_default(),
-                replies: x["replies"]["replyCount"].as_u64().unwrap_or_default(),
-                pinned: x["isPinned"].as_bool().unwrap_or_default(),
+                likes: x.like_count.as_u64().unwrap_or_default(),
+                replies: x.replies["replyCount"].as_u64().unwrap_or_default(),
+                pinned: x.is_pinned.as_bool().unwrap_or_default(),
                 expanded: false,
             })
         })
         .take(50)
-        .collect())
+        .collect()
 }
 
 impl Discussion {
@@ -124,12 +146,8 @@ impl App {
         match std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(move || {
-                let result = np_extractor::fetch(&base, "comments", &id).and_then(|v| {
-                    Ok((
-                        parse(&v)?,
-                        v["instance"].as_str().unwrap_or_default().to_owned(),
-                    ))
-                });
+                let result = np_extractor::discussion(&base, &id)
+                    .map(|(page, base)| (entries(page.comments), base));
                 let _ = tx.send(result);
                 ctx.request_repaint();
             }) {
@@ -263,8 +281,14 @@ impl App {
             match std::thread::Builder::new()
                 .stack_size(1024 * 1024)
                 .spawn(move || {
-                    let result = np_extractor::replies(&base, &id, &token_value)
-                        .and_then(|v| Ok((parse(&v)?, token(&v))));
+                    let result =
+                        np_extractor::discussion_replies(&base, &id, &token_value).map(|page| {
+                            let next = match page.continuation {
+                                Value::String(t) if t.len() <= 16384 => t,
+                                _ => String::new(),
+                            };
+                            (entries(page.comments), next)
+                        });
                     let _ = tx.send(result);
                     ctx.request_repaint();
                 }) {
