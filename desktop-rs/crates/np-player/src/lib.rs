@@ -326,14 +326,14 @@ fn youtube_cdn_headers_are_scoped() {
 fn progress_accumulates_between_frames() {
     let mut saved = 0.;
     let mut writes = 0;
-    for frame in 1..=10 {
+    for frame in 1..=20 {
         let position = f64::from(frame) * 0.5;
         if progress_due(saved, position) {
             saved = position;
             writes += 1;
         }
     }
-    assert_eq!((writes, saved), (2, 4.));
+    assert_eq!((writes, saved), (2, 10.));
 }
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
