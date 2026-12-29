@@ -815,7 +815,7 @@ impl Pool {
     }
     pub fn for_profile(instance: String, nano: bool) -> std::io::Result<Self> {
         let workers = if nano { 1 } else { 2 };
-        let feed_limit = if nano { 8 } else { FEED_LIMIT };
+        let feed_limit = feed_limit(nano);
         let (tx, rx) = mpsc::sync_channel::<Job>(if nano { 2 } else { 8 });
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..workers {
@@ -1188,6 +1188,10 @@ fn try_servers<T>(
     Err(errors.join(" · "))
 }
 pub const FEED_LIMIT: usize = 32;
+pub const NANO_FEED_LIMIT: usize = 8;
+pub const fn feed_limit(nano: bool) -> usize {
+    if nano { NANO_FEED_LIMIT } else { FEED_LIMIT }
+}
 
 /// Newest first when every video has a date. Direct YouTube sends none,
 /// so there the channels take turns instead of appearing one after another.

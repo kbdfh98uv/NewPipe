@@ -684,7 +684,7 @@ impl App {
                 if cmd == "feed" && self.feed_cut {
                     self.status = format!(
                         "El feed incluye solo las primeras {} suscripciones",
-                        np_extractor::FEED_LIMIT
+                        np_extractor::feed_limit(self.s.nano())
                     );
                 }
             }
@@ -840,15 +840,16 @@ impl App {
             [("Playlists", List::Playlists), ("Historial", List::History)]
         };
         if subs {
+            let feed_limit = np_extractor::feed_limit(self.s.nano());
             if ui.button("Actualizar feed").clicked()
                 && let Ok(rows) = self
                     .db
-                    .page(List::Subscriptions, 0, np_extractor::FEED_LIMIT + 1)
+                    .page(List::Subscriptions, 0, feed_limit + 1)
             {
-                self.feed_cut = rows.len() > np_extractor::FEED_LIMIT;
+                self.feed_cut = rows.len() > feed_limit;
                 let ids = rows
                     .iter()
-                    .take(np_extractor::FEED_LIMIT)
+                    .take(feed_limit)
                     .filter_map(|(_, s)| s.rsplit('/').next())
                     .collect::<Vec<_>>()
                     .join("\n");
