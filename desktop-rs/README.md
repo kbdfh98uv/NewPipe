@@ -173,6 +173,7 @@ El workflow de la rama también define comprobaciones para Linux y Windows y una
 ## Documentación
 
 - [Propósito y principios](docs/PURPOSE.md): por qué existe el proyecto, qué prioriza y qué no promete.
+- [Guía de uso](docs/USAGE.md): navegación, biblioteca, atajos, controles, subtítulos, comentarios y diagnóstico.
 - [Estado y validación](docs/STATUS.md): funciones presentes, cobertura automática y pruebas pendientes.
 - [Arquitectura](docs/ARCHITECTURE.md): módulos, flujo de datos, persistencia y vida del reproductor.
 - [Presupuestos y benchmarks](docs/BUDGETS.md): medidas, condiciones y objetivos de memoria/rendimiento.
