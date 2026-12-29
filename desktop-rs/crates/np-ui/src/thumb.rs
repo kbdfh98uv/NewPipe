@@ -48,6 +48,14 @@ impl Textures {
     }
 }
 
+#[derive(Default)]
+struct Pressure {
+    checked: Option<Instant>,
+    limit: Option<usize>,
+    tile_bytes: usize,
+    requested: usize,
+}
+
 pub struct Cache {
     tx: mpsc::SyncSender<(Arc<str>, Arc<AtomicBool>)>,
     rx: mpsc::Receiver<Item>,
@@ -58,6 +66,7 @@ pub struct Cache {
     textures: Textures,
     pub bytes: usize,
     cap: usize,
+    pressure: Pressure,
     disk: Arc<OnceLock<Mutex<u64>>>,
 }
 const DIR: &str = "thumbnails";
@@ -140,7 +149,8 @@ fn prune(limit: u64, mut total: u64) -> u64 {
             }
         }
         if total == before {
-            break;
+            // Another process may have cleared the directory.
+            return disk_usage();
         }
     }
     total
@@ -468,7 +478,39 @@ impl Cache {
             textures: Default::default(),
             disk: lock,
             cap: usize::from(s.textures_mib.min(24)) << 20,
+            pressure: Pressure {
+                tile_bytes: size.0 as usize * size.1 as usize * 4,
+                ..Default::default()
+            },
         })
+    }
+    fn budget(&self) -> usize {
+        self.pressure
+            .limit
+            .map_or(self.cap, |limit| limit.min(self.cap))
+    }
+
+    // Called only on event-driven frames. Keep the lower budget in force
+    // during upload and scheduling, not just at eviction time.
+    pub fn begin_frame(&mut self, ctx: &Context, has_items: bool) {
+        self.pressure.requested = 0;
+        if (has_items || self.bytes > 0 || !self.pending.is_empty())
+            && self
+                .pressure
+                .checked
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            self.pressure.checked = Some(Instant::now());
+            self.pressure.limit = np_core::Settings::pressure_budget();
+            let budget = self.budget();
+            self.trim_to(budget);
+            if budget == 0 {
+                for (ticket, _) in self.pending.values() {
+                    ticket.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        self.drain(ctx);
     }
     pub fn disk_bytes(&self) -> Option<u64> {
         self.disk.get()?.try_lock().ok().map(|v| *v)
@@ -520,13 +562,14 @@ impl Cache {
             }
             if let Some(img) = img {
                 let cost = img.pixels().len() * 4;
-                if cost > self.cap {
+                let budget = self.budget();
+                if cost > budget {
                     continue;
                 }
                 if let Some(old) = self.textures.entries.remove(&url) {
                     self.bytes -= old.bytes;
                 }
-                self.trim_to(self.cap - cost);
+                self.trim_to(budget - cost);
                 if self.textures.entries.len() >= MAX_TEXTURES
                     && let Some(n) = self.textures.evict()
                 {
@@ -567,6 +610,15 @@ impl Cache {
     pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) {
         if !ui.is_rect_visible(rect) || self.cap == 0 || !supported_thumbnail_url(url) {
             return;
+        }
+        // Reserve visible tiles in display order. When a page is larger
+        // than the pressure budget, loading every hit would evict its peers
+        // and start another repaint/download cycle.
+        if self.pressure.limit.is_some() {
+            if self.pressure.requested + self.pressure.tile_bytes > self.budget() {
+                return;
+            }
+            self.pressure.requested += self.pressure.tile_bytes;
         }
         if let Some(item) = self.textures.get(url) {
             let ratio = item.aspect / rect.aspect_ratio();
@@ -640,6 +692,7 @@ fn texture_eviction() {
         failed_order: Default::default(),
         textures: Default::default(),
         cap: 16,
+        pressure: Default::default(),
         disk: Default::default(),
     };
     let cancel = Arc::new(AtomicBool::new(false));
@@ -688,6 +741,7 @@ fn failed_urls_expire_and_can_be_retried() {
         textures: Default::default(),
         bytes: 0,
         cap: 16,
+        pressure: Default::default(),
         disk: Default::default(),
     };
 
@@ -712,6 +766,7 @@ fn failed_url_cooldown_is_active() {
         textures: Default::default(),
         bytes: 0,
         cap: 16,
+        pressure: Default::default(),
         disk: Default::default(),
     };
 
@@ -732,6 +787,7 @@ fn failed_thumbnail_cache_evicts_the_oldest_entry() {
         textures: Default::default(),
         bytes: 0,
         cap: 16,
+        pressure: Default::default(),
         disk: Default::default(),
     };
 
@@ -759,6 +815,7 @@ fn repeated_thumbnail_failure_refreshes_without_duplicates() {
         textures: Default::default(),
         bytes: 0,
         cap: 16,
+        pressure: Default::default(),
         disk: Default::default(),
     };
     let url: Arc<str> = "https://example.org/retry.jpg".into();

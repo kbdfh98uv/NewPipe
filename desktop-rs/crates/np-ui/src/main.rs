@@ -151,8 +151,6 @@ struct App {
     #[cfg(feature = "mpv")]
     selected_height: u32,
     #[cfg(feature = "mpv")]
-    pressure_check_at: Option<std::time::Instant>,
-    #[cfg(feature = "mpv")]
     surface: Option<surface::Surface>,
     db: Db,
     s: Settings,
@@ -271,8 +269,6 @@ impl App {
             #[cfg(feature = "mpv")]
             selected_height: 0,
             #[cfg(feature = "mpv")]
-            pressure_check_at: None,
-            #[cfg(feature = "mpv")]
             retry: Default::default(),
             #[cfg(feature = "mpv")]
             saved: 0.,
@@ -321,7 +317,6 @@ impl App {
         self.surface = None;
         self.player_snapshot = None;
         self.player_poll_at = None;
-        self.pressure_check_at = None;
         self.buffering_since = None;
         self.deadline = None;
         self.candidate = None;
@@ -444,17 +439,6 @@ impl App {
             }
             if !state.paused {
                 ctx.request_repaint_after(tick);
-            }
-        }
-        if self.tab == 3
-            && self.cache.bytes > 0
-            && self
-                .pressure_check_at
-                .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_secs(2))
-        {
-            self.pressure_check_at = Some(now);
-            if let Some(limit) = Settings::pressure_budget() {
-                self.cache.trim_to(limit);
             }
         }
         if !self.opened_audio
@@ -733,7 +717,6 @@ impl App {
         self.buffering_since = None;
         self.selected_height = pair.primary().height;
         self.fallback = Some(pair.primary().url.clone());
-        self.pressure_check_at = None;
         self.diagnostics.updated = None;
         self.player_snapshot = self.player.as_ref().map(player::State::read);
         self.player_poll_at = Some(std::time::Instant::now());
@@ -1070,7 +1053,6 @@ impl eframe::App for App {
         #[cfg(all(feature = "mpv", target_os = "linux"))]
         let was_playing = self.player.is_some();
 
-        self.cache.drain(&ctx);
         self.check_timer(&ctx);
         #[cfg(feature = "mpv")]
         self.events(&ctx);
@@ -1088,6 +1070,7 @@ impl eframe::App for App {
             self.s.audio_only = self.opened_audio;
             self.status = e;
         }
+        self.cache.begin_frame(&ctx, !self.items.is_empty());
         let focus = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K));
         if focus {
             self.tab = 0

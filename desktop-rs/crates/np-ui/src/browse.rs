@@ -178,6 +178,9 @@ impl App {
         self.items = Vec::new();
         self.next_result.take();
         self.related = Default::default();
+        if self.s.nano() {
+            self.cache.trim_to(0);
+        }
         if self.pending.is_none() {
             self.failed = false;
             self.status.clear();
