@@ -34,8 +34,6 @@ pub fn select_manual<'a>(
     height: Option<u32>,
     audio_index: Option<usize>,
 ) -> Result<Selection<'a>, String> {
-    let muxed =
-        |v: &Track| v.mime.contains("mp4a") || v.mime.contains("opus") || v.mime.contains("vorbis");
     let chosen = match audio_index {
         Some(i) => Some(
             t.get(i)
@@ -44,10 +42,42 @@ pub fn select_manual<'a>(
         ),
         None => None,
     };
+    choose(t.iter(), s, height, chosen)
+}
+
+/// Exclude the failing URL without copying the remaining descriptions or
+/// silently falling back from confirmed original audio to an unknown dub.
+pub fn select_alternative<'a>(
+    t: &'a [Track],
+    s: &Settings,
+    failed: &str,
+    below: Option<u32>,
+) -> Option<Selection<'a>> {
+    let candidates = t
+        .iter()
+        .filter(|v| v.url.as_ref() != failed && below.is_none_or(|h| v.height < h));
+    let pair = choose(candidates, s, None, None).ok()?;
+    if below.is_some() && pair.primary.height == 0 {
+        return None;
+    }
+    if pair.role != AudioRole::Original && t.iter().any(|v| v.role == AudioRole::Original) {
+        return None;
+    }
+    Some(pair)
+}
+
+fn choose<'a>(
+    mut tracks: impl Iterator<Item = &'a Track> + Clone,
+    s: &Settings,
+    height: Option<u32>,
+    chosen: Option<&'a Track>,
+) -> Result<Selection<'a>, String> {
+    let muxed =
+        |v: &Track| v.mime.contains("mp4a") || v.mime.contains("opus") || v.mime.contains("vorbis");
     let visible = |v: &Track| height.is_none_or(|h| v.height == h);
     let original = chosen.map_or_else(
         || {
-            t.iter().any(|x| {
+            tracks.clone().any(|x| {
                 x.role == AudioRole::Original && (x.mime.starts_with("audio/") || visible(x))
             })
         },
@@ -59,7 +89,8 @@ pub fn select_manual<'a>(
         AudioRole::Unknown
     };
     let audio = chosen.or_else(|| {
-        t.iter()
+        tracks
+            .clone()
             .filter(|a| a.mime.starts_with("audio/") && a.role == role)
             .max_by_key(|a| a.bitrate)
     });
@@ -76,8 +107,8 @@ pub fn select_manual<'a>(
     let (av1_hw, h264_hw, vp9_hw) = (has("av1"), has("h264"), has("vp9"));
     let nano = s.nano();
     let prefer_vp9 = s.codec == "vp9";
-    let video = t
-        .iter()
+    let video = tracks
+        .clone()
         .filter(|x| {
             visible(x) && x.height > 0 && x.height <= s.height && x.role != AudioRole::Alternate
         })
@@ -110,7 +141,7 @@ pub fn select_manual<'a>(
             audio: if muxed(v) { None } else { audio },
         });
     }
-    t.iter()
+    tracks
         .find(|x| x.mime.starts_with("application/") && !original && chosen.is_none() && visible(x))
         .map(|x| Selection {
             primary: x,

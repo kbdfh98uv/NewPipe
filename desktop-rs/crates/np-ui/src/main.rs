@@ -330,7 +330,7 @@ impl App {
         }
     }
     #[cfg(feature = "mpv")]
-    fn events(&mut self, ctx: &Context, frame: &eframe::Frame) {
+    fn events(&mut self, ctx: &Context) {
         if let Some((quiet, rx)) = &self.probe
             && let Ok(v) = rx.try_recv()
         {
@@ -469,19 +469,19 @@ impl App {
             && self
                 .buffering_since
                 .is_some_and(|since| now.duration_since(since).as_secs() >= 8)
-            && let Some(url) = self.fallback.as_deref()
-            && let Some(item) = self
-                .controls
-                .alternative(url, Some(self.selected_height), &self.s)
+            && self.fallback.is_some()
+            && self.selected_height > 0
         {
-            let _ = self
-                .db
-                .progress(&self.current, Some((self.retry.position * 1000.) as i64));
-            if let Err(error) = self.play(frame, &item) {
-                self.status = error;
-                self.failed = true;
+            // Once per selection, even when there is no lower compatible track.
+            let below = std::mem::take(&mut self.selected_height);
+            match self.try_alternative(Some(below)) {
+                Ok(true) => self.status = "Se redujo la calidad por falta de datos".into(),
+                Ok(false) => (),
+                Err(error) => {
+                    self.status = error;
+                    self.failed = true;
+                }
             }
-            self.fallback = None;
             return;
         }
         match event {
@@ -502,23 +502,17 @@ impl App {
                     self.deadline = Some(std::time::Instant::now() + d);
                     ctx.request_repaint_after(d)
                 } else {
-                    if let Some(item) = self
-                        .fallback
-                        .take()
-                        .and_then(|url| self.controls.alternative(&url, None, &self.s))
-                    {
-                        match self.play(frame, &item) {
-                            Ok(()) => {
-                                self.fallback = None;
-                                self.status = "Probando pista alternativa".into();
-                                return;
-                            }
-                            Err(e) => self.status = e,
+                    let error = match self.try_alternative(None) {
+                        Ok(true) => {
+                            self.status = "Probando pista alternativa".into();
+                            return;
                         }
-                    }
+                        Ok(false) => format!("Error de reproducción {code}"),
+                        Err(e) => e,
+                    };
                     self.end_session();
                     self.failed = true;
-                    self.status = format!("Error de reproducción {code}")
+                    self.status = error;
                 }
             }
             Ok(Some(np_player::Outcome::Ended)) => {
@@ -1040,7 +1034,7 @@ impl eframe::App for App {
         self.cache.drain(&ctx);
         self.check_timer(&ctx);
         #[cfg(feature = "mpv")]
-        self.events(&ctx, frame);
+        self.events(&ctx);
         if let Err(e) = self.receive(frame) {
             self.failed = true;
             self.status = e

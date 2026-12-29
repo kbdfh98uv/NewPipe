@@ -3,9 +3,9 @@
 #![cfg_attr(not(feature = "mpv"), allow(dead_code))]
 use super::App;
 use eframe::egui::*;
-use np_core::StreamInfo;
 #[cfg(feature = "mpv")]
-use np_core::{AudioRole, Track};
+use np_core::AudioRole;
+use np_core::StreamInfo;
 #[cfg(feature = "mpv")]
 use std::time::Duration;
 use std::time::Instant;
@@ -120,39 +120,12 @@ fn subtitle_url(url: &str, lang: Option<&str>) -> String {
     result
 }
 
+#[cfg(feature = "mpv")]
+enum TrackChange {
+    Selection(Option<u32>, Option<usize>),
+    Recovery { below: Option<u32> },
+}
 impl Controls {
-    #[cfg(feature = "mpv")]
-    pub fn alternative(
-        &self,
-        url: &str,
-        below: Option<u32>,
-        settings: &np_core::Settings,
-    ) -> Option<StreamInfo> {
-        let source = &self.choices.item;
-        let eligible = |t: &Track| t.url.as_ref() != url && below.is_none_or(|h| t.height < h);
-        if below.is_some() && !source.tracks.iter().any(|t| t.height > 0 && eligible(t)) {
-            return None;
-        }
-        let tracks: Vec<_> = source
-            .tracks
-            .iter()
-            .filter(|t| eligible(t))
-            .cloned()
-            .collect();
-        if source.tracks.iter().any(|t| t.role == AudioRole::Original)
-            && !tracks.iter().any(|t| t.role == AudioRole::Original)
-        {
-            return None;
-        }
-        np_player::select(&tracks, settings).ok()?;
-        Some(StreamInfo {
-            id: source.id.clone(),
-            title: source.title.clone(),
-            author: source.author.clone(),
-            tracks,
-            ..Default::default()
-        })
-    }
     pub fn toggle(&mut self, page: Page) {
         self.page = (self.page != Some(page)).then_some(page);
         self.message.clear();
@@ -390,15 +363,46 @@ impl App {
     }
     #[cfg(feature = "mpv")]
     fn switch(&mut self, height: Option<u32>, audio: Option<usize>) -> Result<(), String> {
+        self.change_track(TrackChange::Selection(height, audio))
+            .map(|_| ())
+    }
+    #[cfg(feature = "mpv")]
+    pub(super) fn try_alternative(&mut self, below: Option<u32>) -> Result<bool, String> {
+        self.change_track(TrackChange::Recovery { below })
+    }
+    #[cfg(feature = "mpv")]
+    fn change_track(&mut self, change: TrackChange) -> Result<bool, String> {
         let tracks = &self.controls.choices.item.tracks;
-        let mut settings = self.s.clone();
-        if let Some(h) = height {
-            settings.height = h;
-        }
-        let pair = np_player::select_manual(tracks, &settings, height, audio)
-            .map_err(|_| "Combinación no disponible. Probá con calidad automática.")?;
+        // Only manual height overrides require a private settings copy.
+        let custom;
+        let settings = if let TrackChange::Selection(Some(height), _) = change {
+            custom = np_core::Settings {
+                height,
+                ..self.s.clone()
+            };
+            &custom
+        } else {
+            &self.s
+        };
+        let (pair, height, audio) = match change {
+            TrackChange::Selection(height, audio) => {
+                let pair = np_player::select_manual(tracks, settings, height, audio)
+                    .map_err(|_| "Combinación no disponible. Probá con calidad automática.")?;
+                (pair, height, audio)
+            }
+            TrackChange::Recovery { below } => {
+                let Some(url) = self.fallback.as_deref() else {
+                    return Ok(false);
+                };
+                let Some(pair) = np_player::select_alternative(tracks, settings, url, below) else {
+                    return Ok(false);
+                };
+                (pair, None, None)
+            }
+        };
         let selected_height = pair.primary().height;
-        let fallback = (height.is_none() && audio.is_none() && !settings.audio_only)
+        let audio_only = settings.audio_only;
+        let fallback = (matches!(change, TrackChange::Selection(None, None)) && !audio_only)
             .then(|| pair.primary().url.clone());
         let state = self.player_snapshot.ok_or("No hay reproducción activa")?;
         let pos = self
@@ -406,7 +410,7 @@ impl App {
             .as_ref()
             .and_then(|p| p.position())
             .or(state.position)
-            .unwrap_or_default();
+            .unwrap_or(self.retry.position);
         let wid = self
             .surface
             .as_ref()
@@ -414,12 +418,12 @@ impl App {
             .map(|s| s.id);
         let reused = !self.controls.subtitle_loading()
             && self.player.as_mut().is_some_and(|p| {
-                p.reload_selected(&settings, pair, wid, pos, state.paused)
+                p.reload_selected(settings, pair, wid, pos, state.paused)
                     .is_ok()
             });
         if !reused {
             self.player = None;
-            self.player = match np_player::Player::open_selected(&settings, pair, wid, pos) {
+            self.player = match np_player::Player::open_selected(settings, pair, wid, pos) {
                 Ok(new) => Some(new),
                 Err(e) => {
                     self.failed = true;
@@ -436,8 +440,8 @@ impl App {
                 self.mpv(&["set", "mute", "yes"]);
             }
         }
-        self.opened_audio = settings.audio_only;
-        if settings.audio_only {
+        self.opened_audio = audio_only;
+        if audio_only {
             self.surface = None;
         }
         self.diagnostics.updated = None;
@@ -458,7 +462,7 @@ impl App {
         self.selected_height = selected_height;
         self.fallback = fallback;
         self.controls.page = None;
-        Ok(())
+        Ok(true)
     }
 }
 
