@@ -1,7 +1,7 @@
 use eframe::egui::{self, Context, Key, Ui};
 use np_core::{Settings, StreamInfo};
 use np_db::{Db, List};
-use std::{path::Path, sync::mpsc};
+use std::{collections::VecDeque, path::Path, sync::mpsc};
 mod browse;
 mod controls;
 mod player;
@@ -65,20 +65,20 @@ fn load_content(instance: String, cmd: &str, arg: &str, automatic: bool, nano: b
 const LAST_SERVER: &str = "playback-server.txt";
 const MAX_QUEUE_ITEMS: usize = 256;
 
-fn enqueue(queue: &mut Vec<String>, id: &str) -> bool {
+fn enqueue(queue: &mut VecDeque<String>, id: &str) -> bool {
     if queue.len() >= MAX_QUEUE_ITEMS {
         return false;
     }
-    queue.push(id.to_owned());
+    queue.push_back(id.to_owned());
     true
 }
 
-fn append_queue(queue: &mut Vec<String>, cursor: &mut usize, id: String) {
+fn append_queue(queue: &mut VecDeque<String>, cursor: &mut usize, id: String) {
     if queue.len() >= MAX_QUEUE_ITEMS {
-        queue.remove(0);
+        queue.pop_front();
     }
     *cursor = queue.len();
-    queue.push(id);
+    queue.push_back(id);
 }
 struct LibraryPage {
     list: List,
@@ -111,7 +111,7 @@ struct App {
     failed: bool,
     /// The last feed request left subscriptions out.
     feed_cut: bool,
-    queue: Vec<String>,
+    queue: VecDeque<String>,
     next_result: std::cell::OnceCell<Option<usize>>,
     cursor: usize,
     pending_jump: Option<usize>,
@@ -238,7 +238,7 @@ impl App {
             opened_audio: false,
             failed: false,
             feed_cut: false,
-            queue: vec![],
+            queue: VecDeque::new(),
             next_result: Default::default(),
             cursor: 0,
             pending_jump: None,
@@ -1364,7 +1364,7 @@ fn never_repeat_failed_servers() {
 
 #[test]
 fn playback_queue_is_bounded() {
-    let mut queue = Vec::new();
+    let mut queue = VecDeque::new();
     let mut cursor = 0;
 
     for index in 0..MAX_QUEUE_ITEMS + 3 {
@@ -1379,7 +1379,7 @@ fn playback_queue_is_bounded() {
 
 #[test]
 fn manual_enqueue_preserves_the_full_queue() {
-    let mut queue = Vec::new();
+    let mut queue = VecDeque::new();
     for n in 0..MAX_QUEUE_ITEMS {
         assert!(enqueue(&mut queue, &n.to_string()));
     }

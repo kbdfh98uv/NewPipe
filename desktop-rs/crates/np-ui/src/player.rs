@@ -31,7 +31,6 @@ enum Icon {
 }
 
 #[derive(Clone, Copy)]
-#[derive(Clone, Copy)]
 enum Action {
     Previous,
     Next,
