@@ -379,9 +379,11 @@ impl App {
         let event = p.event(0.);
         let now = std::time::Instant::now();
         let tick = if self.tab == 3 {
-            std::time::Duration::from_millis(500)
+            // The video clock changes once per second; mpv presents frames independently.
+            std::time::Duration::from_secs(1)
         } else {
-            std::time::Duration::from_secs(2)
+            // Background playback needs only coarse progress updates.
+            std::time::Duration::from_secs(5)
         };
         let sound_changed = p.take_sound_changed();
         if p.take_controls_changed() || self.player_poll_at.is_none() {
@@ -1223,7 +1225,7 @@ impl eframe::App for App {
             if self.player.is_some() {
                 self.release_module_at = None;
             } else if was_playing && self.s.nano() {
-                let grace = std::time::Duration::from_secs(15);
+                let grace = std::time::Duration::from_secs(5);
                 self.release_module_at = Some(std::time::Instant::now() + grace);
                 ctx.request_repaint_after(grace);
             } else if let Some(deadline) = self.release_module_at {

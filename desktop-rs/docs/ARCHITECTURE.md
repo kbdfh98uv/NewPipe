@@ -49,7 +49,7 @@ La UI utiliza egui/eframe con Glow. La salida de vídeo se entrega a una ventana
 
 La selección de pistas considera resolución, bitrate, codec, preferencia de codec y capacidades de hardware detectadas. La configuración de mpv usa `hwdec=auto-safe`, pero eso es una solicitud, no evidencia de que una GPU esté decodificando. Para demostrarlo se debe consultar `hwdec-current` durante la reproducción y contrastarlo con herramientas del sistema.
 
-El reproductor se inicializa bajo demanda y se libera al terminar la sesión. Se observan propiedades de mpv para actualizar pausa, volumen, silencio, velocidad y duración. Algunos cambios de pista o de modo requieren volver a abrir el medio. La reanudación depende de que la fuente admita búsqueda.
+El reproductor se inicializa bajo demanda y se libera al terminar la sesión. La interfaz actualiza el reloj de reproducción cada segundo en primer plano y cada cinco segundos en segundo plano; libmpv presenta el vídeo de forma independiente. En Nano, el módulo de libmpv inactivo se libera tras cinco segundos. Se observan propiedades de mpv para actualizar pausa, volumen, silencio, velocidad y duración. Algunos cambios de pista o de modo requieren volver a abrir el medio. La reanudación depende de que la fuente admita búsqueda.
 
 En Linux se requiere X11 o XWayland. No hay salida de vídeo Wayland pura en esta rama. En Wayland, la variable `DISPLAY` debe apuntar a XWayland.
 

@@ -92,7 +92,7 @@ impl Settings {
     fn for_memory(memory: Option<(u64, u64)>, cores: usize) -> Self {
         let mut s = Self::default();
         if let Some((total, available)) = memory {
-            if total <= 1536 || available < 384 {
+            if total <= 4096 || available < 768 {
                 s.preset("nano");
             } else if cores > 2 && total >= 7168 && available >= 2048 {
                 s.preset("normal");
