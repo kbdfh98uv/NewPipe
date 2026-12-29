@@ -304,6 +304,7 @@ fn run_script<'a>(
         return Err("Entrada del extractor supera el límite de 8 MiB".into());
     }
 
+    const STOCK: &str = include_str!("../../../extractors/youtube.js");
     let source = match std::fs::File::open(path) {
         Ok(file) => {
             let mut source = String::new();
@@ -315,11 +316,19 @@ fn run_script<'a>(
             }
             source
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            include_str!("../../../extractors/youtube.js").to_owned()
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => STOCK.to_owned(),
         Err(e) => return Err(e.to_string()),
     };
+    // The shipped mapper is an identity function. Check the complete file
+    // every time, including the version and prelude. Any edit goes through JS.
+    if name == "mapResponse"
+        && source == STOCK
+        && STOCK
+            .trim_end()
+            .ends_with("function mapResponse(cmd, json) { return json; }")
+    {
+        return Ok(std::borrow::Cow::Borrowed(arg));
+    }
     let rt = Runtime::new().map_err(|e| e.to_string())?;
     rt.set_memory_limit(if arg.len() <= 128 * 1024 {
         8 << 20
@@ -338,8 +347,7 @@ fn run_script<'a>(
             ctx.eval::<(), _>(source)?;
             ctx.eval::<(), _>("if(globalThis.apiVersion!==1)throw Error('apiVersion')")?;
             let f: Function = ctx.globals().get(name)?;
-            // The stock mapResponse returns its argument. Preserve hot reload,
-            // but avoid converting that JS string back through an 8 MiB UTF-8 buffer.
+            // A custom mapper can also return the same input string.
             let input = rquickjs::String::from_str(ctx.clone(), arg)?;
             let mapped: rquickjs::String = f.call((cmd, input.clone()))?;
             Ok(if mapped == input {
