@@ -386,6 +386,7 @@ impl App {
         } else {
             std::time::Duration::from_secs(2)
         };
+        let sound_changed = p.take_sound_changed();
         if p.take_controls_changed() || self.player_poll_at.is_none() {
             let mut state = player::State::read(p);
             if !state.paused && p.flag(c"paused-for-cache") == Some(true) {
@@ -400,16 +401,19 @@ impl App {
                 .or(self.player_snapshot.and_then(|old| old.position));
             self.player_snapshot = Some(state);
             self.player_poll_at = Some(now);
-        } else if let Some(state) = &mut self.player_snapshot
-            && !state.paused
-            && self
-                .player_poll_at
-                .is_some_and(|last| now.duration_since(last) >= tick)
-        {
-            // Pause, cache, volume, mute and duration are observed by mpv.
-            // A progress tick needs only the position of the current file.
-            state.position = p.position().or(state.position);
-            self.player_poll_at = Some(now);
+        } else if let Some(state) = &mut self.player_snapshot {
+            if sound_changed {
+                state.read_sound(p);
+                self.controls.sound = Some((state.volume, state.muted));
+            }
+            if !state.paused
+                && self
+                    .player_poll_at
+                    .is_some_and(|last| now.duration_since(last) >= tick)
+            {
+                state.position = p.tick_position().or(state.position);
+                self.player_poll_at = Some(now);
+            }
         }
         if p.take_loaded() {
             #[cfg(target_os = "linux")]

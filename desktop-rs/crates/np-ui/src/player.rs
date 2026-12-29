@@ -60,13 +60,19 @@ pub(super) struct State {
 impl State {
     #[cfg(feature = "mpv")]
     pub(super) fn read(player: &np_player::Player) -> Self {
-        Self {
+        let mut state = Self {
             position: player.position(),
             duration: player.number(c"duration").unwrap_or_default().max(0.),
-            volume: player.number(c"volume").unwrap_or(100.).clamp(0., 130.),
             paused: player.flag(c"pause") == Some(true),
-            muted: player.flag(c"mute") == Some(true),
-        }
+            ..Self::default()
+        };
+        state.read_sound(player);
+        state
+    }
+    #[cfg(feature = "mpv")]
+    pub(super) fn read_sound(&mut self, player: &np_player::Player) {
+        self.volume = player.number(c"volume").unwrap_or(100.).clamp(0., 130.);
+        self.muted = player.flag(c"mute") == Some(true);
     }
 }
 
@@ -699,8 +705,11 @@ impl App {
             {
                 self.status = e;
             }
-            // Read the new state on the next frame, not up to 500 ms later.
-            self.player_poll_at = None;
+            // Volume/mute changes have their own event. Dragging the slider
+            // should not query the full playback state or reset the clock.
+            if !matches!(args.get(1), Some(&"volume" | &"mute")) {
+                self.player_poll_at = None;
+            }
         }
         #[cfg(not(feature = "mpv"))]
         let _ = args;

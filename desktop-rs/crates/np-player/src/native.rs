@@ -90,6 +90,8 @@ pub struct Player {
     wait_event: WaitEvent,
     observe: Observe,
     changed: std::cell::Cell<bool>,
+    sound_changed: std::cell::Cell<bool>,
+    path_matches: std::cell::Cell<bool>,
     tracks_changed: std::cell::Cell<bool>,
     decoder_changed: std::cell::Cell<bool>,
     audio_role: std::cell::Cell<AudioRole>,
@@ -231,6 +233,8 @@ impl Player {
                 wait_event,
                 observe,
                 changed: Default::default(),
+                sound_changed: Default::default(),
+                path_matches: Default::default(),
                 tracks_changed: std::cell::Cell::new(true),
                 decoder_changed: std::cell::Cell::new(true),
                 audio_role: std::cell::Cell::new(pair.role),
@@ -359,6 +363,9 @@ impl Player {
         unsafe { check((self.async_command)(self.h, 1, args.as_ptr())) }
     }
     pub fn command(&self, args: &[&str]) -> Result<(), String> {
+        if matches!(args.first(), Some(&"loadfile" | &"loadlist" | &"stop")) {
+            self.path_matches.set(false);
+        }
         // Common control commands fit on the stack. Keep the general path
         // below for long URLs, subtitles and commands with many arguments.
         let mut storage = [0u8; 256];
@@ -436,13 +443,29 @@ impl Player {
         // A stale time-pos must never be saved against a newly requested URL.
         let path = unsafe { (self.get_property_string)(self.h, c"path".as_ptr()) };
         if path.is_null() {
+            self.path_matches.set(false);
             return None;
         }
         // SAFETY: libmpv owns the returned NUL-terminated string until mpv_free.
         let current = unsafe { CStr::from_ptr(path) }.to_str().ok();
-        let position = position_of(current, &self.url, self.number(c"time-pos"));
+        let matches = current == Some(self.url.as_ref());
         unsafe { (self.free)(path.cast()) };
-        position
+        self.path_matches.set(matches);
+        if matches { self.time_position() } else { None }
+    }
+    fn time_position(&self) -> Option<f64> {
+        self.number(c"time-pos").filter(|v| *v >= 0.)
+    }
+
+    /// Called only after draining events. The observed path has already been
+    /// compared with this URL. Explicit saves and track switches still call
+    /// position() to verify the current file synchronously.
+    pub fn tick_position(&self) -> Option<f64> {
+        if self.has_wakeup() && self.path_matches.get() {
+            self.time_position()
+        } else {
+            self.position()
+        }
     }
     /// Reuse only an equivalent output and HTTP policy. A rejected command
     /// invalidates the client; the caller then opens a clean one.
@@ -501,16 +524,13 @@ impl Player {
         }
         // MPV_FORMAT_NONE only signals changes. Never subscribe to time-pos
         // since that could wake the UI for every decoded frame.
-        for key in [
-            c"paused-for-cache",
-            c"pause",
-            c"mute",
-            c"speed",
-            c"volume",
-            c"duration",
-        ] {
+        for key in [c"paused-for-cache", c"pause", c"duration"] {
             check(unsafe { (self.observe)(self.h, 1, key.as_ptr(), 0) })?;
         }
+        for key in [c"volume", c"mute"] {
+            check(unsafe { (self.observe)(self.h, 4, key.as_ptr(), 0) })?;
+        }
+        check(unsafe { (self.observe)(self.h, 5, c"path".as_ptr(), 0) })?;
         // Isolate track updates from volume/position refreshes.
         for key in [c"track-list", c"aid", c"vid", c"sid"] {
             check(unsafe { (self.observe)(self.h, 2, key.as_ptr(), 0) })?;
@@ -538,6 +558,9 @@ impl Player {
     pub fn take_tracks_changed(&self) -> bool {
         self.tracks_changed.take()
     }
+    pub fn take_sound_changed(&self) -> bool {
+        self.sound_changed.take()
+    }
     pub fn take_controls_changed(&self) -> bool {
         self.changed.replace(false)
     }
@@ -551,6 +574,11 @@ impl Player {
                 }
                 let e = &*event;
                 delay = 0.;
+                // START_FILE, END_FILE, FILE_LOADED, queue overflow or a path
+                // notification invalidate the fast progress path, including redirects.
+                if matches!(e.id, 6..=8 | 24) || (e.id == 22 && e.userdata == 5) {
+                    self.path_matches.set(false);
+                }
                 match e.id {
                     0 => return Ok(None),
                     1 => return Ok(Some(Outcome::Closed)),
@@ -563,8 +591,14 @@ impl Player {
                         self.select_original()?;
                         self.changed.set(true);
                     }
+                    22 if e.userdata == 4 => self.sound_changed.set(true),
                     22 if e.userdata == 3 => self.decoder_changed.set(true),
                     22 if e.userdata == 2 => self.tracks_changed.set(true),
+                    24 => {
+                        self.changed.set(true);
+                        self.tracks_changed.set(true);
+                        self.decoder_changed.set(true);
+                    }
                     21 | 22 => self.changed.set(true),
                     7 if !e.data.is_null() => {
                         let d = e.data.cast::<i32>();
