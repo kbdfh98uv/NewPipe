@@ -351,6 +351,44 @@ impl App {
         }
     }
     #[cfg(feature = "mpv")]
+    pub(super) fn sync_output(&mut self, frame: &eframe::Frame) -> Result<(), String> {
+        let Some(player) = self.player.as_ref() else {
+            return Ok(());
+        };
+        let choices = &self.controls.choices;
+        // A video client can disable/restore vid without interrupting audio.
+        // In Nano, release the GPU output and stop fetching the separate
+        // video stream when a dedicated audio track is available.
+        let separate_audio = self.s.nano()
+            && self.s.audio_only
+            && choices
+                .item
+                .tracks
+                .iter()
+                .any(|t| t.mime.starts_with("audio/"));
+        if !player.audio_output_only() && !separate_audio {
+            let vid = if self.s.audio_only {
+                "no"
+            } else {
+                choices.native_video.as_deref().unwrap_or("auto")
+            };
+            player.command(&["set", "vid", vid])?;
+            self.opened_audio = self.s.audio_only;
+            return Ok(());
+        }
+        let (height, audio) = (choices.height, choices.audio);
+        if !self.s.audio_only && self.surface.is_none() {
+            self.surface = Some(super::surface::Surface::new(frame)?);
+        }
+        // Keep the current media, comments, progress and queue entry. No
+        // extractor request or second history entry for a mode change.
+        let result = self.switch(height, audio);
+        if result.is_err() && self.opened_audio {
+            self.surface = None;
+        }
+        result
+    }
+    #[cfg(feature = "mpv")]
     fn switch(&mut self, height: Option<u32>, audio: Option<usize>) -> Result<(), String> {
         let tracks = &self.controls.choices.item.tracks;
         let mut settings = self.s.clone();
@@ -398,12 +436,20 @@ impl App {
                 self.mpv(&["set", "mute", "yes"]);
             }
         }
+        self.opened_audio = settings.audio_only;
+        if settings.audio_only {
+            self.surface = None;
+        }
         self.diagnostics.updated = None;
         self.controls.choices.height = height;
         self.controls.choices.audio = audio;
         self.controls.choices.native_audio = None;
         self.controls.choices.native_video = None;
         self.player_poll_at = None;
+        self.player_snapshot = Some(super::player::State {
+            position: Some(pos),
+            ..state
+        });
 
         self.retry = Default::default();
         self.retry.position = pos;

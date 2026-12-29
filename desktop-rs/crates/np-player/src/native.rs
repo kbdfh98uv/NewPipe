@@ -290,6 +290,9 @@ impl Player {
             Ok(p)
         }
     }
+    pub fn audio_output_only(&self) -> bool {
+        self.output.audio_only
+    }
     pub fn audio_role(&self) -> AudioRole {
         self.audio_role.get()
     }

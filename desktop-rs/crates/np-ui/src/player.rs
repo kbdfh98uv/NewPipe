@@ -685,17 +685,8 @@ impl App {
             Action::VolumeBy(by) => self.mpv(&["add", "volume", &by.to_string()]),
             Action::Audio => {
                 self.s.audio_only = !self.s.audio_only;
-                #[cfg(feature = "mpv")]
-                if !self.s.audio_only
-                    && self.opened_audio
-                    && let Some(id) = self.queue.get(self.cursor).cloned()
-                {
-                    // Opened without a video track: ask for the tracks again.
-                    self.request(ctx, "info", id);
-                    return;
-                }
-                let video = if self.s.audio_only { "no" } else { "auto" };
-                self.mpv(&["set", "vid", video]);
+                // Output transitions need the native frame to create the child.
+                ctx.request_repaint();
             }
         }
     }

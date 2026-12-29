@@ -106,6 +106,7 @@ struct App {
     #[cfg(feature = "mpv")]
     fallback: Option<std::sync::Arc<str>>,
     #[cfg(feature = "mpv")]
+    // Last output mode actually applied, including an in-place vid toggle.
     opened_audio: bool,
     failed: bool,
     /// The last feed request left subscriptions out.
@@ -966,7 +967,9 @@ impl App {
                 ui.selectable_value(&mut self.s.codec, c.into(), c);
             }
         });
-        ui.checkbox(&mut self.s.audio_only, "Solo audio");
+        if ui.checkbox(&mut self.s.audio_only, "Solo audio").changed() {
+            ui.ctx().request_repaint();
+        }
         ui.separator();
         ui.heading("Reproducción");
         if self.s.instance.trim().is_empty() {
@@ -1041,6 +1044,16 @@ impl eframe::App for App {
         if let Err(e) = self.receive(frame) {
             self.failed = true;
             self.status = e
+        }
+        #[cfg(feature = "mpv")]
+        if self.player.is_some()
+            && self.opened_audio != self.s.audio_only
+            && self.pending.is_none()
+            && self.deadline.is_none()
+            && let Err(e) = self.sync_output(frame)
+        {
+            self.s.audio_only = self.opened_audio;
+            self.status = e;
         }
         let focus = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K));
         if focus {
