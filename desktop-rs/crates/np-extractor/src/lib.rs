@@ -1213,13 +1213,10 @@ fn merge(channels: Vec<Vec<FeedItem>>) -> Vec<FeedItem> {
         items.extend(channels.iter_mut().filter_map(Iterator::next));
     }
     if dated {
-        // Numeric timestamps are zero-padded when parsed, preserving numeric
-        // ordering while keeping string timestamps compatible with providers.
-        items.sort_by_cached_key(|item| {
-            std::cmp::Reverse(item.published.as_deref().unwrap_or_default().to_owned())
-        });
+        // Compare borrowed sort keys; do not allocate a second String per row.
+        items.sort_by(|a, b| b.published.cmp(&a.published));
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
     items.retain(|item| seen.insert(item.stream.id.clone()));
     items
 }
