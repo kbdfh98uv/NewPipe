@@ -1056,7 +1056,7 @@ fn read_discussion(req: ApiRequest) -> Result<DiscussionPage, String> {
 fn read_body<T: serde::de::DeserializeOwned>(req: ApiRequest, limit: u64) -> Result<T, String> {
     let mut response = req
         .config()
-        .timeout_global(Some(Duration::from_secs(4)))
+        .timeout_global(Some(Duration::from_secs(8)))
         .build()
         .call()
         .map_err(|e| match e {

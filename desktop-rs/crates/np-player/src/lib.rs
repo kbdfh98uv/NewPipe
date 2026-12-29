@@ -268,7 +268,7 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ("network-timeout", "30".into()),
         (
             "stream-lavf-o",
-            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=5,reconnect_max_retries=5,reconnect_delay_total_max=30".into(),
+            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=429,5xx,reconnect_delay_max=5,reconnect_max_retries=5,reconnect_delay_total_max=30".into(),
         ),
         ("input-default-bindings", "yes".into()),
         ("input-vo-keyboard", "yes".into()),
