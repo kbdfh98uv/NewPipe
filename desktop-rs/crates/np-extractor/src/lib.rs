@@ -1,4 +1,5 @@
 mod audio;
+mod discovery;
 mod extras;
 use np_core::{ChannelInfo, StreamInfo, Track};
 use serde_json::{Value as V, json};
@@ -51,79 +52,10 @@ fn duration(v: &V) -> String {
     }
 }
 pub fn videos(v: &V) -> Vec<StreamInfo> {
-    videos_up_to(v, 60)
-}
-fn videos_up_to(v: &V, limit: usize) -> Vec<StreamInfo> {
-    fn visit(v: &V, out: &mut Vec<StreamInfo>, limit: usize) {
-        if out.len() >= limit {
-            return;
-        }
-        match v {
-            V::Array(a) => {
-                for item in a {
-                    visit(item, out, limit);
-                    if out.len() >= limit {
-                        break;
-                    }
-                }
-            }
-            V::Object(m) => {
-                if let Some(r) = m
-                    .get("videoRenderer")
-                    .or_else(|| m.get("gridVideoRenderer"))
-                {
-                    if let Some(id) = r["videoId"].as_str() {
-                        out.push(StreamInfo {
-                            id: id.into(),
-                            title: title(&r["title"]),
-                            thumbnail: thumb(r),
-                            channel_id: ["ownerText", "longBylineText", "shortBylineText"]
-                                .iter()
-                                .find_map(|k| {
-                                    r[k]["runs"][0]["navigationEndpoint"]["browseEndpoint"]
-                                                ["browseId"]
-                                                .as_str()
-                                })
-                                .unwrap_or_default()
-                                .into(),
-                            author: ["ownerText", "longBylineText", "shortBylineText"]
-                                .iter()
-                                .map(|k| title(&r[k]))
-                                .find(|s| !s.is_empty())
-                                .unwrap_or_default(),
-                            duration: title(&r["lengthText"]),
-                            detail: {
-                                let mut views = title(&r["shortViewCountText"]);
-                                let date = title(&r["publishedTimeText"]);
-                                if views.is_empty() {
-                                    date
-                                } else {
-                                    if !date.is_empty() {
-                                        views.reserve(" · ".len() + date.len());
-                                        views.push_str(" · ");
-                                        views.push_str(&date);
-                                    }
-                                    views
-                                }
-                            },
-                            ..Default::default()
-                        })
-                    }
-                } else {
-                    for child in m.values() {
-                        visit(child, out, limit);
-                        if out.len() >= limit {
-                            break;
-                        }
-                    }
-                }
-            }
-            _ => (),
-        }
-    }
-    let mut out = vec![];
-    visit(v, &mut out, limit);
-    out
+    use serde::Deserialize;
+    discovery::Rows::<60>::deserialize(v)
+        .map(|rows| rows.0)
+        .unwrap_or_default()
 }
 #[derive(Debug, PartialEq)]
 pub enum MediaError {
@@ -287,14 +219,14 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
     Ok(item)
 }
 pub fn channel(id: &str, v: &V) -> ChannelInfo {
-    channel_fields(id, &v["metadata"], &v["contents"])
+    channel_fields(id, &v["metadata"], videos(&v["contents"]))
 }
-fn channel_fields(id: &str, metadata: &V, contents: &V) -> ChannelInfo {
+fn channel_fields(id: &str, metadata: &V, videos: Vec<StreamInfo>) -> ChannelInfo {
     ChannelInfo {
         id: id.into(),
         name: string(&metadata["channelMetadataRenderer"]["title"]),
         description: string(&metadata["channelMetadataRenderer"]["description"]),
-        videos: videos(contents),
+        videos,
     }
 }
 pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Result<V, String> {
@@ -786,25 +718,24 @@ fn browse_direct(
     endpoint: &str,
     arg: &str,
 ) -> Result<Page, String> {
-    let fields = direct_fields(agent, cmd, endpoint, arg)?;
+    let (rows, metadata) = direct_fields::<60>(agent, cmd, endpoint, arg)?;
     Ok(match cmd {
-        "search" => Page::Rows(videos(&fields.contents)),
-        _ => Page::Channel(channel_fields(arg, &fields.metadata, &fields.contents)),
+        "search" => Page::Rows(rows),
+        _ => Page::Channel(channel_fields(arg, &metadata, rows)),
     })
 }
 #[derive(serde::Deserialize)]
-struct BrowseFields {
-    #[serde(default)]
-    contents: V,
+struct BrowseFields<const LIMIT: usize> {
+    contents: Option<discovery::Rows<LIMIT>>,
     #[serde(default)]
     metadata: V,
 }
-fn direct_fields(
+fn direct_fields<const LIMIT: usize>(
     agent: &ureq::Agent,
     cmd: &str,
     endpoint: &str,
     arg: &str,
-) -> Result<BrowseFields, String> {
+) -> Result<(Vec<StreamInfo>, V), String> {
     let path = script_path()?;
     let body = script("payload", &path, cmd, arg)?;
     let mut response = agent
@@ -823,23 +754,20 @@ fn direct_fields(
     if !mapped.trim_start().starts_with('{') {
         return Err("Esquema de script incompatible".into());
     }
-    let fields: BrowseFields =
+    let fields: BrowseFields<LIMIT> =
         serde_json::from_str(&mapped).map_err(|e| format!("JSON de script inválido: {e}"))?;
-    drop(mapped);
-    drop(raw);
-    if fields.contents.is_null() {
-        return Err("Respuesta sin contenido compatible".into());
-    }
-    Ok(fields)
+    let rows = fields
+        .contents
+        .ok_or("Respuesta sin contenido compatible")?;
+    Ok((rows.0, fields.metadata))
 }
 
 const FEED_ROWS: usize = 10;
 // The feed consumes only the first ten videos, never the channel profile.
 fn feed_rows(base: &str, id: &str) -> Reply {
     if base.is_empty() {
-        let fields = direct_fields(agent(), "channel", "browse", id)?;
-        return serde_json::to_value(videos_up_to(&fields.contents, FEED_ROWS))
-            .map_err(|e| e.to_string());
+        let (rows, _) = direct_fields::<FEED_ROWS>(agent(), "channel", "browse", id)?;
+        return serde_json::to_value(rows).map_err(|e| e.to_string());
     }
     try_servers(base, |url| {
         let v = api_response(agent(), url, "channel", id, 1, false)?;
