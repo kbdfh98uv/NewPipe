@@ -513,7 +513,10 @@ impl Cache {
     // during upload and scheduling, not just at eviction time.
     pub fn begin_frame(&mut self, ctx: &Context, has_items: bool) {
         self.pressure.requested = 0;
-        if (has_items || self.bytes > 0 || !self.pending.is_empty())
+        // A playback session retains at most the active cover and schedules
+        // no new thumbnails, so avoid periodic system-memory probes there.
+        if !self.playing
+            && (has_items || self.bytes > 0 || !self.pending.is_empty())
             && self
                 .pressure
                 .checked
