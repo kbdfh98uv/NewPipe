@@ -91,3 +91,18 @@ CORES=0,1 NP_CYCLES=75 benchmarks/window.sh target/debug/np-ui >window.csv
 ```
 
 Ajustar CORES según la afinidad disponible u omitirlo. El script rechaza la modalidad portable para proteger la biblioteca, crea una base temporal, sirve datos sintéticos por loopback y simula clics en una pantalla de 1024×600 con escala 1. Examina los colores del patrón central para detectar vídeo negro y comprueba que al cerrar vuelva la cantidad inicial de hilos. Guarda el CSV en la salida estándar y escribe la ubicación de las muestras adicionales en stderr. El límite de datos de 640 MiB del proceso no equivale a una máquina de 1 GB. Comparar crecimiento tras calentamiento con las demás aplicaciones gráficas cerradas. Private_Dirty es más útil que las páginas privadas totales cuando otros procesos comparten bibliotecas.
+
+## Nano y objetivo de 100 MiB
+
+El criterio es un pico del proceso completo inferior a 102400 KiB, incluyendo páginas compartidas. No se limita artificialmente el espacio de direcciones ni se fuerza al SO a paginar la aplicación. La RAM de la GPU y el servidor gráfico se deben investigar aparte. No hay garantía universal de cumplimiento.
+
+Nano nuevo a 360p usa 4 MiB delante y 1 detrás por demuxer, un hilo de decodificación por software y dos superficies de reserva para hwdec. Los topes por demuxer pueden multiplicarse al usar audio externo. Los perfiles existentes conservan el tamaño de caché elegido. Para aplicar los nuevos valores a uno existente, seleccionar de nuevo Nano y guardar. En conexiones irregulares puede convenir aumentar el búfer. El reproductor descarta las otras miniaturas de búsqueda y deja sus copias de disco disponibles.
+
+Con un np-ui fuera del directorio portable, ejecutar desde desktop-rs:
+
+```bash
+NP_CYCLES=30 bash benchmarks/window.sh /ruta/a/np-ui > window.csv
+awk -f benchmarks/budget.awk window.csv
+```
+
+La segunda orden devuelve 0 bajo el objetivo, 1 al alcanzarlo o superarlo y 2 ante una serie incompleta o incorrecta. Para medir en Windows, benchmarks/memory.ps1 incluye PeakWorkingSet64 acumulado desde el arranque. No comparar el total con la memoria privada de Task Manager. El ensayo de componentes sin ventana tampoco mide el reproductor.
