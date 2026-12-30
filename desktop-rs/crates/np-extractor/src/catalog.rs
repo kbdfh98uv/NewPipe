@@ -7,7 +7,7 @@ use super::{
 };
 use serde::{
     Deserialize, Deserializer,
-    de::{IgnoredAny, SeqAccess, Visitor},
+    de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
 use std::fmt;
 
@@ -25,16 +25,90 @@ struct Video {
     video_thumbnails: String,
 }
 
-// Keep the URL in the same slot as before, but drop the other sizes before
-// loading the next video instead of holding all of them for the entire page.
+// Read only videoThumbnails[1].url. Missing or malformed optional fields
+// still yield an empty URL without losing the surrounding video or page.
 fn thumbnail<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let mut sizes = V::deserialize(d)?;
-    Ok(sizes
-        .get_mut(1)
-        .and_then(|thumb| thumb.get_mut("url"))
-        .filter(|url| url.as_str().is_some_and(valid_thumb_url))
-        .map(|url| owned_string(url.take()))
-        .unwrap_or_default())
+    d.deserialize_any(Thumbnail::Sizes)
+}
+
+enum Thumbnail {
+    Sizes,
+    Entry,
+    Url,
+}
+
+impl<'de> DeserializeSeed<'de> for Thumbnail {
+    type Value = String;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<String, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Thumbnail {
+    type Value = String;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("miniatura de video")
+    }
+
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<String, S::Error> {
+        let mut url = String::new();
+        if matches!(self, Self::Sizes) {
+            if seq.next_element::<IgnoredAny>()?.is_none() {
+                return Ok(url);
+            }
+            let Some(value) = seq.next_element_seed(Self::Entry)? else {
+                return Ok(url);
+            };
+            url = value;
+        }
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(url)
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<String, M::Error> {
+        #[derive(Deserialize)]
+        #[serde(field_identifier)]
+        enum Key {
+            #[serde(rename = "url")]
+            Url,
+            #[serde(other)]
+            Other,
+        }
+        let mut url = String::new();
+        while let Some(key) = map.next_key::<Key>()? {
+            if matches!(self, Self::Entry) && matches!(key, Key::Url) {
+                url = map.next_value_seed(Self::Url)?;
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(url)
+    }
+
+    fn visit_str<E>(self, url: &str) -> Result<String, E> {
+        if matches!(self, Self::Url) && valid_thumb_url(url) {
+            Ok(url.to_owned())
+        } else {
+            Ok(String::new())
+        }
+    }
+
+    fn visit_unit<E>(self) -> Result<String, E> {
+        Ok(String::new())
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<String, E> {
+        Ok(String::new())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<String, E> {
+        Ok(String::new())
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<String, E> {
+        Ok(String::new())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<String, E> {
+        Ok(String::new())
+    }
 }
 
 impl Video {
