@@ -90,6 +90,7 @@ struct App {
     diagnostics: Diagnostics,
     sized: bool,
     video_title: String,
+    cover_tint: Option<egui::Color32>,
     channel_name: String,
     channel_id: String,
     profile: Option<np_core::ChannelInfo>,
@@ -220,6 +221,7 @@ impl App {
             diagnostics: Default::default(),
             sized: false,
             video_title: String::new(),
+            cover_tint: None,
             channel_name: String::new(),
             channel_id: String::new(),
             profile: None,
@@ -604,26 +606,21 @@ impl App {
         self.active = server;
         self.next_result.take();
         match content {
-            Content::Video(item, rest) => {
+            Content::Video(mut item, rest) => {
                 #[cfg(not(feature = "mpv"))]
                 let _ = rest;
                 self.comments = Default::default();
-                let id = item.id.clone();
+                self.play(frame, &mut item)?;
+                let id = std::mem::take(&mut item.id);
                 #[cfg(feature = "mpv")]
                 {
-                    self.next_servers = rest.map(|servers| (item.id.clone(), servers));
+                    self.next_servers = rest.map(|servers| (id.clone(), servers));
                 }
-                self.play(frame, &item)?;
-                self.channel_id = if item.channel_id.is_empty() {
-                    self.items
-                        .iter()
-                        .find(|x| x.id == item.id)
-                        .map(|x| x.channel_id.clone())
-                        .unwrap_or_default()
-                } else {
-                    item.channel_id.clone()
-                };
-                self.check_joined(&self.channel_id.clone());
+                let channel = std::mem::take(&mut item.channel_id);
+                self.check_joined(&channel);
+                self.channel_id = channel;
+                self.channel_name = std::mem::take(&mut item.author);
+                self.video_title = std::mem::take(&mut item.title);
                 self.controls.new_item(*item);
                 if let Some(index) = jump.filter(|&index| self.queue.get(index) == Some(&id)) {
                     self.cursor = index;
@@ -665,11 +662,11 @@ impl App {
         Ok(())
     }
     #[cfg(not(feature = "mpv"))]
-    fn play(&mut self, _: &eframe::Frame, _: &StreamInfo) -> Result<(), String> {
+    fn play(&mut self, _: &eframe::Frame, _: &mut StreamInfo) -> Result<(), String> {
         Err("Requiere --features mpv".into())
     }
     #[cfg(feature = "mpv")]
-    fn play(&mut self, frame: &eframe::Frame, item: &StreamInfo) -> Result<(), String> {
+    fn play(&mut self, frame: &eframe::Frame, item: &mut StreamInfo) -> Result<(), String> {
         let pair = np_player::select_tracks(&item.tracks, &self.s)?;
         let wid = if self.s.audio_only {
             None
@@ -684,13 +681,21 @@ impl App {
             Ok(milliseconds) => (milliseconds.max(0) as f64 / 1000., None),
             Err(error) => (0., Some(format!("No se pudo leer el progreso: {error}"))),
         };
+        // Read the result row once before evicting grid textures. A single
+        // color is sufficient for the ambient rim throughout playback.
+        let row = self.items.iter().find(|row| row.id == item.id);
+        let cover = row.map_or(item.thumbnail.as_str(), |row| row.thumbnail.as_str());
+        let tint = self.cache.accent(cover);
+        if let Some(row) = row {
+            if item.author.is_empty() {
+                item.author.clone_from(&row.author);
+            }
+            if item.channel_id.is_empty() {
+                item.channel_id.clone_from(&row.channel_id);
+            }
+        }
         if self.s.nano() {
-            let cover = self
-                .items
-                .iter()
-                .find(|row| row.id == item.id)
-                .map(|row| row.thumbnail.as_str());
-            self.cache.enter_player(cover);
+            self.cache.enter_player(tint.is_none().then_some(cover));
         }
         let reused = !self.controls.subtitle_loading()
             && self.player.as_mut().is_some_and(|p| {
@@ -724,17 +729,8 @@ impl App {
         self.deadline = None;
         self.tab = 3;
         self.expanded = false;
-        self.video_title = item.title.clone();
-        self.channel_name = if item.author.is_empty() {
-            self.items
-                .iter()
-                .find(|row| row.id == item.id)
-                .map(|row| row.author.clone())
-                .unwrap_or_default()
-        } else {
-            item.author.clone()
-        };
-        self.status = progress_warning.unwrap_or_else(|| item.title.clone());
+        self.cover_tint = tint;
+        self.status = progress_warning.unwrap_or_default();
         self.opened_audio = self.s.audio_only;
 
         self.current = current;
@@ -1117,9 +1113,7 @@ impl eframe::App for App {
                         ][self.tab],
                     );
                 }
-                if !self.status.is_empty()
-                    && (self.failed || self.pending.is_some() || self.status != self.video_title)
-                {
+                if !self.status.is_empty() {
                     ui.label(&self.status);
                     if self.failed
                         && self.pending.is_none()

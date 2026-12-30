@@ -29,7 +29,10 @@ use Page::*;
 
 #[derive(Default)]
 struct Choices {
-    item: StreamInfo,
+    tracks: Vec<np_core::Track>,
+    captions: Vec<np_core::Caption>,
+    translations: Vec<(String, String)>,
+    cards: Vec<(u64, String)>,
     heights: std::cell::OnceCell<Vec<u32>>,
     languages: std::cell::OnceCell<Vec<usize>>,
     height: Option<u32>,
@@ -138,7 +141,10 @@ impl Controls {
     }
     pub fn new_item(&mut self, item: StreamInfo) {
         self.choices = Choices {
-            item,
+            tracks: item.tracks,
+            captions: item.captions,
+            translations: item.translations,
+            cards: item.cards,
             ..Default::default()
         };
         self.page = None;
@@ -160,10 +166,10 @@ impl Controls {
     #[cfg(feature = "mpv")]
     fn subtitle(&mut self, p: &np_player::Player) -> Result<(), String> {
         let c = &mut self.choices;
-        if let Some(track) = c.caption.and_then(|i| c.item.captions.get(i)) {
+        if let Some(track) = c.caption.and_then(|i| c.captions.get(i)) {
             let lang = c
                 .translation
-                .and_then(|i| c.item.translations.get(i))
+                .and_then(|i| c.translations.get(i))
                 .map(|(code, _)| code.as_str());
             // Keep only one downloaded track in the player.
             for (id, name, _) in native_tracks(p, "sub") {
@@ -214,13 +220,12 @@ impl Controls {
             let ms = (position * 1000.) as u64;
             let c = &mut self.choices;
             let card = c
-                .item
                 .cards
                 .iter()
                 .position(|(at, _)| *at <= ms && ms - *at < 4500);
             if card != c.last_card {
                 if let Some(i) = card {
-                    let _ = p.command(&["show-text", &c.item.cards[i].1, "4000"]);
+                    let _ = p.command(&["show-text", &c.cards[i].1, "4000"]);
                 }
                 c.last_card = card;
             }
@@ -339,7 +344,6 @@ impl App {
         let separate_audio = self.s.nano()
             && self.s.audio_only
             && choices
-                .item
                 .tracks
                 .iter()
                 .any(|t| t.mime.starts_with("audio/"));
@@ -376,7 +380,7 @@ impl App {
     }
     #[cfg(feature = "mpv")]
     fn change_track(&mut self, change: TrackChange) -> Result<bool, String> {
-        let tracks = &self.controls.choices.item.tracks;
+        let tracks = &self.controls.choices.tracks;
         // Only manual height overrides require a private settings copy.
         let custom;
         let settings = if let TrackChange::Selection(Some(height), _) = change {
@@ -765,7 +769,6 @@ impl App {
                     }
                     let heights = v.heights.get_or_init(|| {
                         let mut values: Vec<_> = v
-                            .item
                             .tracks
                             .iter()
                             .map(|t| t.height)
@@ -799,7 +802,7 @@ impl App {
                     ) {
                         switch = Some((v.height, None));
                     }
-                    let tracks = &v.item.tracks;
+                    let tracks = &v.tracks;
                     let languages = v.languages.get_or_init(|| {
                         let mut indices: Vec<_> = (0..tracks.len())
                             .filter(|&i| tracks[i].mime.starts_with("audio/"))
@@ -865,7 +868,7 @@ impl App {
                         v.translation = None;
                         apply = true;
                     }
-                    for (i, (_, name)) in v.item.translations.iter().enumerate() {
+                    for (i, (_, name)) in v.translations.iter().enumerate() {
                         if row(ui, name, "", v.translation == Some(i)) {
                             v.translation = Some(i);
                             apply = true;
@@ -886,15 +889,15 @@ impl App {
                     if row(ui, "Apariencia", "›", false) {
                         c.page = Some(Style);
                     }
-                    if v.caption.is_some_and(|i| v.item.captions[i].translatable)
-                        && !v.item.translations.is_empty()
+                    if v.caption.is_some_and(|i| v.captions[i].translatable)
+                        && !v.translations.is_empty()
                         && row(ui, "Traducción automática", "›", false)
                     {
                         c.page = Some(Translate);
                     }
                     ui.separator();
                     let native = v.native_menu.rows(p, "sub");
-                    if native.is_empty() && v.item.captions.is_empty() {
+                    if native.is_empty() && v.captions.is_empty() {
                         ui.weak("Este video no ofrece subtítulos.");
                     }
                     for (id, label, _) in native {
@@ -907,7 +910,7 @@ impl App {
                             apply = true;
                         }
                     }
-                    for (i, track) in v.item.captions.iter().enumerate() {
+                    for (i, track) in v.captions.iter().enumerate() {
                         if row(ui, &track.label, "", v.caption == Some(i)) {
                             v.caption = Some(i);
                             v.translation = None;

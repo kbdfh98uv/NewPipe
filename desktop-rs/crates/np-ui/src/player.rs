@@ -345,12 +345,15 @@ impl App {
             self.apply(&ctx, Action::Pause);
         }
         let video = if loaded && self.controls.ambient && video.height() > 40. {
-            let tint = self
-                .queue
-                .get(self.cursor)
-                .and_then(|id| self.items.iter().find(|t| &t.id == id))
-                .and_then(|t| self.cache.accent(&t.thumbnail))
-                .unwrap_or(Color32::from_rgb(132, 103, 222));
+            if self.cover_tint.is_none() {
+                // The user can start a video before its cover finishes loading.
+                self.cover_tint = self
+                    .queue
+                    .get(self.cursor)
+                    .and_then(|id| self.items.iter().find(|t| &t.id == id))
+                    .and_then(|t| self.cache.accent(&t.thumbnail));
+            }
+            let tint = self.cover_tint.unwrap_or(Color32::from_rgb(132, 103, 222));
             // Only the rim is visible around the native child window. Draw
             // each band once instead of blending ten full-size rectangles.
             let mut alpha = 0.0;
