@@ -76,25 +76,38 @@ fn choose<'a>(
     let muxed =
         |v: &Track| v.mime.contains("mp4a") || v.mime.contains("opus") || v.mime.contains("vorbis");
     let visible = |v: &Track| height.is_none_or(|h| v.height == h);
-    let original = chosen.map_or_else(
-        || {
-            tracks.clone().any(|x| {
-                x.role == AudioRole::Original && (x.mime.starts_with("audio/") || visible(x))
-            })
-        },
-        |a| a.role == AudioRole::Original,
-    );
-    let role = if original {
-        AudioRole::Original
+    let (role, audio) = if let Some(a) = chosen {
+        let role = if a.role == AudioRole::Original {
+            AudioRole::Original
+        } else {
+            AudioRole::Unknown
+        };
+        (role, Some(a))
     } else {
-        AudioRole::Unknown
+        // Determine eligibility and bitrate in one pass. A visible original
+        // video also rules out an untagged audio track seen earlier.
+        let mut role = AudioRole::Unknown;
+        let mut best: Option<&Track> = None;
+        for track in tracks.clone() {
+            if track.role == AudioRole::Alternate {
+                continue;
+            }
+            let is_audio = track.mime.starts_with("audio/");
+            if role != AudioRole::Original
+                && track.role == AudioRole::Original
+                && (is_audio || visible(track))
+            {
+                role = AudioRole::Original;
+                best = None;
+            }
+            // Keep max_by_key's last-wins rule for equal bitrates.
+            if is_audio && track.role == role && best.is_none_or(|a| track.bitrate >= a.bitrate) {
+                best = Some(track);
+            }
+        }
+        (role, best)
     };
-    let audio = chosen.or_else(|| {
-        tracks
-            .clone()
-            .filter(|a| a.mime.starts_with("audio/") && a.role == role)
-            .max_by_key(|a| a.bitrate)
-    });
+    let original = role == AudioRole::Original;
     if s.audio_only
         && let Some(a) = audio
     {
@@ -108,26 +121,29 @@ fn choose<'a>(
     let (av1_hw, h264_hw, vp9_hw) = (has("av1"), has("h264"), has("vp9"));
     let nano = s.nano();
     let prefer_vp9 = s.codec == "vp9";
+    let accept_video_only = audio.is_some() || !original;
     let video = tracks
         .clone()
         .filter(|x| {
             visible(x) && x.height > 0 && x.height <= s.height && x.role != AudioRole::Alternate
         })
         .filter(|x| {
-            if muxed(x) {
-                chosen.is_none() && x.role == role
+            let accept_muxed = chosen.is_none() && x.role == role;
+            // Skip MIME scans when the presence of audio cannot change eligibility.
+            if accept_muxed == accept_video_only {
+                accept_muxed
             } else {
-                audio.is_some() || !original
+                muxed(x) == accept_muxed
             }
         })
         .max_by_key(|x| {
             let m = &x.mime;
-            let av = m.contains("av01") || m.contains("av1");
+            let av = av1_hw && (m.contains("av01") || m.contains("av1"));
             let h = m.contains("avc") || m.contains("h264");
             let vp = m.contains("vp9") || m.contains("vp09");
             (
                 !nano || x.fps <= 30,
-                av && av1_hw,
+                av,
                 h && h264_hw || vp && vp9_hw,
                 h || vp,
                 if prefer_vp9 { vp } else { h },
@@ -142,19 +158,20 @@ fn choose<'a>(
             audio: if muxed(v) { None } else { audio },
         });
     }
-    tracks
-        .find(|x| x.mime.starts_with("application/") && !original && chosen.is_none() && visible(x))
-        .map(|x| Selection {
+    if !original
+        && chosen.is_none()
+        && let Some(x) = tracks.find(|x| x.mime.starts_with("application/") && visible(x))
+    {
+        return Ok(Selection {
             primary: x,
             audio: None,
             role: x.role,
-        })
-        .ok_or_else(|| {
-            format!(
-                "Sin pista compatible con {}p. Probá otra calidad en Ajustes o activá Solo audio.",
-                s.height
-            )
-        })
+        });
+    }
+    Err(format!(
+        "Sin pista compatible con {}p. Probá otra calidad en Ajustes o activá Solo audio.",
+        s.height
+    ))
 }
 #[cfg(feature = "mpv")]
 const YOUTUBE_CDN_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
