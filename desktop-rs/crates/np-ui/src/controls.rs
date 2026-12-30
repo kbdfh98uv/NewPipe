@@ -44,6 +44,7 @@ struct Choices {
     native_sub: Option<String>,
     native_video: Option<String>,
     last_card: Option<usize>,
+    card_position_ms: Option<u64>,
     loading_sub: bool,
 }
 pub(super) struct Controls {
@@ -104,7 +105,8 @@ const FILTER: &str = "lavfi=[dynaudnorm=f=150:g=5]";
 
 fn subtitle_url(url: &str, lang: Option<&str>) -> String {
     let (base, q) = url.split_once('?').unwrap_or((url, ""));
-    let mut result = base.to_owned();
+    let mut result = String::with_capacity(url.len() + 8 + lang.map_or(0, |s| s.len() + 7));
+    result.push_str(base);
     let mut sep = '?';
     for field in q
         .split('&')
@@ -187,6 +189,7 @@ impl Controls {
     #[cfg(feature = "mpv")]
     pub fn on_load(&mut self, p: &np_player::Player) -> Result<(), String> {
         self.choices.loading_sub = false;
+        self.choices.card_position_ms = None;
         p.command(&["set", "speed", &self.speed.to_string()])?;
         p.command(&["set", "loop-file", if self.repeat { "inf" } else { "no" }])?;
         if self.stable {
@@ -216,9 +219,12 @@ impl Controls {
                 self.message = "No se pudieron cargar los subtítulos. Elegí otra pista.".into();
             }
         }
-        if self.annotations {
+        if self.annotations && !self.choices.cards.is_empty() {
             let ms = (position * 1000.) as u64;
             let c = &mut self.choices;
+            if c.card_position_ms.replace(ms) == Some(ms) {
+                return;
+            }
             let card = c
                 .cards
                 .iter()

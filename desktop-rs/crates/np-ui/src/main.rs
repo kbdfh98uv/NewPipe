@@ -302,6 +302,7 @@ impl App {
         let ctx = ctx.clone();
         if std::thread::Builder::new()
             .name("volt-hardware".into())
+            .stack_size(768 * 1024)
             .spawn(move || {
                 let _ = tx.send(np_player::detect());
                 ctx.request_repaint();
@@ -380,10 +381,14 @@ impl App {
         }
         let event = p.event(0.);
         let now = std::time::Instant::now();
-        let tick = if self.tab == 3 {
-            std::time::Duration::from_millis(500)
-        } else {
+        // mpv presents video independently. Only refresh the progress bar at
+        // this cadence. User input, subtitles and player events wake us sooner.
+        let tick = if self.tab != 3 || ctx.input(|i| i.viewport().minimized == Some(true)) {
             std::time::Duration::from_secs(2)
+        } else if self.s.nano() && self.controls.speed <= 1. {
+            std::time::Duration::from_secs(1)
+        } else {
+            std::time::Duration::from_millis(500)
         };
         let sound_changed = p.take_sound_changed();
         if p.take_controls_changed() || self.player_poll_at.is_none() {
@@ -1071,7 +1076,16 @@ impl eframe::App for App {
             self.s.audio_only = self.opened_audio;
             self.status = e;
         }
-        self.cache.begin_frame(&ctx, !self.items.is_empty());
+        let grid = self.tab == 0 && !self.items.is_empty();
+        let related = self.tab == 3
+            && !self.items.is_empty()
+            && !self.full
+            && !self.controls.cinema
+            && self.controls.mini.is_none()
+            && self.controls.page.is_none()
+            && !self.comments.open
+            && ui.available_width() >= 960.;
+        self.cache.begin_frame(&ctx, grid || related);
         let focus = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K));
         if focus {
             self.tab = 0
@@ -1216,8 +1230,8 @@ impl eframe::App for App {
             // cached module with one delayed repaint, never a polling loop.
             if self.player.is_some() {
                 self.release_module_at = None;
-            } else if was_playing && self.s.nano() {
-                let grace = std::time::Duration::from_secs(15);
+            } else if was_playing {
+                let grace = std::time::Duration::from_secs(if self.s.nano() { 5 } else { 30 });
                 self.release_module_at = Some(std::time::Instant::now() + grace);
                 ctx.request_repaint_after(grace);
             } else if let Some(deadline) = self.release_module_at {

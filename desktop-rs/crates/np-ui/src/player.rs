@@ -645,8 +645,8 @@ impl App {
         }
 
         (shows_video && video.width() > 1. && video.height() > 1.).then(|| {
-            [video.left(), video.top(), video.width(), video.height()]
-                .map(|n| (n * ctx.pixels_per_point()) as i32)
+            let scale = ui.pixels_per_point();
+            [video.left(), video.top(), video.width(), video.height()].map(|n| (n * scale) as i32)
         })
     }
 
