@@ -146,12 +146,30 @@ unsafe extern "C" fn notify_wakeup(data: Handle) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
 }
 
-fn audio_path(a: &str) -> String {
-    if cfg!(windows) {
-        a.replace(';', "\\;")
+fn audio_path(a: &str) -> Cow<'_, str> {
+    let (separator, escaped) = if cfg!(windows) {
+        (';', "\\;")
     } else {
-        a.replace(':', "\\:")
+        (':', "\\:")
+    };
+    if a.contains(separator) {
+        Cow::Owned(a.replace(separator, escaped))
+    } else {
+        Cow::Borrowed(a)
     }
+}
+
+// Short option and property names stay on the stack. Always validate the
+// terminator and reject interior NULs, including on the long URL path.
+fn c_string<'a>(s: &str, buf: &'a mut [u8]) -> Result<Cow<'a, CStr>, String> {
+    if s.len() >= buf.len() {
+        return CString::new(s).map(Cow::Owned).map_err(err);
+    }
+    buf[..s.len()].copy_from_slice(s.as_bytes());
+    buf[s.len()] = 0;
+    CStr::from_bytes_with_nul(&buf[..=s.len()])
+        .map(Cow::Borrowed)
+        .map_err(err)
 }
 impl Player {
     /// Release the loader cache only. Active clients always hold their own Arc.
@@ -244,7 +262,7 @@ impl Player {
                 _lib: lib,
                 _trim: TrimAfterUnload,
             };
-            let mut opts = options(s);
+            let mut opts = playback_options(s);
             #[cfg(target_os = "linux")]
             if !s.audio_only
                 && s.nano()
@@ -264,7 +282,7 @@ impl Player {
             }
             opts.extend(stream_network_options(url));
             if seconds > 0. {
-                opts.push(("start", seconds.to_string()));
+                opts.push(("start", seconds.to_string().into()));
             }
             if std::env::var_os("NP_TEST_HEADLESS").is_some() {
                 opts.push(("gpu-sw", "yes".into()));
@@ -273,7 +291,7 @@ impl Player {
             }
             opts.push(("vo", if s.audio_only { "null" } else { "gpu" }.into()));
             if let Some(w) = wid {
-                opts.push(("wid", w.to_string()))
+                opts.push(("wid", w.to_string().into()))
             }
             if let Some(a) = audio {
                 opts.push(("audio-files", audio_path(a)));
@@ -281,13 +299,12 @@ impl Player {
             // Cheap scalers, applied first so later options win. mpv older
             // than 0.37 has no such profile and keeps its defaults.
             let _ = set(h, c"profile".as_ptr(), c"fast".as_ptr());
+            let mut key = [0; 48];
+            let mut value = [0; 192];
             for (k, v) in opts {
-                check(set(
-                    h,
-                    CString::new(k).map_err(err)?.as_ptr(),
-                    CString::new(v).map_err(err)?.as_ptr(),
-                ))
-                .map_err(|e| format!("{k}: {e}"))?
+                let name = c_string(k, &mut key)?;
+                let data = c_string(&v, &mut value)?;
+                check(set(h, name.as_ptr(), data.as_ptr())).map_err(|e| format!("{k}: {e}"))?
             }
             check(initialize(h))?;
             p.command(&["loadfile", url])?;
@@ -303,19 +320,30 @@ impl Player {
 
     // A manifest can expose additional languages only after the demuxer opens.
     fn select_original(&self) -> Result<(), String> {
+        use std::fmt::Write;
+
         let count = self
-            .property("track-list/count")
+            .property_cstr(c"track-list/count")
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(0);
         let mut total = 0;
         let mut dubbed = false;
+        let mut path = String::with_capacity(32);
         for i in 0..count.min(256) {
-            let get = |key: &str| self.property(&format!("track-list/{i}/{key}"));
+            path.clear();
+            write!(path, "track-list/{i}/").map_err(err)?;
+            let prefix = path.len();
+            let mut get = |key: &str| {
+                path.truncate(prefix);
+                path.push_str(key);
+                self.property(&path)
+            };
             if get("type").as_deref() != Some("audio") {
                 continue;
             }
             total += 1;
-            let title = get("title").unwrap_or_default().to_lowercase();
+            let mut title = get("title").unwrap_or_default();
+            title.make_ascii_lowercase();
             if title.contains("dubbed") || title.contains("doblado") {
                 dubbed = true;
                 continue;
@@ -372,25 +400,25 @@ impl Player {
         let mut ptrs = [std::ptr::null::<c_char>(); 9];
         if args.len() < ptrs.len() {
             let mut tail = storage.as_mut_slice();
-            for (slot, arg) in ptrs.iter_mut().zip(args) {
+            for (index, arg) in args.iter().enumerate() {
                 if arg.len() >= tail.len() {
-                    return self.long_command(args);
+                    return self.long_command(args, &mut ptrs);
                 }
                 if arg.as_bytes().contains(&0) {
                     return Err("Argumento de mpv con byte nulo".into());
                 }
                 let (part, rest) = tail.split_at_mut(arg.len() + 1);
                 part[..arg.len()].copy_from_slice(arg.as_bytes());
-                *slot = part.as_ptr().cast();
+                ptrs[index] = part.as_ptr().cast();
                 tail = rest;
             }
             // Each part ends in its untouched zero byte. The final pointer
             // is null and mpv_command consumes the arguments synchronously.
             return unsafe { check((self.command_fn)(self.h, ptrs.as_ptr())) };
         }
-        self.long_command(args)
+        self.long_command(args, &mut ptrs)
     }
-    fn long_command(&self, args: &[&str]) -> Result<(), String> {
+    fn long_command(&self, args: &[&str], slots: &mut [*const c_char]) -> Result<(), String> {
         // Build all strings before taking pointers, so no reallocation
         // can invalidate them while libmpv consumes the command.
         let mut storage = Vec::with_capacity(args.iter().map(|arg| arg.len() + 1).sum());
@@ -401,17 +429,25 @@ impl Player {
             storage.extend_from_slice(arg.as_bytes());
             storage.push(0);
         }
-        let mut ptrs = Vec::with_capacity(args.len() + 1);
+        // A long media URL usually still fits the caller's pointer array.
+        let mut extra;
+        let ptrs = if args.len() < slots.len() {
+            slots
+        } else {
+            extra = vec![std::ptr::null(); args.len() + 1];
+            extra.as_mut_slice()
+        };
         let mut offset = 0;
-        for arg in args {
-            ptrs.push(storage[offset..].as_ptr().cast::<c_char>());
+        for (slot, arg) in ptrs.iter_mut().zip(args) {
+            *slot = storage[offset..].as_ptr().cast::<c_char>();
             offset += arg.len() + 1;
         }
-        ptrs.push(std::ptr::null());
+        ptrs[args.len()] = std::ptr::null();
         unsafe { check((self.command_fn)(self.h, ptrs.as_ptr())) }
     }
     pub fn property(&self, name: &str) -> Option<String> {
-        self.property_cstr(&CString::new(name).ok()?)
+        let mut buf = [0; 64];
+        self.property_cstr(&c_string(name, &mut buf).ok()?)
     }
     pub fn property_cstr(&self, name: &CStr) -> Option<String> {
         unsafe {
@@ -447,8 +483,8 @@ impl Player {
             return None;
         }
         // SAFETY: libmpv owns the returned NUL-terminated string until mpv_free.
-        let current = unsafe { CStr::from_ptr(path) }.to_str().ok();
-        let matches = current == Some(self.url.as_ref());
+        let current = unsafe { CStr::from_ptr(path) }.to_bytes();
+        let matches = current == self.url.as_bytes();
         unsafe { (self.free)(path.cast()) };
         self.path_matches.set(matches);
         if matches { self.time_position() } else { None }

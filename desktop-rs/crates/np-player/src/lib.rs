@@ -1,4 +1,5 @@
 use np_core::{AudioRole, Settings, Track};
+use std::borrow::Cow;
 pub fn select<'a>(t: &'a [Track], s: &Settings) -> Result<(&'a str, Option<&'a str>), String> {
     select_tracks(t, s).map(Selection::urls)
 }
@@ -183,15 +184,15 @@ fn is_youtube_cdn(url: &str) -> bool {
 
 /// HTTP headers expected by YouTube's Google Video CDN.
 #[cfg(feature = "mpv")]
-fn stream_network_options(url: &str) -> Vec<(&'static str, String)> {
+fn stream_network_options<'a>(url: &str) -> [(&'static str, Cow<'a, str>); 3] {
     if !is_youtube_cdn(url) {
-        return vec![
-            ("user-agent", String::new()),
-            ("referrer", String::new()),
-            ("http-header-fields", String::new()),
+        return [
+            ("user-agent", "".into()),
+            ("referrer", "".into()),
+            ("http-header-fields", "".into()),
         ];
     }
-    vec![
+    [
         ("user-agent", YOUTUBE_CDN_USER_AGENT.into()),
         ("referrer", "https://www.youtube.com/".into()),
         (
@@ -224,19 +225,26 @@ fn player_reuse_requires_matching_network_policy() {
 }
 
 pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
+    playback_options(s)
+        .into_iter()
+        .map(|(k, v)| (k, v.into_owned()))
+        .collect()
+}
+
+// The native path borrows literals and audio URLs through mpv_initialize.
+fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
     // Audio playback in Nano keeps over a minute of typical 128 kbit/s
     // audio available within a 2 MiB ceiling. Leave other profiles unchanged.
-    let lean_audio = s.nano() && s.audio_only;
-    let mut opts = vec![
-        ("hwdec", "auto-safe".into()),
+    let nano = s.nano();
+    let lean_audio = nano && s.audio_only;
+    let mut opts: Vec<(&'static str, Cow<'a, str>)> = Vec::with_capacity(32);
+    opts.extend([
+        ("hwdec", Cow::Borrowed("auto-safe")),
         ("cache", "yes".into()),
         ("cache-pause", "yes".into()),
         ("cache-pause-initial", "yes".into()),
         ("cache-pause-wait", "2".into()),
-        (
-            "demuxer-readahead-secs",
-            if s.nano() { "6" } else { "12" }.into(),
-        ),
+        ("demuxer-readahead-secs", if nano { "6" } else { "12" }.into()),
         ("framedrop", "vo".into()),
         ("idle", "yes".into()),
         (
@@ -252,11 +260,12 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
                 } else {
                     s.ahead_mib.clamp(s.min_ahead(), 24)
                 }
-            ),
+            )
+            .into(),
         ),
         (
             "demuxer-max-back-bytes",
-            format!("{}MiB", s.back_mib.min(if lean_audio { 1 } else { 8 })),
+            format!("{}MiB", s.back_mib.min(if lean_audio { 1 } else { 8 })).into(),
         ),
         ("vid", if s.audio_only { "no" } else { "auto" }.into()),
         ("ytdl", "no".into()),
@@ -268,20 +277,20 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         ),
         ("input-default-bindings", "yes".into()),
         ("input-vo-keyboard", "yes".into()),
-    ];
-    if s.nano() {
+    ]);
+    if nano {
         opts.push(("stream-buffer-size", "64KiB".into()));
     }
-    if s.nano() && !s.audio_only && s.height <= 360 {
+    if nano && !s.audio_only && s.height <= 360 {
         opts.push(("hwdec-extra-frames", "2".into()));
         opts.push(("vd-lavc-threads", "1".into()));
         opts.push(("swapchain-depth", "1".into()));
-    } else if !s.audio_only && (s.nano() || s.height <= 480) {
+    } else if !s.audio_only && (nano || s.height <= 480) {
         opts.push((
             "vd-lavc-threads",
             std::thread::available_parallelism()
-                .map_or(1, |n| n.get().min(2))
-                .to_string(),
+                .map_or("1", |n| if n.get() > 1 { "2" } else { "1" })
+                .into(),
         ));
     }
     opts
