@@ -142,6 +142,28 @@ impl Db {
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
+    /// Build the feed request directly from the same ordered subscription page.
+    /// The extra row only signals that some subscriptions were omitted.
+    pub fn feed_ids(&self, limit: usize) -> Result<(String, bool)> {
+        let mut stmt = self.connection.prepare_cached(query(List::Subscriptions))?;
+        let mut rows = stmt.query([i64::try_from(limit.saturating_add(1))?, 0])?;
+        let mut ids = String::new();
+        for index in 0..=limit {
+            let Some(row) = rows.next()? else { break };
+            let url = row.get_ref(1)?.as_str_or_null()?.unwrap_or_default();
+            if index == limit {
+                return Ok((ids, true));
+            }
+            if index == 0 {
+                // A YouTube channel ID has 24 bytes, plus a separator.
+                ids.reserve(limit.min(32) * 25);
+            } else {
+                ids.push('\n');
+            }
+            ids.push_str(url.rsplit('/').next().unwrap_or_default());
+        }
+        Ok((ids, false))
+    }
     /// Progress is not part of any visible list. A checkpoint should never
     /// invalidate sorted history and playlist pages on this connection.
     pub fn list_revision(&self) -> u64 {
