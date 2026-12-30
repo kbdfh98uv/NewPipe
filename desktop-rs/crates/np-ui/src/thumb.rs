@@ -19,6 +19,7 @@ type Item = (Arc<str>, Option<ColorImage>);
 struct Thumbnail {
     texture: TextureHandle,
     aspect: f32,
+    #[cfg(feature = "mpv")]
     accent: Color32,
     bytes: usize,
     used: u64,
@@ -628,17 +629,17 @@ impl Cache {
                     self.bytes -= n;
                 }
                 self.bytes += cost;
-                let accent = img
-                    .pixels()
-                    .iter()
-                    .step_by(179)
-                    .copied()
-                    .max_by_key(|p| {
-                        let rgb = [p.r(), p.g(), p.b()];
-                        rgb.iter().max().copied().unwrap_or_default()
-                            - rgb.iter().min().copied().unwrap_or_default()
-                    })
-                    .unwrap_or(Color32::GRAY);
+                #[cfg(feature = "mpv")]
+                let accent = if self.workers.nano {
+                    Color32::GRAY
+                } else {
+                    img.pixels()
+                        .iter()
+                        .step_by(179)
+                        .copied()
+                        .max_by_key(|p| p.r().max(p.g()).max(p.b()) - p.r().min(p.g()).min(p.b()))
+                        .unwrap_or(Color32::GRAY)
+                };
                 let [width, height] = img.resolution();
                 self.textures.clock = self.textures.clock.wrapping_add(1);
                 self.textures.entries.insert(
@@ -646,6 +647,7 @@ impl Cache {
                     Thumbnail {
                         texture: ctx.load_texture("thumb", img, Default::default()),
                         aspect: width as f32 / height.max(1) as f32,
+                        #[cfg(feature = "mpv")]
                         accent,
                         bytes: cost,
                         used: self.textures.clock,
@@ -656,6 +658,7 @@ impl Cache {
             }
         }
     }
+    #[cfg(feature = "mpv")]
     pub fn accent(&self, url: &str) -> Option<Color32> {
         self.textures.entries.get(url).map(|item| item.accent)
     }

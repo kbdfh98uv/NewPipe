@@ -28,7 +28,7 @@ pub(super) struct Workers {
     ready: Condvar,
     size: (u32, u32),
     disk_limit: u64,
-    nano: bool,
+    pub(super) nano: bool,
 }
 
 impl Workers {
