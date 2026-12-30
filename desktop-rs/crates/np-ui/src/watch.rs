@@ -110,29 +110,43 @@ fn entries(items: Vec<np_extractor::CommentFields>) -> Vec<Entry> {
             let Value::String(mut text) = x.content else {
                 return None;
             };
-            let body = text.trim();
-            if body.is_empty() {
+            let body = text.trim_start();
+            let start = text.len() - body.len();
+            let body = body.trim_end();
+            // Stop at the visible character budget before shifting or filtering
+            // the buffer. A large invisible tail never needs to be copied.
+            let visible = |c| !matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{fe0e}');
+            let mut preview_end = None;
+            let mut retained = 0;
+            let mut end = 0;
+            for (n, (offset, ch)) in body
+                .char_indices()
+                .filter(|&(_, c)| visible(c))
+                .take(5000)
+                .enumerate()
+            {
+                if n == 240 {
+                    preview_end = Some(retained);
+                }
+                retained += ch.len_utf8();
+                end = offset + ch.len_utf8();
+            }
+            if retained == 0 {
                 return None;
             }
-            let start = text.len() - text.trim_start().len();
-            text.truncate(start + body.len());
+            text.truncate(start + end);
             if start > 0 {
                 text.drain(..start);
             }
-            let mut count = 0;
-            text.retain(|c| {
-                if matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{fe0e}') {
-                    return false;
-                }
-                count += 1;
-                count <= 5000
-            });
+            if retained < end {
+                text.retain(visible);
+            }
             if text.capacity() > text.len().saturating_mul(2) {
                 text.shrink_to_fit();
             }
             Some(Entry {
                 channel: match x.author_id {
-                    Value::String(id) => id,
+                    Value::String(id) if id.len() <= 256 => id,
                     _ => String::new(),
                 },
                 token: x
@@ -141,7 +155,7 @@ fn entries(items: Vec<np_extractor::CommentFields>) -> Vec<Entry> {
                     .and_then(|v| token(v.take())),
                 author: short_text(x.author, 80, "Usuario"),
                 date: short_text(x.published_text, 64, ""),
-                preview_end: text.char_indices().nth(240).map(|v| v.0),
+                preview_end,
                 links: Default::default(),
                 layout: None,
                 closed_height: None,
