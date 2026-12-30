@@ -194,6 +194,7 @@ impl App {
     }
 
     fn discussion(&mut self, ui: &mut Ui) {
+        let mut scroll = ScrollArea::vertical().id_salt("discussion");
         if let Some(rx) = &self.comments.pending {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
@@ -204,6 +205,7 @@ impl App {
                     self.comments.base = base;
                     self.comments.entries = entries;
                     self.comments.loaded = true;
+                    scroll = scroll.vertical_scroll_offset(0.);
                 }
                 Ok(Err(e)) => self.comments.error = Some(e),
                 Err(_) => self.comments.error = Some("La consulta se interrumpió.".into()),
@@ -242,9 +244,7 @@ impl App {
                 }
             }
         }
-        ScrollArea::vertical()
-            .id_salt(("discussion", self.cursor))
-            .show(ui, |ui| {
+        scroll.show(ui, |ui| {
                 let width = ui.available_width();
                 let scale = ui.pixels_per_point();
                 let clip = ui.clip_rect();

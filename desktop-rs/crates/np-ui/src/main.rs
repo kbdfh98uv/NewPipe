@@ -97,6 +97,7 @@ struct App {
     profile_joined: bool,
     topic: Option<usize>,
     generation: u64,
+    reset_grid: bool,
     related: watch::Related,
     preferred: String,
     #[cfg(feature = "mpv")]
@@ -229,6 +230,7 @@ impl App {
             profile_joined: false,
             topic: None,
             generation: 0,
+            reset_grid: false,
             related: Default::default(),
             preferred: std::fs::read_to_string(LAST_SERVER).unwrap_or_default(),
             #[cfg(feature = "mpv")]
@@ -658,6 +660,7 @@ impl App {
                     }
                 }
                 self.generation = self.generation.wrapping_add(1);
+                self.reset_grid = true;
                 self.tab = 0;
                 if cmd == "feed" && self.feed_cut {
                     self.status = format!(

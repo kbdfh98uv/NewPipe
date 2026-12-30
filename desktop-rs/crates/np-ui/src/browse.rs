@@ -560,9 +560,12 @@ impl App {
         let mut open = None;
         let mut channel = None;
         let mut join = None;
-        ScrollArea::vertical()
-            .id_salt(("grid", self.generation))
-            .show_rows(ui, h + 94., rows, |ui, range| {
+        // Reuse one egui scroll state across searches and channels.
+        let mut grid = ScrollArea::vertical().id_salt("grid");
+        if std::mem::take(&mut self.reset_grid) {
+            grid = grid.vertical_scroll_offset(0.);
+        }
+        grid.show_rows(ui, h + 94., rows, |ui, range| {
                 for row in range {
                     let (band, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), h + 94.), Sense::hover());
