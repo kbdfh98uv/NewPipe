@@ -86,7 +86,7 @@ impl Workers {
             })
             .ok()?;
         if let Some(job) = state.jobs.pop_front() {
-            let agent = state.http.get_or_insert_with(session).clone();
+            let agent = state.http.get_or_insert_with(|| session(self.nano)).clone();
             return Some((job, agent));
         }
         state.running -= 1;

@@ -67,15 +67,17 @@ struct Request {
 }
 
 // A visible batch shares connections. Disk hits never initialize the client.
-fn session() -> Session {
-    Arc::new(LazyLock::new(|| {
+fn session(nano: bool) -> Session {
+    fn build<const IDLE: usize>() -> ureq::Agent {
         ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
-            .max_idle_connections(2)
-            .max_idle_connections_per_host(2)
+            .max_idle_connections(IDLE)
+            .max_idle_connections_per_host(IDLE)
             .build()
             .into()
-    }))
+    }
+    let create: fn() -> ureq::Agent = if nano { build::<1> } else { build::<2> };
+    Arc::new(LazyLock::new(create))
 }
 
 pub struct Cache {
@@ -91,11 +93,12 @@ pub struct Cache {
     cap: usize,
     pressure: Pressure,
     disk: Arc<OnceLock<Mutex<u64>>>,
+    playing: bool,
 }
 const DIR: &str = "thumbnails";
 const FAILURE_TTL: Duration = Duration::from_secs(30);
 const MAX_FAILED_URLS: usize = 128;
-const MAX_THUMB_URL_LEN: usize = 16 * 1024;
+const MAX_THUMB_URL_LEN: usize = 4 * 1024;
 
 fn supported_thumbnail_url(url: &str) -> bool {
     url.len() <= MAX_THUMB_URL_LEN && (url.starts_with("https://") || url.starts_with("http://"))
@@ -195,9 +198,9 @@ fn dimensions(mib: u8) -> (u32, u32) {
 }
 
 const MAX_THUMB_BYTES: usize = 2 << 20;
-const MAX_IMAGE_WIDTH: u32 = 1920;
-const MAX_IMAGE_HEIGHT: u32 = 1080;
-const MAX_IMAGE_ALLOC: u64 = 12 << 20;
+const MAX_IMAGE_WIDTH: u32 = 1280;
+const MAX_IMAGE_HEIGHT: u32 = 720;
+const MAX_IMAGE_ALLOC: u64 = 4 << 20;
 
 // Choose the smallest native IDCT that still covers the fitted thumbnail.
 // Other JPEG variants fall back to the same limited decoder as PNG and WebP.
@@ -225,7 +228,7 @@ fn reduced_jpeg(bytes: &[u8], size: (u32, u32)) -> Option<image::RgbImage> {
     .find(|&s| {
         decoder
             .scaled_dimensions(s)
-            .is_some_and(|(w, h)| w >= size.0 as usize || h >= size.1 as usize)
+            .is_some_and(|(w, h)| w >= size.0 as usize && h >= size.1 as usize)
     })?;
     let (w, h) = decoder.scaled_dimensions(scale)?;
     let len = decoder.scaled_output_buffer_size(scale)?;
@@ -474,6 +477,7 @@ impl Cache {
             rx,
             bytes: 0,
             saturated: false,
+            playing: false,
             pending: Default::default(),
             failed: Default::default(),
             failed_order: Default::default(),
@@ -496,7 +500,9 @@ impl Cache {
     // during upload and scheduling, not just at eviction time.
     pub fn begin_frame(&mut self, ctx: &Context, has_items: bool) {
         self.pressure.requested = 0;
-        if (has_items || self.bytes > 0 || !self.pending.is_empty())
+        // No new thumbnails while the native video is in the foreground.
+        if !self.playing
+            && (has_items || self.bytes > 0 || !self.pending.is_empty())
             && self
                 .pressure
                 .checked
@@ -533,23 +539,25 @@ impl Cache {
             self.bytes -= n;
         }
     }
-    // The player only needs the current cover for its ambient tint. Keep
-    // on-disk thumbnails so returning to search does not require the network.
+    // The player has already sampled its tint. Preserve only the disk cache.
     #[cfg(any(feature = "mpv", test))]
-    pub fn enter_player(&mut self, cover: Option<&str>) {
-        for (url, (ticket, _)) in &self.pending {
-            if Some(url.as_ref()) != cover {
+    pub fn player_visible(&mut self, visible: bool) {
+        if self.playing == visible {
+            return;
+        }
+        self.playing = visible;
+        if !visible {
+            self.pressure.checked = None;
+            return;
+        }
+        if !self.pending.is_empty() {
+            for (ticket, _) in self.pending.values() {
                 ticket.store(true, Ordering::Relaxed);
             }
+            self.discard_cancelled();
         }
-        // A successful transition changes views in this same frame.
-        self.discard_cancelled();
-        if let Some(cover) = cover {
-            self.textures.entries.retain(|url, _| url.as_ref() == cover);
-            self.bytes = self.textures.entries.values().map(|t| t.bytes).sum();
-        } else {
-            self.trim_to(0);
-        }
+        self.textures = Textures::default();
+        self.bytes = 0;
     }
     /// True if visible tiles could not be scheduled but capacity just opened.
     pub fn finish_frame(&mut self) -> bool {
@@ -652,7 +660,7 @@ impl Cache {
         self.textures.entries.get(url).map(|item| item.accent)
     }
     pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) -> bool {
-        if self.cap == 0 || !supported_thumbnail_url(url) {
+        if self.playing || self.cap == 0 || !supported_thumbnail_url(url) {
             return false;
         }
         // Reserve visible tiles in display order. When a page is larger
@@ -742,6 +750,7 @@ fn texture_eviction() {
         workers: Default::default(),
         rx,
         saturated: false,
+        playing: false,
         bytes: 0,
         pending: Default::default(),
         failed: Default::default(),
@@ -772,11 +781,10 @@ fn texture_eviction() {
     assert!(c.textures.entries.contains_key("499"));
     let ticket = Arc::new(AtomicBool::new(false));
     c.pending.insert("hidden".into(), (ticket.clone(), true));
-    c.enter_player(Some("499"));
+    c.player_visible(true);
     assert!(ticket.load(Ordering::Relaxed));
-    assert_eq!(c.bytes, 16);
-    c.enter_player(None);
     assert_eq!(c.bytes, 0);
+    c.player_visible(false);
     c.trim_to(0);
     assert!(c.textures.entries.is_empty() && c.bytes == 0);
 }
@@ -789,6 +797,7 @@ fn failed_urls_expire_and_can_be_retried() {
         workers: Default::default(),
         rx,
         saturated: false,
+        playing: false,
         pending: Default::default(),
         failed: HashMap::from([(
             "https://example.org/image.jpg".into(),
@@ -815,6 +824,7 @@ fn failed_url_cooldown_is_active() {
         workers: Default::default(),
         rx,
         saturated: false,
+        playing: false,
         pending: Default::default(),
         failed: HashMap::from([(
             "https://example.org/image.jpg".into(),
@@ -840,6 +850,7 @@ fn failed_thumbnail_cache_evicts_the_oldest_entry() {
         workers: Default::default(),
         rx,
         saturated: false,
+        playing: false,
         pending: Default::default(),
         failed: HashMap::new(),
         failed_order: VecDeque::new(),
@@ -869,6 +880,7 @@ fn repeated_thumbnail_failure_refreshes_without_duplicates() {
         workers: Default::default(),
         rx,
         saturated: false,
+        playing: false,
         pending: Default::default(),
         failed: HashMap::new(),
         failed_order: VecDeque::new(),

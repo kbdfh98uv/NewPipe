@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::V;
+use super::{V, prefix};
 use np_core::{Caption, StreamInfo};
 
+const MAX_CAPTION_URL_BYTES: usize = 8 * 1024;
+
 // Keep labels bounded even when a response contains a long rich-text field.
-fn title(v: &V, limit: usize) -> String {
+pub(super) fn title(v: &V, limit: usize) -> String {
     if let Some(text) = v["simpleText"].as_str() {
         return prefix(text, limit).to_owned();
     }
@@ -15,15 +17,6 @@ fn title(v: &V, limit: usize) -> String {
         .flat_map(str::chars)
         .take(limit)
         .collect()
-}
-
-fn prefix(text: &str, limit: usize) -> &str {
-    if text.len() <= limit {
-        return text;
-    }
-    text.char_indices()
-        .nth(limit)
-        .map_or(text, |(end, _)| &text[..end])
 }
 
 pub(super) fn read(v: &V, item: &mut StreamInfo) {
@@ -39,7 +32,10 @@ pub(super) fn read(v: &V, item: &mut StreamInfo) {
         let Some(url) = t["baseUrl"]
             .as_str()
             .or_else(|| t["url"].as_str())
-            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .filter(|url| {
+                url.len() <= MAX_CAPTION_URL_BYTES
+                    && (url.starts_with("https://") || url.starts_with("http://"))
+            })
         else {
             continue;
         };

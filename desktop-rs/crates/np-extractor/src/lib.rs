@@ -21,17 +21,52 @@ fn owned_string(v: V) -> String {
         _ => String::new(),
     }
 }
+const MAX_MEDIA_URL_BYTES: usize = 16 * 1024;
+const MAX_THUMB_URL_BYTES: usize = 4 * 1024;
+
+fn prefix(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    text.char_indices()
+        .nth(limit)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
+fn bounded_string(v: &V, max_chars: usize) -> String {
+    prefix(v.as_str().unwrap_or_default(), max_chars).to_owned()
+}
+
+fn bounded_owned(v: V, max_chars: usize) -> String {
+    let text = owned_string(v);
+    let short = prefix(&text, max_chars);
+    if short.len() == text.len() {
+        text
+    } else {
+        short.to_owned()
+    }
+}
+
+fn valid_thumb_url(url: &str) -> bool {
+    url.len() <= MAX_THUMB_URL_BYTES && (url.starts_with("https://") || url.starts_with("http://"))
+}
+
 fn thumbnail_index(images: &[V]) -> Option<usize> {
+    let mut fallback = None;
     images
         .iter()
         .enumerate()
         .filter_map(|(i, image)| {
+            if !valid_thumb_url(image["url"].as_str()?) {
+                return None;
+            }
+            fallback = Some(i);
             let width = image["width"].as_u64()?;
             (width >= 320).then_some((width, i))
         })
         .min()
         .map(|(_, i)| i)
-        .or_else(|| images.len().checked_sub(1))
+        .or(fallback)
 }
 
 fn thumb(v: &V) -> String {
@@ -43,8 +78,8 @@ fn thumb(v: &V) -> String {
 }
 #[test]
 fn request_only_display_size() {
-    let v = json!({"thumbnail":{"thumbnails":[{"width":120,"url":"tiny"},{"width":320,"url":"card"},{"width":1080,"url":"large"}]}});
-    assert_eq!(thumb(&v), "card");
+    let v = json!({"thumbnail":{"thumbnails":[{"width":120,"url":"https://example.org/tiny"},{"width":320,"url":"https://example.org/card"},{"width":1080,"url":"https://example.org/large"}]}});
+    assert_eq!(thumb(&v), "https://example.org/card");
 }
 fn duration(v: &V) -> String {
     let Some(n) = v.as_u64().filter(|n| *n > 0) else {
@@ -141,6 +176,7 @@ where
     let d = if flat { v } else { &v["videoDetails"] };
     let id = d["videoId"]
         .as_str()
+        .filter(|id| id.len() <= 128)
         .ok_or_else(|| format!("Vídeo no disponible: {}", v["playabilityStatus"]["reason"]))?;
     let data = if flat { v } else { &v["streamingData"] };
     let count = formats
@@ -165,14 +201,14 @@ where
     for rows in formats {
         for row in rows {
             let t: &V = row.borrow();
-            if let Some(url) = t["url"]
-                .as_str()
-                .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-            {
+            if let Some(url) = t["url"].as_str().filter(|s| {
+                s.len() <= MAX_MEDIA_URL_BYTES
+                    && (s.starts_with("https://") || s.starts_with("http://"))
+            }) {
                 let (label, role) = audio::metadata(t);
                 tracks.push(Track {
                     url: url.into(),
-                    mime: string(&t[if flat { "type" } else { "mimeType" }]),
+                    mime: bounded_string(&t[if flat { "type" } else { "mimeType" }], 128),
                     height: t["height"]
                         .as_u64()
                         .or_else(|| {
@@ -207,10 +243,10 @@ where
         }
     }
     for (key, mime) in manifests {
-        if let Some(url) = data[key]
-            .as_str()
-            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-        {
+        if let Some(url) = data[key].as_str().filter(|s| {
+            s.len() <= MAX_MEDIA_URL_BYTES
+                && (s.starts_with("https://") || s.starts_with("http://"))
+        }) {
             tracks.push(Track {
                 url: url.into(),
                 mime: mime.into(),
@@ -241,13 +277,13 @@ where
     }
     let mut item = StreamInfo {
         id: id.into(),
-        title: string(&d["title"]),
-        author: string(&d["author"]),
+        title: bounded_string(&d["title"], 300),
+        author: bounded_string(&d["author"], 128),
         channel_id: d["channelId"]
             .as_str()
             .or_else(|| d["authorId"].as_str())
-            .unwrap_or_default()
-            .into(),
+            .map(|value| value.chars().take(256).collect())
+            .unwrap_or_default(),
         thumbnail: thumb(d),
         tracks,
         ..Default::default()
@@ -805,8 +841,8 @@ fn browse_direct(
     let profile = metadata.and_then(|m| m.channel).unwrap_or_default();
     Ok(Page::Channel(ChannelInfo {
         id: arg.into(),
-        name: owned_string(profile.title),
-        description: owned_string(profile.description),
+        name: bounded_owned(profile.title, 128),
+        description: bounded_owned(profile.description, 4096),
         videos,
     }))
 }
@@ -883,7 +919,10 @@ enum Job {
     Query(String, String, mpsc::Sender<Reply>),
     Feed(String, mpsc::Sender<FeedRows>),
 }
-pub struct Pool(mpsc::SyncSender<Job>);
+pub struct Pool {
+    tx: mpsc::SyncSender<Job>,
+    feed_limit: usize,
+}
 impl Pool {
     pub fn new() -> std::io::Result<Self> {
         Self::with_instance(std::env::var("NP_INSTANCE").unwrap_or_default())
@@ -893,13 +932,15 @@ impl Pool {
     }
     pub fn for_profile(instance: String, nano: bool) -> std::io::Result<Self> {
         let workers = if nano { 1 } else { 2 };
-        let (tx, rx) = mpsc::sync_channel::<Job>(8);
+        let feed_limit = feed_limit_for_profile(nano);
+        let (tx, rx) = mpsc::sync_channel::<Job>(if nano { 2 } else { 8 });
         let rx = Arc::new(Mutex::new(rx));
         let instance = Arc::new(instance);
         for _ in 0..workers {
             let rx = rx.clone();
             let base = instance.clone();
             thread::Builder::new()
+                .name("np-extractor".into())
                 .stack_size(1024 * 1024)
                 .spawn(move || {
                     loop {
@@ -924,11 +965,11 @@ impl Pool {
                     }
                 })?;
         }
-        Ok(Self(tx))
+        Ok(Self { tx, feed_limit })
     }
     pub fn submit(&self, cmd: String, arg: String) -> Result<mpsc::Receiver<Reply>, String> {
         let (tx, rx) = mpsc::channel();
-        self.0
+        self.tx
             .try_send(Job::Query(cmd, arg, tx))
             .map_err(|e| e.to_string())?;
         Ok(rx)
@@ -1091,7 +1132,10 @@ impl<'de> serde::de::Visitor<'de> for PlaybackPart {
         let mut present = false;
         while let Some(row) = seq.next_element_seed(Self::Track)? {
             present = true;
-            if row["url"].is_string() {
+            if row["url"]
+                .as_str()
+                .is_some_and(|url| url.len() <= MAX_MEDIA_URL_BYTES)
+            {
                 formats.push(row);
             }
         }
@@ -1165,7 +1209,7 @@ fn read_discussion(req: ApiRequest) -> Result<DiscussionPage, String> {
 fn read_body<T: serde::de::DeserializeOwned>(req: ApiRequest, limit: u64) -> Result<T, String> {
     let mut response = req
         .config()
-        .timeout_global(Some(Duration::from_secs(4)))
+        .timeout_global(Some(Duration::from_secs(8)))
         .build()
         .call()
         .map_err(|e| match e {
@@ -1340,7 +1384,10 @@ fn try_servers<T>(
     Err(errors.join(" · "))
 }
 pub const FEED_LIMIT: usize = 32;
-
+pub const NANO_FEED_LIMIT: usize = 8;
+pub const fn feed_limit_for_profile(nano: bool) -> usize {
+    if nano { NANO_FEED_LIMIT } else { FEED_LIMIT }
+}
 /// Newest first when every video has a date. Direct YouTube sends none,
 /// so there the channels take turns instead of appearing one after another.
 fn merge(channels: Vec<Vec<FeedRow>>) -> Vec<FeedRow> {
@@ -1354,6 +1401,15 @@ fn merge(channels: Vec<Vec<FeedRow>>) -> Vec<FeedRow> {
     let published = |v: &FeedRow| v.published.as_ref().and_then(V::as_u64);
     if items.iter().all(|v| published(v).is_some()) {
         items.sort_by_cached_key(|v| std::cmp::Reverse(published(v)));
+    } else if items
+        .iter()
+        .all(|v| matches!(&v.published, Some(V::String(_))))
+    {
+        items.sort_by(|a, b| {
+            let left = a.published.as_ref().and_then(V::as_str);
+            let right = b.published.as_ref().and_then(V::as_str);
+            right.cmp(&left)
+        });
     } else if items
         .iter()
         .all(|v| matches!(&v.published, Some(t) if !t.is_null()))
@@ -1422,11 +1478,11 @@ impl Pool {
     }
 
     fn merged_feed(&self, ids: &str) -> FeedRows {
-        let mut channels = Vec::new();
-        let mut ids = ids.lines().filter(|s| !s.is_empty()).take(FEED_LIMIT);
+        let mut channels = Vec::with_capacity(self.feed_limit);
+        let mut ids = ids.lines().filter(|s| !s.is_empty()).take(self.feed_limit);
         let submit = |id: &str| {
             let (tx, rx) = mpsc::channel();
-            self.0.try_send(Job::Feed(id.to_owned(), tx)).ok()?;
+            self.tx.try_send(Job::Feed(id.to_owned(), tx)).ok()?;
             Some(rx)
         };
         while let Some(first) = ids.next() {
@@ -1483,8 +1539,9 @@ fn agent() -> &'static ureq::Agent {
             .timeout_connect(Some(Duration::from_secs(4)))
             .timeout_recv_response(Some(Duration::from_secs(6)))
             .timeout_global(Some(Duration::from_secs(8)))
-            .max_idle_connections(3)
-            .max_idle_connections_per_host(1)
+            // Feed requests run in pairs; keep both TLS connections warm.
+            .max_idle_connections(4)
+            .max_idle_connections_per_host(2)
             .build()
             .into()
     });

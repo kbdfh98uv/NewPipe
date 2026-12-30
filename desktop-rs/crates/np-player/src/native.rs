@@ -309,6 +309,16 @@ impl Player {
                 let data = c_string(&v, &mut value)?;
                 check(set(h, name.as_ptr(), data.as_ptr())).map_err(|e| format!("{k}: {e}"))?
             }
+            // Newer libmpv builds may provide libcurl's HTTP backend. Apply
+            // these options only to YouTube's CDN and ignore unsupported ones,
+            // so older FFmpeg-only builds keep their normal playback path.
+            if super::is_youtube_cdn(url) {
+                let _ = set(h, c"curl-connect-timeout".as_ptr(), c"6".as_ptr());
+                let _ = set(h, c"curl-max-request-size".as_ptr(), c"8MiB".as_ptr());
+                if s.nano() {
+                    let _ = set(h, c"curl-buffer-size".as_ptr(), c"2MiB".as_ptr());
+                }
+            }
             check(initialize(h))?;
             p.command(&["loadfile", url])?;
             Ok(p)

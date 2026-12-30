@@ -2,8 +2,8 @@
 //! Compact Invidious lists. Avoid keeping descriptions, HTML and extra
 //! thumbnails for every search result while the network response is parsed.
 use super::{
-    ApiRequest, ChannelInfo, FeedRow, FeedRows, Page, StreamInfo, V, duration, owned_string,
-    read_body,
+    ApiRequest, ChannelInfo, FeedRow, FeedRows, Page, StreamInfo, V, bounded_owned, duration,
+    owned_string, read_body, valid_thumb_url,
 };
 use serde::{
     Deserialize, Deserializer,
@@ -32,6 +32,7 @@ fn thumbnail<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(sizes
         .get_mut(1)
         .and_then(|thumb| thumb.get_mut("url"))
+        .filter(|url| url.as_str().is_some_and(valid_thumb_url))
         .map(|url| owned_string(url.take()))
         .unwrap_or_default())
 }
@@ -40,11 +41,11 @@ impl Video {
     fn into_stream(self) -> StreamInfo {
         StreamInfo {
             id: owned_string(self.video_id),
-            title: owned_string(self.title),
-            author: owned_string(self.author),
-            channel_id: owned_string(self.author_id),
+            title: bounded_owned(self.title, 300),
+            author: bounded_owned(self.author, 128),
+            channel_id: bounded_owned(self.author_id, 256),
             duration: duration(&self.length_seconds),
-            detail: owned_string(self.published_text),
+            detail: bounded_owned(self.published_text, 160),
             thumbnail: self.video_thumbnails,
             ..Default::default()
         }
@@ -58,7 +59,7 @@ pub(super) trait Row {
 }
 impl Row for Video {
     fn visible(&self) -> bool {
-        self.video_id.is_string()
+        self.video_id.as_str().is_some_and(|id| id.len() <= 128)
     }
 }
 
@@ -113,7 +114,7 @@ struct Playlist {
 
 fn rows<const N: usize>(error: V, videos: Option<Videos<N>>) -> Result<Vec<Video>, String> {
     if let V::String(message) = error {
-        return Err(message);
+        return Err(message.chars().take(256).collect());
     }
     Ok(videos.ok_or("Lista ausente")?.0)
 }
@@ -132,8 +133,8 @@ pub(super) fn page(req: ApiRequest, cmd: &str, arg: &str) -> Result<Page, String
             let channel: Channel<60> = read_body(req, 4 << 20)?;
             Ok(Page::Channel(ChannelInfo {
                 id: arg.into(),
-                name: owned_string(channel.author),
-                description: owned_string(channel.description),
+                name: bounded_owned(channel.author, 128),
+                description: bounded_owned(channel.description, 4096),
                 videos: streams(rows(channel.error, channel.videos)?),
             }))
         }
@@ -155,7 +156,11 @@ pub(super) fn feed(req: ApiRequest) -> FeedRows {
     Ok(rows(channel.error, channel.videos)?
         .into_iter()
         .map(|mut row| {
-            let published = Some(row.published.take());
+            let published = match row.published.take() {
+                V::Number(n) => Some(V::Number(n)),
+                V::String(s) if s.len() <= 128 => Some(V::String(s)),
+                _ => Some(V::Null),
+            };
             FeedRow {
                 stream: row.into_stream(),
                 published,

@@ -2,7 +2,7 @@
 //! Walk the changing YouTube container hierarchy without retaining every node.
 //! At most one renderer is decoded at a time. The remaining input is still
 //! consumed and checked for JSON syntax after the page fills up.
-use super::{V, owned_string, thumbnail_index};
+use super::{V, bounded_owned, extras, owned_string, thumbnail_index};
 use np_core::StreamInfo;
 use serde::{
     Deserialize, Deserializer,
@@ -100,29 +100,26 @@ struct Renderer {
     length_text: V,
 }
 
-fn text(mut field: V) -> String {
-    if let Some(V::String(s)) = field.get_mut("simpleText").map(V::take) {
-        return s;
+fn text(mut field: V, limit: usize) -> String {
+    if let Some(value) = field.get_mut("simpleText").filter(|v| v.is_string()) {
+        return bounded_owned(value.take(), limit);
     }
-    let mut result = String::new();
-    if let Some(runs) = field.get_mut("runs").and_then(V::as_array_mut) {
-        for run in runs {
-            if let Some(V::String(part)) = run.get_mut("text").map(V::take) {
-                if result.is_empty() {
-                    result = part;
-                } else {
-                    result.push_str(&part);
-                }
-            }
-        }
+    if let Some(runs) = field.get_mut("runs").and_then(V::as_array_mut)
+        && let [run] = runs.as_mut_slice()
+        && let Some(value) = run.get_mut("text")
+    {
+        return bounded_owned(value.take(), limit);
     }
-    result
+    extras::title(&field, limit)
 }
 
 fn video(mut r: Renderer) -> Option<StreamInfo> {
     let V::String(id) = r.video_id else {
         return None;
     };
+    if id.len() > 128 {
+        return None;
+    }
     let thumbnail = r
         .thumbnail
         .get_mut("thumbnails")
@@ -134,8 +131,8 @@ fn video(mut r: Renderer) -> Option<StreamInfo> {
         .map(|url| owned_string(url.take()))
         .unwrap_or_default();
     let bylines = [r.owner_text, r.long_byline_text, r.short_byline_text];
-    let mut detail = text(r.short_view_count_text);
-    let date = text(r.published_time_text);
+    let mut detail = text(r.short_view_count_text, 96);
+    let date = text(r.published_time_text, 64);
     if detail.is_empty() {
         detail = date;
     } else if !date.is_empty() {
@@ -145,19 +142,20 @@ fn video(mut r: Renderer) -> Option<StreamInfo> {
     }
     Some(StreamInfo {
         id,
-        title: text(r.title),
+        title: text(r.title, 300),
         thumbnail,
         channel_id: bylines
             .iter()
             .find_map(|k| k["runs"][0]["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())
+            .filter(|id| id.len() <= 256)
             .unwrap_or_default()
             .into(),
         author: bylines
             .into_iter()
-            .map(text)
+            .map(|field| text(field, 128))
             .find(|s| !s.is_empty())
             .unwrap_or_default(),
-        duration: text(r.length_text),
+        duration: text(r.length_text, 24),
         detail,
         ..Default::default()
     })

@@ -28,7 +28,7 @@ fn parent_dir(path: &Path) -> &Path {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
 }
-fn validate(c: &Connection) -> Result<()> {
+fn validate_schema(c: &Connection) -> Result<()> {
     let id: String = c.query_row(
         "SELECT identity_hash FROM room_master_table WHERE id=42",
         [],
@@ -38,11 +38,6 @@ fn validate(c: &Connection) -> Result<()> {
     if version != 9 || id != "7591e8039faa74d8c0517dc867af9d3e" {
         return Err("Se requiere Room v9".into());
     }
-    if c.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))? != "ok"
-        || c.prepare("PRAGMA foreign_key_check")?.exists([])?
-    {
-        return Err("Base dañada".into());
-    }
     for l in [
         List::Subscriptions,
         List::Groups,
@@ -51,6 +46,36 @@ fn validate(c: &Connection) -> Result<()> {
     ] {
         c.prepare(query(l))?;
     }
+    Ok(())
+}
+
+// Full table, index and foreign-key validation is reserved for backup
+// boundaries. It is intentionally not repeated on every normal launch.
+fn validate_integrity(c: &Connection) -> Result<()> {
+    if c.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))? != "ok"
+        || c.prepare("PRAGMA foreign_key_check")?.exists([])?
+    {
+        return Err("Base dañada".into());
+    }
+    Ok(())
+}
+fn validate(c: &Connection) -> Result<()> {
+    validate_schema(c)?;
+    validate_integrity(c)
+}
+fn validate_open(c: &Connection) -> Result<()> {
+    validate_schema(c)?;
+    if c.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))? != "ok" {
+        return Err("Base dañada".into());
+    }
+    Ok(())
+}
+fn ensure_desktop_indexes(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS np_desktop_subscriptions_order ON subscriptions(service_id,name);
+         CREATE INDEX IF NOT EXISTS np_desktop_playlists_order ON playlists(display_index);
+         CREATE INDEX IF NOT EXISTS np_desktop_history_order ON stream_history(access_date DESC,stream_id);",
+    )?;
     Ok(())
 }
 fn query(l: List) -> &'static str {
@@ -81,7 +106,8 @@ impl Db {
         if new {
             t.execute_batch(include_str!("v9.sql"))?;
         }
-        validate(&t)?;
+        validate_open(&t)?;
+        ensure_desktop_indexes(&t)?;
         t.commit()?;
         // The integrity scan touches pages unrelated to the initial screen.
         // Release those pages now; normal queries can still use the full cache.
@@ -248,7 +274,8 @@ pub fn import(zip: &Path, path: &Path) -> Result<()> {
     migrate(&mut src)?;
     let mut dst = Connection::open(path)?;
     backup_connection(&dst)?;
-    copy_snapshot(&src, &mut dst)
+    copy_snapshot(&src, &mut dst)?;
+    ensure_desktop_indexes(&dst)
 }
 pub fn export(path: &Path, out: &Path) -> Result<()> {
     // Avoid copying and compressing an entire database for an existing path.

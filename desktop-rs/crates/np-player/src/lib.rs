@@ -251,12 +251,12 @@ fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
         ("cache", "yes".into()),
         ("cache-pause", "yes".into()),
         ("cache-pause-initial", "yes".into()),
-        ("cache-pause-wait", "2".into()),
+        ("cache-pause-wait", if nano { "3" } else { "2" }.into()),
         (
             "demuxer-readahead-secs",
             if nano { "6" } else { "12" }.into(),
         ),
-        ("framedrop", "vo".into()),
+        ("framedrop", if nano { "decoder" } else { "vo" }.into()),
         ("idle", "yes".into()),
         (
             "force-window",
@@ -267,21 +267,33 @@ fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
         ("vid", if s.audio_only { "no" } else { "auto" }.into()),
         ("ytdl", "no".into()),
         ("load-scripts", "no".into()),
-        ("network-timeout", "10".into()),
+        // Give slow TCP/TLS handshakes and brief route changes time to recover.
+        ("network-timeout", "30".into()),
         (
             "stream-lavf-o",
-            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3".into(),
+            // Quote the comma inside the HTTP status list for mpv's option parser.
+            concat!(
+                "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,",
+                "reconnect_on_http_error=\"429,5xx\",reconnect_delay_max=5,",
+                "reconnect_max_retries=5,reconnect_delay_total_max=30"
+            )
+            .into(),
         ),
         ("input-default-bindings", "yes".into()),
         ("input-vo-keyboard", "yes".into()),
     ]);
     if nano {
-        opts.push(("stream-buffer-size", "64KiB".into()));
+        // Keep mpv's documented default-sized socket/demuxer handoff buffer.
+        opts.push(("stream-buffer-size", "128KiB".into()));
+    }
+    if nano && !s.audio_only {
+        // Keep the hardware surface pool and presentation queue bounded even
+        // when a Nano user manually selects a resolution above the preset.
+        opts.push(("hwdec-extra-frames", "2".into()));
+        opts.push(("swapchain-depth", "1".into()));
     }
     if nano && !s.audio_only && s.height <= 360 {
-        opts.push(("hwdec-extra-frames", "2".into()));
         opts.push(("vd-lavc-threads", "1".into()));
-        opts.push(("swapchain-depth", "1".into()));
     } else if !s.audio_only && (nano || s.height <= 480) {
         opts.push((
             "vd-lavc-threads",
@@ -294,7 +306,7 @@ fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
 }
 /// Compares against the last saved position, not the previous frame.
 pub fn progress_due(saved: f64, position: f64) -> bool {
-    (position - saved).abs() >= 2.
+    (position - saved).abs() >= 5.
 }
 #[cfg(feature = "mpv")]
 #[test]
@@ -332,14 +344,14 @@ fn youtube_cdn_headers_are_scoped() {
 fn progress_accumulates_between_frames() {
     let mut saved = 0.;
     let mut writes = 0;
-    for frame in 1..=10 {
+    for frame in 1..=20 {
         let position = f64::from(frame) * 0.5;
         if progress_due(saved, position) {
             saved = position;
             writes += 1;
         }
     }
-    assert_eq!((writes, saved), (2, 4.));
+    assert_eq!((writes, saved), (2, 10.));
 }
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -563,7 +575,7 @@ fn nano_prefers_lower_frame_rate_without_excluding_available_video() {
 }
 
 #[test]
-fn nano_keeps_explicit_cache_and_full_hd_decoder_settings() {
+fn nano_keeps_explicit_cache_and_bounds_full_hd_surfaces() {
     let mut s = Settings::default();
     s.preset("nano");
     s.ahead_mib = 12;
@@ -572,9 +584,6 @@ fn nano_keeps_explicit_cache_and_full_hd_decoder_settings() {
     let opts = options(&s);
     assert!(opts.contains(&("demuxer-max-bytes", "12MiB".into())));
     assert!(opts.contains(&("demuxer-max-back-bytes", "6MiB".into())));
-    assert!(
-        !opts
-            .iter()
-            .any(|(key, _)| matches!(*key, "hwdec-extra-frames" | "swapchain-depth"))
-    );
+    assert!(opts.contains(&("hwdec-extra-frames", "2".into())));
+    assert!(opts.contains(&("swapchain-depth", "1".into())));
 }

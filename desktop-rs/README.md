@@ -1,150 +1,186 @@
-# VoltTube · Cliente nativo de YouTube
+# VoltTube — cliente nativo de escritorio
 
-Prototipo nativo GPL-3.0-or-later. egui/eframe con glow y libmpv API 2 por carga dinámica. El perfil potato limita el demuxer a 16 MiB delante y 8 detrás, las texturas a 8 MiB y el disco a 100 MiB. Se respetan los ajustes guardados. La reproducción automática empieza desactivada.
+**Un experimento de escritorio en Rust dentro del fork `kbdfh98uv/NewPipe`.**
 
-## Arch Linux x86_64
+VoltTube explora una pregunta concreta: ¿se puede construir una experiencia de vídeo de escritorio que sea nativa, útil y cuidadosa con los recursos, sin convertir el navegador en el entorno de ejecución de toda la aplicación?
 
-Usar una sesión X11 o XWayland. Instalar también el controlador VA-API adecuado para la GPU.
+El proyecto combina una interfaz egui/eframe, extracción de metadatos y pistas, una biblioteca local SQLite compatible con parte del formato de NewPipe para Android y reproducción mediante libmpv. Su objetivo no es prometer consumo cero ni compatibilidad universal: es mantener los costes visibles, acotados cuando sea posible y medibles.
+
+> [!WARNING]
+> **Estado experimental.** Hay una aplicación de escritorio y una CLI funcionales en el código, pero todavía no es una versión estable. Las pruebas automáticas no equivalen a una validación completa en equipos físicos. Consulta [Estado y validación](docs/STATUS.md) antes de depender de ella.
+
+> [!IMPORTANT]
+> **Relación con NewPipe:** este cliente vive en la rama `rust-desktop`, dentro de `desktop-rs/`. No es una aplicación oficial de NewPipe, no está mantenida por el equipo upstream y no debe confundirse con el cliente Android. El nombre visible del prototipo es VoltTube.
+
+## Qué intenta resolver
+
+Un cliente de escritorio tiene que hacer varias cosas distintas: explorar contenido, obtener datos de reproducción, presentar vídeo, guardar una biblioteca y convivir con el sistema operativo. En lugar de esconder todas esas responsabilidades detrás de una única capa, VoltTube las separa:
+
+- **Rust** para el programa y sus componentes.
+- **egui/eframe con Glow** para la interfaz.
+- **libmpv API 2** para la reproducción, cargada dinámicamente.
+- **SQLite** para la biblioteca local y el historial.
+- **YouTube e instancias Invidious compatibles** como fuentes de datos, sujetas a sus cambios y disponibilidad.
+
+La intención y los límites del proyecto están desarrollados en [Propósito y principios](docs/PURPOSE.md). La arquitectura técnica está en [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Estado por plataforma
+
+| Plataforma | Situación documentada |
+|---|---|
+| Linux x86_64 | Compilación nativa. La interfaz requiere X11 o XWayland y bibliotecas gráficas del sistema. |
+| Windows x64 | Compilación MSVC y empaquetado portable mediante PowerShell. |
+| Wayland nativo | No implementado; en sesiones Wayland se utiliza XWayland. |
+| macOS | No forma parte de los destinos de CI documentados. |
+| Android | No es el objetivo de `desktop-rs`; la aplicación Android original es otro proyecto y otra arquitectura. |
+
+La reproducción necesita compilar con la feature `mpv` y tener disponible la biblioteca libmpv adecuada. Sin esa feature se pueden compilar los componentes de exploración, biblioteca y CLI, pero no se ofrece reproducción local mediante este reproductor.
+
+## Funciones que ya aparecen en el código
+
+- Búsqueda y exploración de vídeos y canales.
+- Pestañas de Inicio, Suscripciones, Biblioteca y Reproductor.
+- Suscripciones y grupos guardados localmente; no modifican una cuenta de YouTube.
+- Historial, listas locales y progreso de reproducción en la base local.
+- Reproducción mediante libmpv, con elección de pistas compatibles, calidad limitada por perfil y controles del reproductor.
+- Comentarios y determinadas listas remotas mediante Invidious.
+- Importación y exportación de respaldos que contienen `newpipe.db`.
+- CLI para buscar, consultar vídeos y canales, reproducir y gestionar respaldos.
+
+La disponibilidad real de cada función depende del proveedor, del formato recibido y de la compilación usada. No se promete compatibilidad con todos los vídeos, directos, manifiestos o servidores.
+
+## Arquitectura en una mirada
+
+```text
+np-ui ───────────────┐
+                     ├── np-core ── ajustes, modelos y perfiles
+np-cli ──────────────┤
+                     ├── np-extractor ── HTTP + QuickJS + YouTube/Invidious
+                     ├── np-db ───────── SQLite + compatibilidad Room
+                     └── np-player ───── libmpv API 2 (feature opcional)
+```
+
+Los módulos se describen con más detalle en [Arquitectura](docs/ARCHITECTURE.md).
+
+## Compilar en Arch Linux x86_64
+
+Se necesita una sesión X11 o XWayland y una instalación de libmpv del sistema. Instala las herramientas y bibliotecas requeridas:
 
 ```bash
 sudo pacman -S --needed base-devel git rust cmake mpv libxkbcommon libglvnd libx11 libxext libxcursor libxi libxrandr libva-utils
+```
+
+Clona la rama que contiene el experimento:
+
+```bash
 git clone --single-branch -b rust-desktop https://github.com/kbdfh98uv/NewPipe.git
 cd NewPipe/desktop-rs
 bash packaging/linux/build.sh
-vainfo
 cd target/package
 ./np-ui
 ```
 
-Para crear un paquete local ejecutar desde desktop-rs
-`(cd packaging/linux && makepkg -si)`. Ejecutar los programas desde un directorio de datos privado y escribible.
+Para generar el marcador portable junto a los binarios y hacer que la aplicación use la carpeta del paquete como directorio de datos:
 
-## Windows x64 MSVC
+```bash
+NP_PORTABLE=1 bash packaging/linux/build.sh
+```
 
-Instalar Git, Rust estable con rustup, CMake y Visual Studio Build Tools con C++ y Windows SDK. En Developer PowerShell:
+En una sesión Wayland, asegúrate de que XWayland y la variable `DISPLAY` estén disponibles. Para revisar la aceleración VA-API, usa `vainfo`; que el comando detecte un dispositivo no demuestra por sí solo que mpv esté decodificando por hardware durante la reproducción.
+
+Para crear un paquete Arch, desde `desktop-rs/`:
+
+```bash
+cd packaging/linux
+makepkg -si
+```
+
+## Compilar y empaquetar en Windows x64
+
+Requisitos:
+
+- Git.
+- Rust estable instalado con rustup y el target MSVC x64.
+- Visual Studio Build Tools con **Desktop development with C++** y Windows SDK.
+- CMake.
+- Una distribución x64 confiable de `libmpv-2.dll`, junto con sus dependencias.
+
+Desde Developer PowerShell x64:
 
 ```powershell
 git clone --single-branch -b rust-desktop https://github.com/kbdfh98uv/NewPipe.git
-cd NewPipe/desktop-rs
+cd NewPipe\desktop-rs
 rustup default stable-x86_64-pc-windows-msvc
-.\packaging\windows\package.ps1 -MpvDll C:\mpv\libmpv-2.dll
-cd target\package
+.\packaging\windows\package.ps1 -MpvDll C:\mpv\libmpv-2.dll -Portable
+Set-Location target\package
 .\np-ui.exe
 ```
 
-El ZIP Windows de CI incluye libmpv-2.dll x64. Ver [empaquetado](packaging/windows/README.md). En Linux se busca libmpv.so.2 del sistema. No se necesita biblioteca de importación ni cabeceras para los bindings declarados en Rust. Sin el feature mpv se puede compilar y usar la biblioteca y el buscador sin reproducción.
+El script genera los binarios de release, prepara `target/package/`, incluye la DLL indicada y prueba que Windows pueda cargarla. El empaquetado no convierte la build en una release estable. Consulta [empaquetado Windows](packaging/windows/README.md).
 
-## Uso
+## Ejecutar la CLI
 
-Los datos locales son settings.json, newpipe.db y thumbnails/ en el directorio de trabajo. El modo automático funciona con el campo de servidor vacío. La CLI comparte los ajustes salvo que se defina NP_INSTANCE (Bash `export NP_INSTANCE=http://localhost:3000`, PowerShell `$env:NP_INSTANCE='http://localhost:3000'`). La instancia recibe consultas e identificadores. Consultar el [contrato de scripts](docs/CLI.md).
-
-- Ctrl+K activa la búsqueda. Pulsar un resultado para reproducirlo o añadirlo a Favoritos.
-- Suscripciones acepta un ID de canal y un grupo. Pulsar un canal consulta sus vídeos bajo demanda. Biblioteca muestra playlists locales e historial.
-- Espacio pausa, izquierda/derecha saltan cinco segundos, arriba/abajo ajustan volumen, F alterna pantalla completa y A cambia el vídeo. Si se abrió una pista exclusivamente de audio, volver a abrir el vídeo con solo audio desactivado.
-- Abrir Diagnóstico para consultar RSS, texturas y propiedades de mpv. La vista se actualiza con eventos.
-
-Desde el paquete, sustituir los identificadores por valores reales:
+Los ejemplos siguientes se ejecutan desde `desktop-rs/` después de compilar:
 
 ```bash
-./np-cli search Rust
-./np-cli info VIDEO_ID
-./np-cli channel CHANNEL_ID
-./np-cli play VIDEO_ID
-./np-cli play https://example.org/video.mp4
-./np-cli export-backup copia.zip
-./np-cli import-backup copia.zip
+cargo run --locked --release -p np-cli -- --help
+cargo run --locked --release -p np-cli -- search "Rust"
+cargo run --locked --release -p np-cli -- info VIDEO_ID
+cargo run --locked --release -p np-cli -- channel CHANNEL_ID
+cargo run --locked --release -p np-cli -- play VIDEO_ID
+cargo run --locked --release -p np-cli -- export-backup backup.zip
 ```
 
-La URL de ejemplo es ilustrativa. Cerrar la UI y conservar una copia antes de importar. La importación reemplaza la base completa después de validar Room v9, integridad y claves externas. Límite descomprimido de 512 MiB. La exportación crea un ZIP nuevo con newpipe.db, sin preferencias Android. Acepta versiones 2 a 9 y migra sobre copia temporal. El historial se registra al enviar la reproducción a mpv.
+Sustituye los identificadores de ejemplo por valores obtenidos del proveedor. `play` requiere compilar con `--features mpv`. La CLI también admite `playlist ID`, `comments ID` e `import-backup ZIP`; el contrato completo está en [CLI.md](docs/CLI.md).
 
-## Validación
+## Datos locales y respaldos
 
-Desde desktop-rs:
+La aplicación usa archivos relativos al directorio de trabajo, salvo que se distribuya con el marcador `portable` junto al ejecutable:
+
+| Archivo o carpeta | Uso |
+|---|---|
+| `settings.json` | Preferencias y perfil de recursos. |
+| `newpipe.db` | Biblioteca local, suscripciones, listas, historial y progreso. |
+| `feed-cache.sqlite` | Último feed almacenado. |
+| `thumbnails/` | Caché local de miniaturas. |
+| `playback-server.txt` | Preferencia recordada del servidor de reproducción. |
+
+El respaldo ZIP debe contener `newpipe.db` en su raíz. La importación admite bases Room de versiones 2 a 9 y las migra en una copia temporal antes de validar el esquema Room 9. El tamaño descomprimido está limitado a 512 MiB. La exportación incluye la base de datos, no `settings.json`, miniaturas ni preferencias de Android.
+
+**Antes de importar, cierra VoltTube y conserva una copia independiente de tu base actual.** No uses dos instancias sobre el mismo directorio de datos.
+
+## Proveedores, privacidad y límites
+
+El modo predeterminado es híbrido: las búsquedas y parte de la navegación usan datos públicos de YouTube; la resolución de pistas y determinadas funciones auxiliares pueden usar instancias Invidious. Si las instancias públicas no responden, el código dispone de una ruta de respaldo basada en los datos públicos de la página del vídeo. Las instancias pueden cambiar, bloquear solicitudes o desaparecer.
+
+Una instancia externa recibe la dirección IP y los identificadores necesarios para atender la consulta. Usa solo servidores en los que confíes. Una instancia personalizada tiene prioridad sobre el modo automático. La CLI puede fijar una raíz con `NP_INSTANCE`.
+
+El proyecto no incluye un mecanismo de descifrado de firmas ni promete superar restricciones del proveedor. Solo reproduce enlaces directos y manifiestos compatibles que consigue obtener. libmpv administra la reproducción y la selección interna de calidad de los manifiestos; la calidad efectiva depende del flujo, la red y el reproductor.
+
+## Validación antes de contribuir
+
+Desde `desktop-rs/`:
 
 ```bash
-cargo test --locked --workspace --all-features
+cargo fmt --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
 cargo build --locked --workspace --release --features mpv
 ```
 
-[Arquitectura](docs/ARCHITECTURE.md) · [Presupuestos](docs/BUDGETS.md) · [Dependencias](docs/DEPENDENCIES.md)
+El workflow de la rama también define comprobaciones para Linux y Windows y una prueba headless de recuperación HTTP con libmpv en Linux. Los paquetes portables se generan solo bajo las condiciones definidas en el workflow. Consulta [Estado y validación](docs/STATUS.md); no interpretes una build verde como prueba de aceleración o estabilidad en todo hardware.
 
-Solo se procesan enlaces directos y manifiestos compatibles. La disponibilidad depende del proveedor. El selector limita pistas explícitas, mientras que libmpv gestiona la calidad interna de manifiestos adaptativos. El cliente no realiza descifrado de firmas. La detección y los límites de reconexión se describen en docs/ARCHITECTURE.md.
+## Documentación
 
-Ver docs/BUDGETS.md para mediciones comparables. El RSS de 81,6 MiB con veinte miniaturas excede el objetivo. NP_TEST_HEADLESS=1 se reserva para pruebas con audio nulo. Falta validar aceleración, audio físico, restauración de respaldos personales, servidores externos y comportamiento de ventanas en Windows.
+- [Propósito y principios](docs/PURPOSE.md): por qué existe el proyecto, qué prioriza y qué no promete.
+- [Guía de uso](docs/USAGE.md): navegación, biblioteca, atajos, controles, subtítulos, comentarios y diagnóstico.
+- [Estado y validación](docs/STATUS.md): funciones presentes, cobertura automática y pruebas pendientes.
+- [Arquitectura](docs/ARCHITECTURE.md): módulos, flujo de datos, persistencia y vida del reproductor.
+- [Presupuestos y benchmarks](docs/BUDGETS.md): medidas, condiciones y objetivos de memoria/rendimiento.
+- [CLI y scripts](docs/CLI.md): comandos, variables de entorno y contrato de `youtube.js`.
+- [Dependencias](docs/DEPENDENCIES.md): bibliotecas de compilación, runtime y auditoría.
+- [Componentes de terceros](THIRD_PARTY.md): licencias y atribuciones incluidas.
 
-## Mediciones en equipos reales
+## Licencia
 
-Registrar desde el inicio hasta el primer cuadro, luego dejar 60 s sin interacción con miniaturas cargadas. Medir RSS o working set, tiempo de CPU dividido por el intervalo y tamaños de release. En 1080p confirmar hwdec-current y uso del motor de vídeo del sistema.
-
-| Equipo / SO | RSS MiB | CPU % | Inicio ms | CLI MiB | UI MiB | hwdec 1080p |
-|---|---:|---:|---:|---:|---:|---|
-| Arch | | | | | | |
-| Windows | | | | | | |
-
-## Uso portátil y proveedores
-
-Descomprimir en una carpeta escribible. El marcador portable junto al binario hace que ambos programas usen su directorio para datos, cachés y rutas relativas. Sin marcador usan el directorio de trabajo. En Linux crear el paquete portátil con NP_PORTABLE=1 bash packaging/linux/build.sh. Los paquetes requieren las bibliotecas gráficas de su plataforma.
-
-En Ajustes o NP_INSTANCE usar una URL Invidious, hasta tres separadas por comas para conmutación. Cada instancia configurada puede recibir las consultas al fallar la anterior. Usar servidores de confianza. CLI admite search:2 TEXTO, playlist ID y comments ID con Invidious. El feed se actualiza desde Suscripciones. La cola dura la sesión. M silencia y S alterna velocidad. La importación reemplaza la biblioteca y requiere confirmación en UI.
-
-La interfaz conserva el último punto de reproducción de forma aproximada. El tiempo exacto de reanudación y la recuperación de red en servidores no buscables no están garantizados. Las pruebas sintéticas no garantizan disponibilidad ni compatibilidad actual con cada instancia.
-
-### Reproducción automática
-
-Con la configuración inicial, YouTube proporciona los resultados y las miniaturas. Al elegir un video, la app solicita las pistas directamente a Invidious. Los comentarios y las playlists externas también usan Invidious. No hay consultas de disponibilidad en reposo. Los servidores públicos consultados reciben la IP y el identificador solicitado. Se usan invidious.nerdvpn.de, yt.chocolatemoo53.com e invidious.tiekoetter.com, de la [lista oficial](https://github.com/iv-org/documentation/blob/master/docs/instances.md). Su disponibilidad puede variar.
-
-La interfaz recuerda en playback-server.txt el servidor que permitió iniciar la reproducción y lo prioriza la próxima vez. Si falla la consulta, prueba los demás en orden, sin peticiones en paralelo. Una URL de reproducción con error de red antes de avanzar también permite pasar al siguiente servidor. Si se agotan las instancias públicas, el modo automático envía el ID a YouTube una sola vez para solicitar pistas directas o manifiestos compatibles. Las instancias personalizadas y NP_INSTANCE quedan fuera de esta conmutación. No se descifran firmas.
-
-En Ajustes se puede activar **YouTube directo (experimental)** y guardar. Si falla, se puede probar Invidious manualmente. Una instancia personalizada tiene prioridad sobre ambos modos. Si ya usabas una, vaciá el campo en Servidores y privacidad para recuperar el modo automático.
-
-### Navegación
-
-Elegí un tema en Inicio o buscá con Ctrl+K y Enter. La portada se dibuja localmente y las consultas empiezan al elegir un tema o enviar una búsqueda. Abrí el video con su miniatura o título. El menú de tres puntos permite guardarlo en Favoritos o añadirlo a la cola. El logotipo vuelve a la portada. Ajustes está a la derecha del buscador.
-
-### Actualización y verificación
-
-El cliente se centra en YouTube. Si una configuración anterior contiene entradas `pt+`, se descartan al cargar. Se conservan las instancias Invidious restantes. Si solo había PeerTube, se selecciona YouTube directo para evitar activar servidores públicos sin que el usuario lo elija. Se puede volver al modo automático en Ajustes. Guardar aplica la migración al archivo. La biblioteca original se conserva.
-
-Los cambios de escritorio en `rust-desktop` ejecutan formato, Clippy y pruebas de Linux y Windows automáticamente. Para solicitar los paquetes portátiles, incluí `[desktop-release]` en el mensaje del último commit del push. El flujo también admite `workflow_dispatch` si GitHub lo habilita en la rama predeterminada.
-
-### Compilación optimizada con PGO
-
-Los paquetes de distribución usan LLVM PGO. Requieren Rust estable con el componente `llvm-tools-preview` de la misma versión del compilador. En Linux usar `rustup component add llvm-tools-preview` y `NP_PGO=1 NP_PORTABLE=1 bash packaging/linux/build.sh`. En Windows MSVC usar el mismo componente, ejecutar `bash packaging/pgo.sh` desde Git Bash y después `./packaging/windows/package.ps1 -MpvDll <ruta> -Portable -Built` en PowerShell. Los builds normales con Cargo siguen disponibles.
-
-El entrenamiento local no usa credenciales ni la biblioteca personal. `np-ui --bench-ui` ejecuta 90 cuadros de egui en memoria, con datos sintéticos de búsqueda, selección de pistas, biblioteca y comentarios. La CLI importa y vuelve a exportar una copia de prueba. El perfil de cada plataforma se usa solo para su segunda compilación. No instrumenta libmpv ni mide la GPU.
-
-### Opciones del reproductor
-
-- **Engranaje** abre el panel junto al video. En ventanas estrechas ocupa el área del reproductor hasta que lo cierres. La velocidad admite pasos de 0,05× entre 0,25× y 2×. El temporizador pausa la reproducción sin apagar la PC.
-- **Calidad automática** usa el perfil de bajo consumo y el límite de Ajustes. La selección manual permite superar ese límite para el video actual, hasta 4320p si está disponible. Cambiar una pista externa vuelve a abrir el medio en la posición actual si la fuente admite saltos. Los directos pueden volver al punto en vivo.
-- **Pista de audio** permite optar por otro idioma cuando está disponible. El siguiente video vuelve a priorizar el original. **Subtítulos** permite elegir pista, fuente, tamaño, color y fondo. La traducción solo aparece al seleccionar una pista traducible cuyo proveedor publique idiomas de destino. La solicitud se envía a ese proveedor.
-- **Volumen estable** usa el filtro de normalización de FFmpeg en mpv. **Iluminación cinemática** genera un halo estático con el color de la miniatura o un tono de reserva, sin leer los cuadros. Ambos están desactivados inicialmente. **Anotaciones** muestra el texto de las tarjetas temporizadas que entrega el proveedor, sin abrir enlaces.
-- **Clic derecho** sobre el video o **tres puntos** abre el bucle, las opciones para copiar el enlace, el segundo actual o el código de inserción, las estadísticas y la ayuda para recargar el video o bajar la calidad.
-- **I** alterna la ventana compacta siempre visible, **T** oculta las sugerencias y **F** alterna pantalla completa. El botón de reproducción automática en rojo activa el avance por la cola y luego por los resultados posteriores de la búsqueda. Al terminar la lista se detiene. Las preferencias del panel se mantienen durante la sesión.
-
-### Reproducción y comentarios
-
-La selección de audio usa la etiqueta de contenido de YouTube antes del bitrate. Una pista predeterminada puede estar doblada. Si solo hay una pista sin identificar, se permite reproducirla y se muestra «Audio sin identificar». Ante varias pistas ambiguas del manifiesto se silencia el audio. No se garantiza el idioma cuando el proveedor omite esos datos.
-
-La caché del reproductor espera dos segundos de contenido para recuperarse. Si el búfer sigue vacío ocho segundos y hay otra calidad menor disponible, se permite una bajada automática por video. No afecta a la preferencia guardada. Las fuentes sin calidad alternativa y las interrupciones prolongadas pueden detener la reproducción.
-
-Los comentarios se consultan bajo demanda mediante Invidious. «Ver respuestas» carga el hilo en la misma instancia cuando proporciona una continuación. Solo se conserva una página de respuestas a la vez. Pulsá una marca como 4:11 o 1:04:11 para saltar al instante indicado. Los emojis son monocromos y algunos compuestos se muestran por separado.
-
-Pulsá el nombre o la inicial de un autor para ver su canal cuando haya un identificador disponible. Podés suscribirte en el perfil, debajo del video, desde los tres puntos del resultado o con clic derecho sobre el nombre en comentarios. La suscripción se guarda localmente en newpipe.db. No modifica tu cuenta de YouTube. Las iniciales sustituyen a las fotos para evitar descargas adicionales.
-
-### Equipos con poca memoria
-
-Para usar **Nano** en una instalación existente, abrí Ajustes, elegí Nano, guardá y reiniciá VoltTube. Podés conservar tu base de datos. El perfil mantiene el proveedor, la preferencia de solo audio y la aceleración detectada. Al elegir un perfil se restablece la preferencia por H.264. El tamaño de la ventana y las cachés se aplican al reiniciar.
-
-| Perfil | Límite inicial | Texturas | Búfer delante / detrás |
-|---|---:|---:|---:|
-| Nano | 360p | 4 MiB | 4 / 1 MiB |
-| Potato | 480p | 8 MiB | 16 / 8 MiB |
-| Normal | 720p | 16 MiB | 20 / 8 MiB |
-
-Si falta settings.json se elige Nano hasta 1536 MiB de RAM total o con menos de 384 MiB disponibles. Normal se selecciona desde 7168 MiB totales y 2048 MiB disponibles. En los demás casos se usa Potato. Se usa la memoria informada por el SO, sin interpretar cuotas de contenedores.
-
-Nano abre una ventana de 960 × 540, limita las miniaturas a 160 × 90 y emplea un trabajador de imágenes y uno para el feed. Prioriza pistas de hasta 30 fps cuando conoce la frecuencia. El límite de resolución es para pistas explícitas. Los manifiestos pueden seleccionar otras calidades. Si hay pausas con una conexión irregular, aumentá el búfer delantero a 12 o 16 MiB. Si falta la calidad elegida, podés subir el límite o activar solo audio.
-
-La meta de 1 GB total sigue pendiente de verificación en equipos reales. El presupuesto de texturas y el del demuxer no limitan la memoria total del proceso. Ver docs/BUDGETS.md.
+El código de `desktop-rs` declara GPL-3.0-or-later. Los componentes externos conservan sus propias licencias; consulta [LICENSE](LICENSE) y [THIRD_PARTY.md](THIRD_PARTY.md). La licencia del código no concede derechos sobre marcas, servicios, vídeos ni contenido de terceros.

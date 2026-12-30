@@ -451,6 +451,7 @@ impl App {
                 Err(e) => {
                     self.failed = true;
                     self.status = format!("No se pudo abrir la pista · {e}");
+                    self.checkpoint_progress();
                     self.end_session();
                     return Err(e);
                 }

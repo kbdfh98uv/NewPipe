@@ -2,6 +2,7 @@ use eframe::egui::{self, Context, Key, Ui};
 use np_core::{Settings, StreamInfo};
 use np_db::{Db, List};
 use std::{
+    collections::VecDeque,
     path::Path,
     sync::{Arc, mpsc},
 };
@@ -26,6 +27,15 @@ enum Content {
     Browse(Page),
 }
 type Reply = Result<(Content, String), String>;
+
+struct LoadJob {
+    instance: String,
+    request: Arc<(String, String)>,
+    automatic: bool,
+    nano: bool,
+    alternate: bool,
+    reply: mpsc::Sender<Reply>,
+}
 
 fn load_content(instance: String, cmd: &str, arg: &str, automatic: bool, nano: bool) -> Reply {
     if cmd == "info" {
@@ -73,20 +83,20 @@ fn load_content(instance: String, cmd: &str, arg: &str, automatic: bool, nano: b
 const LAST_SERVER: &str = "playback-server.txt";
 const MAX_QUEUE_ITEMS: usize = 256;
 
-fn enqueue(queue: &mut Vec<String>, id: &str) -> bool {
+fn enqueue(queue: &mut VecDeque<String>, id: &str) -> bool {
     if queue.len() >= MAX_QUEUE_ITEMS {
         return false;
     }
-    queue.push(id.to_owned());
+    queue.push_back(id.to_owned());
     true
 }
 
-fn append_queue(queue: &mut Vec<String>, cursor: &mut usize, id: String) {
+fn append_queue(queue: &mut VecDeque<String>, cursor: &mut usize, id: String) {
     if queue.len() >= MAX_QUEUE_ITEMS {
-        queue.remove(0);
+        queue.pop_front();
     }
     *cursor = queue.len();
-    queue.push(id);
+    queue.push_back(id);
 }
 struct LibraryPage {
     list: List,
@@ -122,7 +132,7 @@ struct App {
     failed: bool,
     /// The last feed request left subscriptions out.
     feed_cut: bool,
-    queue: Vec<String>,
+    queue: VecDeque<String>,
     next_result: std::cell::OnceCell<Option<usize>>,
     cursor: usize,
     pending_jump: Option<usize>,
@@ -174,6 +184,7 @@ struct App {
     status: String,
     items: Vec<StreamInfo>,
     pending: Option<mpsc::Receiver<Reply>>,
+    loader: mpsc::Sender<LoadJob>,
     full: bool,
     controls: controls::Controls,
 }
@@ -197,7 +208,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             viewport: egui::ViewportBuilder::default()
                 .with_icon(browse::app_icon())
                 .with_inner_size(if s.nano() {
-                    [960., 540.]
+                    [800., 450.]
                 } else {
                     [1152., 780.]
                 })
@@ -227,6 +238,37 @@ impl App {
         db: Db,
         start: Option<std::time::Instant>,
     ) -> std::io::Result<Self> {
+        let (loader, jobs) = mpsc::channel::<LoadJob>();
+        let wake = ctx.clone();
+        drop(
+            std::thread::Builder::new()
+                .name("volt-loader".into())
+                .stack_size(1024 * 1024)
+                .spawn(move || {
+                    while let Ok(job) = jobs.recv() {
+                        let LoadJob {
+                            instance,
+                            request,
+                            automatic,
+                            nano,
+                            alternate,
+                            reply,
+                        } = job;
+                        let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            load_content(instance, &request.0, &request.1, automatic, nano)
+                        }))
+                        .unwrap_or_else(|_| Err("Error interno al cargar el contenido".to_owned()));
+                        let _ = reply.send(loaded.map_err(|error| {
+                            if alternate && !automatic {
+                                format!("Invidious · {error}")
+                            } else {
+                                error
+                            }
+                        }));
+                        notify_ready(&wake);
+                    }
+                })?,
+        );
         Ok(Self {
             diagnostics: Default::default(),
             sized: false,
@@ -252,7 +294,7 @@ impl App {
             opened_audio: false,
             failed: false,
             feed_cut: false,
-            queue: vec![],
+            queue: VecDeque::new(),
             next_result: Default::default(),
             cursor: 0,
             pending_jump: None,
@@ -303,6 +345,7 @@ impl App {
             status: String::new(),
             items: vec![],
             pending: None,
+            loader,
             full: false,
             controls: Default::default(),
         })
@@ -325,7 +368,29 @@ impl App {
         }
     }
     #[cfg(feature = "mpv")]
+    fn checkpoint_progress(&mut self) {
+        if self.current.is_empty() {
+            return;
+        }
+        let position = self
+            .player
+            .as_ref()
+            .and_then(|player| player.position())
+            .or_else(|| self.player_snapshot.and_then(|state| state.position))
+            .filter(|position| position.is_finite() && *position >= 0.0);
+        if let Some(position) = position
+            && (position - self.saved).abs() >= 1.0
+        {
+            let _ = self
+                .db
+                .progress(&self.current, Some((position * 1000.0) as i64));
+            self.saved = position;
+        }
+    }
+
+    #[cfg(feature = "mpv")]
     fn end_session(&mut self) {
+        self.cover_tint = None;
         // Free the per-video allocations before the player's final heap trim.
         // Preserve the queue and any discussion that is still visible.
         self.player_snapshot = None;
@@ -397,8 +462,8 @@ impl App {
         // mpv presents video independently. Only refresh the progress bar at
         // this cadence. User input, subtitles and player events wake us sooner.
         let tick = if self.tab != 3 || ctx.input(|i| i.viewport().minimized == Some(true)) {
-            std::time::Duration::from_secs(2)
-        } else if self.s.nano() && self.controls.speed <= 1. {
+            std::time::Duration::from_secs(5)
+        } else if self.controls.speed <= 1. {
             std::time::Duration::from_secs(1)
         } else {
             std::time::Duration::from_millis(500)
@@ -522,6 +587,7 @@ impl App {
                         Ok(false) => format!("Error de reproducción {code}"),
                         Err(e) => e,
                     };
+                    self.checkpoint_progress();
                     self.end_session();
                     self.failed = true;
                     self.status = error;
@@ -539,6 +605,7 @@ impl App {
             }
             Ok(Some(np_player::Outcome::Closed)) => {
                 // The mpv core is gone: keep the saved position and do not advance.
+                self.checkpoint_progress();
                 self.end_session();
                 self.status = "Reproductor cerrado".into();
             }
@@ -562,7 +629,7 @@ impl App {
         let base = np_extractor::route(&self.s, cmd, &self.preferred);
         self.request_from(ctx, cmd, arg, base)
     }
-    fn request_from(&mut self, ctx: &Context, cmd: &str, arg: String, instance: String) {
+    fn request_from(&mut self, _ctx: &Context, cmd: &str, arg: String, instance: String) {
         if self.pending.is_some() {
             return;
         }
@@ -583,29 +650,22 @@ impl App {
         self.pending = Some(rx);
         self.failed = false;
         self.status = "Cargando…".into();
-        let ctx = ctx.clone();
-
         let alternate = self.s.instance.trim().is_empty() && !instance.is_empty();
         let nano = self.s.nano();
         let automatic =
             self.s.instance.trim().is_empty() && !self.s.direct_experimental && cmd == "info";
-        let worker = std::thread::Builder::new()
-            .stack_size(1024 * 1024)
-            .spawn(move || {
-                let r = load_content(instance, &request.0, &request.1, automatic, nano);
-                let _ = tx.send(r.map_err(|e| {
-                    if alternate && !automatic {
-                        format!("Invidious · {e}")
-                    } else {
-                        e
-                    }
-                }));
-                notify_ready(&ctx);
-            });
-        if let Err(e) = worker {
+        let job = LoadJob {
+            instance,
+            request,
+            automatic,
+            nano,
+            alternate,
+            reply: tx,
+        };
+        if let Err(error) = self.loader.send(job) {
             self.pending = None;
             self.failed = true;
-            self.status = e.to_string()
+            self.status = error.to_string();
         }
     }
     fn receive(&mut self, frame: &eframe::Frame) -> Result<(), String> {
@@ -675,7 +735,7 @@ impl App {
                 if cmd == "feed" && self.feed_cut {
                     self.status = format!(
                         "El feed incluye solo las primeras {} suscripciones",
-                        np_extractor::FEED_LIMIT
+                        np_extractor::feed_limit_for_profile(self.s.nano())
                     );
                 }
             }
@@ -698,6 +758,7 @@ impl App {
             self.surface.as_ref().map(|s| s.id)
         };
         let current = format!("https://www.youtube.com/watch?v={}", item.id);
+        self.checkpoint_progress();
         let (seconds, progress_warning) = match self.db.progress(&current, None) {
             Ok(milliseconds) => (milliseconds.max(0) as f64 / 1000., None),
             Err(error) => (0., Some(format!("No se pudo leer el progreso: {error}"))),
@@ -706,7 +767,11 @@ impl App {
         // color is sufficient for the ambient rim throughout playback.
         let row = self.items.iter().find(|row| row.id == item.id);
         let cover = row.map_or(item.thumbnail.as_str(), |row| row.thumbnail.as_str());
-        let tint = self.cache.accent(cover);
+        let tint = if self.s.nano() {
+            None
+        } else {
+            self.cache.accent(cover)
+        };
         if let Some(row) = row {
             if item.author.is_empty() {
                 item.author.clone_from(&row.author);
@@ -715,9 +780,7 @@ impl App {
                 item.channel_id.clone_from(&row.channel_id);
             }
         }
-        if self.s.nano() {
-            self.cache.enter_player(tint.is_none().then_some(cover));
-        }
+        self.cache.player_visible(true);
         let reused = !self.controls.subtitle_loading()
             && self.player.as_mut().is_some_and(|p| {
                 p.reload_selected(&self.s, pair, wid, seconds, false)
@@ -809,23 +872,24 @@ impl App {
             let height = ui.spacing().interact_size.y.max(
                 ui.text_style_height(&egui::TextStyle::Button) + 2. * ui.spacing().button_padding.y,
             );
-            for i in 0..self.queue.len() {
-                let size = egui::vec2(ui.available_width(), height);
-                if !ui.is_rect_visible(egui::Rect::from_min_size(ui.next_widget_position(), size)) {
-                    ui.allocate_space(size);
-                    continue;
-                }
-                if ui
-                    .add(
-                        egui::Button::new(&self.queue[i])
-                            .truncate()
-                            .min_size(egui::vec2(0., height)),
-                    )
-                    .clicked()
-                {
-                    self.jump(ui.ctx(), i)
-                }
-            }
+            let count = self.queue.len();
+            egui::ScrollArea::vertical()
+                .id_salt("playback-queue")
+                .max_height(240.)
+                .show_rows(ui, height, count, |ui, visible| {
+                    for i in visible {
+                        if ui
+                            .add(
+                                egui::Button::new(&self.queue[i])
+                                    .truncate()
+                                    .min_size(egui::vec2(0., height)),
+                            )
+                            .clicked()
+                        {
+                            self.jump(ui.ctx(), i);
+                        }
+                    }
+                });
         }
         let lists = if subs {
             [("Canales", List::Subscriptions), ("Grupos", List::Groups)]
@@ -833,15 +897,14 @@ impl App {
             [("Playlists", List::Playlists), ("Historial", List::History)]
         };
         if subs {
+            let feed_limit = np_extractor::feed_limit_for_profile(self.s.nano());
             if ui.button("Actualizar feed").clicked()
-                && let Ok(rows) = self
-                    .db
-                    .page(List::Subscriptions, 0, np_extractor::FEED_LIMIT + 1)
+                && let Ok(rows) = self.db.page(List::Subscriptions, 0, feed_limit + 1)
             {
-                self.feed_cut = rows.len() > np_extractor::FEED_LIMIT;
+                self.feed_cut = rows.len() > feed_limit;
                 let ids = rows
                     .iter()
-                    .take(np_extractor::FEED_LIMIT)
+                    .take(feed_limit)
                     .filter_map(|(_, s)| s.rsplit('/').next())
                     .collect::<Vec<_>>()
                     .join("\n");
@@ -950,7 +1013,7 @@ impl App {
         ui.heading("Perfil de recursos");
         ui.horizontal_wrapped(|ui| {
             for (key, name) in [
-                ("nano", "Nano · 1 GB"),
+                ("nano", "Nano · ultra bajo consumo"),
                 ("potato", "Potato"),
                 ("normal", "Normal"),
             ] {
@@ -1061,10 +1124,10 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
         // egui uses the maximum texture side as the initial glyph atlas
         // width. Avoid allocating a desktop GPU's full 16K width for text.
-        let atlas = if self.s.profile == "normal" {
-            4096
-        } else {
-            2048
+        let atlas = match self.s.profile.as_str() {
+            "normal" => 4096,
+            "nano" => 1024,
+            _ => 2048,
         };
         raw.max_texture_side = Some(raw.max_texture_side.unwrap_or(atlas).min(atlas));
         if !self.sized
@@ -1103,16 +1166,6 @@ impl eframe::App for App {
             self.s.audio_only = self.opened_audio;
             self.status = e;
         }
-        let grid = self.tab == 0 && !self.items.is_empty();
-        let related = self.tab == 3
-            && !self.items.is_empty()
-            && !self.full
-            && !self.controls.cinema
-            && self.controls.mini.is_none()
-            && self.controls.page.is_none()
-            && !self.comments.open
-            && ui.available_width() >= 960.;
-        self.cache.begin_frame(&ctx, grid || related);
         let focus = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K));
         if focus {
             self.tab = 0
@@ -1142,6 +1195,19 @@ impl eframe::App for App {
                     }
                     ui.add_space(14.);
                 }
+                // Navigation can change the active tab in the current frame.
+                #[cfg(feature = "mpv")]
+                self.cache
+                    .player_visible(self.tab == 3 && self.player.is_some());
+                let grid = self.tab == 0 && !self.items.is_empty();
+                let related = self.tab == 3
+                    && !self.items.is_empty()
+                    && !immersive
+                    && !self.controls.cinema
+                    && self.controls.page.is_none()
+                    && !self.comments.open
+                    && ui.available_width() >= 960.;
+                self.cache.begin_frame(&ctx, grid || related);
                 // The player shows the video title under the video instead.
                 if !matches!(self.tab, 0 | 3) {
                     ui.heading(
@@ -1374,7 +1440,7 @@ fn never_repeat_failed_servers() {
 
 #[test]
 fn playback_queue_is_bounded() {
-    let mut queue = Vec::new();
+    let mut queue = VecDeque::new();
     let mut cursor = 0;
 
     for index in 0..MAX_QUEUE_ITEMS + 3 {
@@ -1382,14 +1448,14 @@ fn playback_queue_is_bounded() {
     }
 
     assert_eq!(queue.len(), MAX_QUEUE_ITEMS);
-    assert_eq!(queue.first().map(String::as_str), Some("3"));
-    assert_eq!(queue.last().map(String::as_str), Some("258"));
+    assert_eq!(queue.front().map(String::as_str), Some("3"));
+    assert_eq!(queue.back().map(String::as_str), Some("258"));
     assert_eq!(cursor, MAX_QUEUE_ITEMS - 1);
 }
 
 #[test]
 fn manual_enqueue_preserves_the_full_queue() {
-    let mut queue = Vec::new();
+    let mut queue = VecDeque::new();
     for n in 0..MAX_QUEUE_ITEMS {
         assert!(enqueue(&mut queue, &n.to_string()));
     }

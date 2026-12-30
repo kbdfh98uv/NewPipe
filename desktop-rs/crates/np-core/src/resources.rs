@@ -61,6 +61,7 @@ impl Settings {
             0..=63 => Some(0),
             64..=127 => Some(1 << 20),
             128..=255 => Some(2 << 20),
+            256..=511 => Some(3 << 20),
             _ => None,
         }
     }
@@ -68,17 +69,18 @@ impl Settings {
         self.profile == "nano"
     }
     pub fn min_ahead(&self) -> u8 {
-        if self.nano() { 4 } else { 16 }
+        if self.nano() { 8 } else { 16 }
     }
     pub fn preset(&mut self, profile: &str) {
-        let (name, height, textures, ahead, back) = match profile {
-            "nano" => ("nano", 360, 4, 4, 1),
-            "normal" => ("normal", 720, 16, 20, 8),
-            _ => ("potato", 480, 8, 16, 8),
+        let (name, height, textures, disk, ahead, back) = match profile {
+            "nano" => ("nano", 360, 4, 32, 8, 1),
+            "normal" => ("normal", 720, 16, 100, 20, 8),
+            _ => ("potato", 480, 8, 64, 16, 8),
         };
         self.profile = name.into();
         self.height = height;
         self.textures_mib = textures;
+        self.disk_mib = disk;
         self.ahead_mib = ahead;
         self.back_mib = back;
         self.codec = "h264".into();
@@ -92,7 +94,7 @@ impl Settings {
     fn for_memory(memory: Option<(u64, u64)>, cores: usize) -> Self {
         let mut s = Self::default();
         if let Some((total, available)) = memory {
-            if total <= 1536 || available < 384 {
+            if total <= 4096 || available < 768 {
                 s.preset("nano");
             } else if cores > 2 && total >= 7168 && available >= 2048 {
                 s.preset("normal");
@@ -126,7 +128,7 @@ fn resource_presets() {
     assert!(s.nano());
     assert_eq!(
         (s.height, s.ahead_mib, s.back_mib, s.textures_mib),
-        (360, 4, 1, 4)
+        (360, 8, 1, 4)
     );
     s.instance = "http://localhost".into();
     s.audio_only = true;

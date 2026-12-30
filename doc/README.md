@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Experimental desktop project:** this fork's `rust-desktop` branch also contains an independent native Rust desktop experiment in [`desktop-rs/`](../desktop-rs/README.md), known as VoltTube. It is not an official NewPipe desktop application and is separate from the Android app described below. See the desktop guide for its current status and limitations.
+
 <p align="center"><a href="https://newpipe.net"><img src="/assets/new_pipe_icon_5.png" width="150"></a></p> 
 <h2 align="center"><b>NewPipe</b></h2>
 <h4 align="center">A libre lightweight streaming front-end for Android.</h4>
