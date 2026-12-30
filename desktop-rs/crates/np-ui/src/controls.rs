@@ -33,8 +33,8 @@ struct Choices {
     captions: Vec<np_core::Caption>,
     translations: Vec<(String, String)>,
     cards: Vec<(u64, String)>,
-    heights: std::cell::OnceCell<Vec<u32>>,
-    languages: std::cell::OnceCell<Vec<usize>>,
+    heights: std::cell::OnceCell<Box<[u32]>>,
+    languages: std::cell::OnceCell<Box<[usize]>>,
     height: Option<u32>,
     audio: Option<usize>,
     caption: Option<usize>,
@@ -261,15 +261,27 @@ fn native_tracks(p: &np_player::Player, kind: &str) -> Vec<(String, String, bool
         .property_cstr(c"track-list/count")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0);
+    use std::fmt::Write;
+    let mut path = String::with_capacity(32);
     (0..n.min(128))
         .filter_map(|i| {
-            let field = |key: &str| p.property(&format!("track-list/{i}/{key}"));
+            path.clear();
+            write!(path, "track-list/{i}/").ok()?;
+            let prefix = path.len();
+            let mut field = |key: &str| {
+                path.truncate(prefix);
+                path.push_str(key);
+                p.property(&path)
+            };
             if field("type")? != kind {
                 return None;
             }
             let id = field("id")?;
             let name = if kind == "video" {
-                field("demux-h").map(|h| format!("{h}p"))
+                field("demux-h").map(|mut h| {
+                    h.push('p');
+                    h
+                })
             } else {
                 field("title").or_else(|| field("lang"))
             }
@@ -782,7 +794,7 @@ impl App {
                             .collect();
                         values.sort_unstable();
                         values.dedup();
-                        values
+                        values.into_boxed_slice()
                     });
                     for &h in heights.iter().rev() {
                         if row(
@@ -819,9 +831,9 @@ impl App {
                             let t = &tracks[i];
                             t.label.is_empty() || seen.insert((t.label.as_str(), t.role as u8))
                         });
-                        indices
+                        indices.into_boxed_slice()
                     });
-                    for &i in languages {
+                    for &i in languages.iter() {
                         let t = &tracks[i];
                         let label = if t.label.is_empty() {
                             "Pista de audio"
@@ -849,7 +861,7 @@ impl App {
                         ui.weak("El proveedor no ofrece más pistas.");
                     }
                     for (id, label, selected) in tracks {
-                        if row(ui, label, "", *selected) {
+                        if row(ui, label, "", *selected) && !*selected {
                             p.command(&["set", if video { "vid" } else { "aid" }, id])?;
                             if video {
                                 v.native_video = Some(id.clone())
@@ -860,7 +872,15 @@ impl App {
                     }
                 }
                 if let Some((height, audio)) = switch {
-                    self.switch(height, audio)?;
+                    // An explicit selection is already applied. Keep automatic
+                    // re-selection available after a quality downshift.
+                    let same = (height, audio) == (v.height, v.audio)
+                        && v.native_video.is_none()
+                        && v.native_audio.is_none()
+                        && if video { height.is_some() } else { audio.is_some() };
+                    if !same {
+                        self.switch(height, audio)?;
+                    }
                 }
             }
             Captions | Translate => {
