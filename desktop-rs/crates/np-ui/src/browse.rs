@@ -464,7 +464,7 @@ impl App {
                     [ui.available_width() - 135., 36.],
                     Label::new(RichText::new(&profile.name).font(bold(22.))).truncate(),
                 );
-                let joined = self.joined.contains(&profile.id);
+                let joined = self.profile_joined;
                 join = ui
                     .add_enabled(
                         !joined,

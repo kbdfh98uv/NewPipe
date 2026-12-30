@@ -93,7 +93,8 @@ struct App {
     channel_name: String,
     channel_id: String,
     profile: Option<np_core::ChannelInfo>,
-    joined: std::collections::HashSet<String>,
+    player_joined: bool,
+    profile_joined: bool,
     topic: Option<usize>,
     generation: u64,
     related: watch::Related,
@@ -224,7 +225,8 @@ impl App {
             channel_name: String::new(),
             channel_id: String::new(),
             profile: None,
-            joined: Default::default(),
+            player_joined: false,
+            profile_joined: false,
             topic: None,
             generation: 0,
             related: Default::default(),
@@ -621,7 +623,7 @@ impl App {
                     self.next_servers = rest.map(|servers| (id.clone(), servers));
                 }
                 let channel = std::mem::take(&mut item.channel_id);
-                self.check_joined(&channel);
+                self.player_joined = self.subscribed(&channel);
                 self.channel_id = channel;
                 self.channel_name = std::mem::take(&mut item.author);
                 self.video_title = std::mem::take(&mut item.title);
@@ -647,7 +649,7 @@ impl App {
                 match page {
                     Page::Channel(mut profile) => {
                         self.items = std::mem::take(&mut profile.videos);
-                        self.check_joined(&profile.id);
+                        self.profile_joined = self.subscribed(&profile.id);
                         self.profile = Some(profile);
                     }
                     Page::Rows(rows) => {
@@ -747,16 +749,19 @@ impl App {
         }
         Ok(())
     }
-    fn check_joined(&mut self, id: &str) {
-        if !id.is_empty()
-            && self
-                .db
-                .subscribed(&format!("https://www.youtube.com/channel/{id}"))
-                .unwrap_or(false)
-        {
-            self.joined.insert(id.to_owned());
-        }
+    fn subscribed(&self, id: &str) -> bool {
+        !id.is_empty()
+            && self.db.subscribed(&format!("https://www.youtube.com/channel/{id}")).unwrap_or(false)
     }
+
+    // Only the active profile and player show a subscription badge.
+    fn refresh_subscriptions(&mut self) {
+        self.player_joined = self.subscribed(&self.channel_id);
+        self.profile_joined = self.profile.as_ref().is_some_and(|p| {
+            if p.id == self.channel_id { self.player_joined } else { self.subscribed(&p.id) }
+        });
+    }
+
     fn join_channel(&mut self, id: &str, name: &str) {
         if id.is_empty()
             || !id
@@ -766,15 +771,10 @@ impl App {
             return;
         }
         let url = format!("https://www.youtube.com/channel/{id}");
-        self.status = match self.db.subscribed(&url).and_then(|exists| {
-            if exists {
-                Ok(())
-            } else {
-                self.db.subscribe(name, &url, "")
-            }
-        }) {
+        self.status = match self.db.subscribe(name, &url, "") {
             Ok(()) => {
-                self.joined.insert(id.to_owned());
+                self.player_joined |= self.channel_id == id;
+                self.profile_joined |= self.profile.as_ref().is_some_and(|p| p.id == id);
                 format!("Suscrito a {name}")
             }
             Err(e) => e.to_string(),
@@ -835,15 +835,15 @@ impl App {
                 ui.text_edit_singleline(&mut self.channel);
                 ui.label("Grupo");
                 ui.text_edit_singleline(&mut self.group);
-                if ui.button("Añadir").clicked()
-                    && !self.channel.trim().is_empty()
-                    && let Err(e) = self.db.subscribe(
+                if ui.button("Añadir").clicked() && !self.channel.trim().is_empty() {
+                    match self.db.subscribe(
                         &self.channel,
                         &format!("https://www.youtube.com/channel/{}", self.channel),
                         &self.group,
-                    )
-                {
-                    self.status = e.to_string()
+                    ) {
+                        Ok(()) => self.refresh_subscriptions(),
+                        Err(e) => self.status = e.to_string(),
+                    }
                 }
             });
         }
@@ -959,12 +959,17 @@ impl App {
             if ui.button("Confirmar").clicked() {
                 let db = Path::new("newpipe.db");
                 let file = Path::new(&self.backup);
-                self.status = if import {
+                let result = if import {
                     np_db::import(file, db)
                 } else {
                     np_db::export(db, file)
+                };
+                if import && result.is_ok() {
+                    self.refresh_subscriptions();
+                    self.visible_pages = [None, None];
+                    self.library_pages = [0; 4];
                 }
-                .map_or_else(|e| e.to_string(), |_| "Operación completada".into());
+                self.status = result.map_or_else(|e| e.to_string(), |_| "Operación completada".into());
                 self.confirm = None
             }
             if ui.button("Cancelar").clicked() {

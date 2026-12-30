@@ -606,7 +606,7 @@ impl App {
                         if open {
                             self.request(&ctx, "channel", self.channel_id.clone());
                         }
-                        let joined = self.joined.contains(&self.channel_id);
+                        let joined = self.player_joined;
                         if width > 310.
                             && ui
                                 .add_enabled(
