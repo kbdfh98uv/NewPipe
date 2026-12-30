@@ -22,7 +22,7 @@ ffmpeg -loglevel error -f lavfi -i anullsrc=r=48000:cl=stereo -t 2.5 -c:a aac si
 ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x720 -frames:v 1 -threads 1 card.jpg
 ./server & server=$!
 Xvfb -displayfd 3 -screen 0 1024x600x24 -nolisten tcp 3>number >xlog 2>&1 & x=$!
-trap 'kill "$server" "$x" ${p:-} 2>/dev/null || true' EXIT
+trap 'kill ${p:-} "$server" "$x" 2>/dev/null || true; wait || true' EXIT
 sleep 1
 export DISPLAY=":$(cat number)" NP_TEST_HEADLESS=1 NP_TIMING=1 XDG_CACHE_HOME="$PWD/cache"
 ulimit -c 0

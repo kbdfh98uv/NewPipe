@@ -127,15 +127,26 @@ Windows:
 
 En Windows, `PeakWorkingSet64` es acumulado desde el inicio. No lo compares directamente con la memoria privada de Task Manager. En Linux, registra RSS, PSS y memoria privada por separado.
 
+### Galería y arranque con datos locales
+
+Desde `desktop-rs/`, usa un ejecutable sin marcador `portable`. Cada caso crea un perfil y un servidor X independientes. El servidor asigna una URL distinta a cada tarjeta y entrega el mismo JPEG sintético. El script desplaza la galería, comprueba cada archivo de caché y registra memoria del proceso tras seis segundos de reposo. La cantidad de archivos en disco no indica cuántas texturas hay en la GPU. El tiempo de arranque mide hasta preparar el primer cuadro y conserva la caché del sistema operativo.
+
+```sh
+cargo build --release --locked -p np-ui --features mpv
+LP_NUM_THREADS=1 bash benchmarks/gallery.sh target/release/np-ui > gallery.csv
+```
+
 ### Reproducción repetida
 
 Las pruebas de `benchmarks/playback.sh` y `benchmarks/window.sh` requieren herramientas del sistema, libmpv y archivos locales de prueba. Usa medios propios o generados para la prueba. `NP_TEST_HEADLESS=1` es útil para aislar rutas de software, pero desactiva hardware decoding y audio real.
 
 ```sh
 cargo build --locked -p np-ui --features mpv
-NP_CYCLES=30 bash benchmarks/window.sh target/debug/np-ui > window.csv
+NP_IDLE_SECONDS=60 NP_REST_EVERY=30 NP_CYCLES=30 bash benchmarks/window.sh target/debug/np-ui > window.csv
 awk -f benchmarks/budget.awk window.csv
 ```
+
+El script imprime la ruta temporal en la salida de error. Allí se guardan `idle.csv` con uso de CPU respecto de un núcleo y `rest.csv` con la memoria tras 17 segundos sin reproducción. Con `NP_REST_EVERY=30` se exige que libmpv se haya descargado tras el ciclo 30. El evaluador devuelve 0 si el pico queda por debajo de 100 MiB, 1 si lo alcanza o supera y 2 si la serie está incompleta o mal formada.
 
 El script de ventana utiliza Xvfb, ImageMagick, FFmpeg con libx264, xdotool y util-linux. Puede comprobar patrones de vídeo, creación y cierre de ventanas e hilos; no representa una sesión de usuario normal. El límite de datos de proceso configurado por la prueba tampoco equivale a una máquina con esa cantidad de RAM física.
 
