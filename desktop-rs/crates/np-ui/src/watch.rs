@@ -186,7 +186,7 @@ impl App {
                 let result = np_extractor::discussion(&base, &id)
                     .map(|(page, base)| (entries(page.comments), base));
                 let _ = tx.send(result);
-                ctx.request_repaint();
+                super::notify_ready(&ctx);
             }) {
             Ok(_) => self.comments.pending = Some(rx),
             Err(e) => self.comments.error = Some(e.to_string()),
@@ -346,7 +346,7 @@ impl App {
                             (entries(page.comments), token(page.continuation))
                         });
                     let _ = tx.send(result);
-                    ctx.request_repaint();
+                    super::notify_ready(&ctx);
                 }) {
                 Ok(_) => thread.pending = Some(rx),
                 Err(e) => thread.error = Some(e.to_string()),

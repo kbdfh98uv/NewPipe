@@ -11,6 +11,12 @@ mod thumb;
 mod training;
 mod watch;
 const CONFIG: &str = "settings.json";
+
+// Immediate egui requests schedule a second settling frame. Worker results
+// are already complete, so let concurrent completions share one repaint.
+fn notify_ready(ctx: &Context) {
+    ctx.request_repaint_after(std::time::Duration::from_millis(3));
+}
 use np_extractor::Page;
 enum Content {
     Video(Box<StreamInfo>, Option<String>),
@@ -308,7 +314,7 @@ impl App {
             .stack_size(768 * 1024)
             .spawn(move || {
                 let _ = tx.send(np_player::detect());
-                ctx.request_repaint();
+                notify_ready(&ctx);
             })
             .is_ok()
         {
@@ -365,7 +371,7 @@ impl App {
         let Some(p) = &mut self.player else { return };
         if !p.has_wakeup() {
             let c = ctx.clone();
-            if let Err(e) = p.wake(move || c.request_repaint()) {
+            if let Err(e) = p.wake(move || notify_ready(&c)) {
                 self.status = e;
                 return;
             }
@@ -590,7 +596,7 @@ impl App {
                         e
                     }
                 }));
-                ctx.request_repaint();
+                notify_ready(&ctx);
             });
         if let Err(e) = worker {
             self.pending = None;
@@ -1234,7 +1240,7 @@ impl eframe::App for App {
             self.visible_pages = [None, None];
         }
         if self.cache.finish_frame() {
-            ctx.request_repaint();
+            notify_ready(&ctx);
         }
         self.cache.reclaim_hidden(&ctx, self.s.nano());
         #[cfg(all(feature = "mpv", target_os = "linux"))]

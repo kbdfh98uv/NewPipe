@@ -133,7 +133,7 @@ impl Workers {
             // to persist the image before blocking on the bounded channel.
             let deferred = match out.try_send((url, image)) {
                 Ok(()) => {
-                    ctx.request_repaint();
+                    crate::notify_ready(&ctx);
                     None
                 }
                 Err(std::sync::mpsc::TrySendError::Full(item)) => Some(item),
@@ -151,7 +151,7 @@ impl Workers {
                 if out.send(item).is_err() {
                     return;
                 }
-                ctx.request_repaint();
+                crate::notify_ready(&ctx);
             }
         }
     }
