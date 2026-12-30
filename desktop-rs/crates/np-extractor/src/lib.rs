@@ -286,7 +286,7 @@ fn script_source(path: &std::path::Path) -> Result<String, String> {
     const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
     let source = match std::fs::File::open(path) {
         Ok(file) => {
-            let mut source = String::new();
+            let mut source = String::with_capacity(STOCK.len() + 1);
             file.take(MAX_SCRIPT_BYTES + 1)
                 .read_to_string(&mut source)
                 .map_err(|e| format!("No se pudo leer youtube.js: {e}"))?;
@@ -405,11 +405,18 @@ fn reload() -> Result<(), String> {
     std::fs::remove_dir(dir).unwrap();
     Ok(())
 }
-fn script_path() -> Result<std::path::PathBuf, String> {
-    Ok(std::env::current_exe()
+fn script_path() -> Result<&'static std::path::Path, String> {
+    // Cache only the executable-relative path. Every invocation still sees
+    // edits and can pick up a newly installed external script.
+    static PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    if let Some(path) = PATH.get() {
+        return Ok(path);
+    }
+    let path = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name("extractors")
-        .join("youtube.js"))
+        .join("youtube.js");
+    Ok(PATH.get_or_init(|| path))
 }
 
 // Only deserialize the public JSON object. Never evaluate page scripts.
@@ -484,7 +491,7 @@ struct PlayerFields {
 }
 
 fn player_reply(raw: &str, id: &str) -> Result<StreamInfo, String> {
-    let data = run_script("mapResponse", &script_path()?, "info", raw)?;
+    let data = run_script("mapResponse", script_path()?, "info", raw)?;
     player_fields(parse_mapped(&data)?, id)
 }
 fn player_fields(fields: PlayerFields, id: &str) -> Result<StreamInfo, String> {
@@ -639,7 +646,7 @@ fn visionos_player_payload() {
 }
 
 fn player_payload(id: &str, visitor: Option<&str>) -> Result<V, String> {
-    let mut body = script("payload", &script_path()?, "info", id)?;
+    let mut body = script("payload", script_path()?, "info", id)?;
     // YouTube expects visitorData inside context.client, not only as an HTTP header.
     if let Some(visitor) = visitor {
         body["context"]["client"]["visitorData"] = json!(visitor);
@@ -666,7 +673,7 @@ fn player_request(id: &str, body: &V, api_key: &str) -> Result<StreamInfo, Strin
     let mut response = request
         .send_json(body)
         .map_err(|e| youtube_http_error("player", e))?;
-    let fields = youtube_document(response.body_mut(), &script_path()?, "info", 8 << 20)?;
+    let fields = youtube_document(response.body_mut(), script_path()?, "info", 8 << 20)?;
     player_fields(fields, id)
 }
 #[test]
@@ -787,26 +794,44 @@ fn browse_direct(
     endpoint: &str,
     arg: &str,
 ) -> Result<Page, String> {
-    let (rows, metadata) = direct_fields::<60>(agent, cmd, endpoint, arg)?;
-    Ok(match cmd {
-        "search" => Page::Rows(rows),
-        _ => Page::Channel(channel_fields(arg, &metadata, rows)),
-    })
+    if cmd == "search" {
+        let (rows, _) = direct_fields::<60, serde::de::IgnoredAny>(agent, cmd, endpoint, arg)?;
+        return Ok(Page::Rows(rows));
+    }
+    let (videos, metadata) = direct_fields::<60, ChannelMetadata>(agent, cmd, endpoint, arg)?;
+    let profile = metadata.and_then(|m| m.channel).unwrap_or_default();
+    Ok(Page::Channel(ChannelInfo {
+        id: arg.into(),
+        name: owned_string(profile.title),
+        description: owned_string(profile.description),
+        videos,
+    }))
 }
 #[derive(serde::Deserialize)]
-struct BrowseFields<const LIMIT: usize> {
+struct BrowseFields<const LIMIT: usize, Metadata> {
     contents: Option<discovery::Rows<LIMIT>>,
-    #[serde(default)]
-    metadata: V,
+    metadata: Option<Metadata>,
 }
-fn direct_fields<const LIMIT: usize>(
+#[derive(serde::Deserialize)]
+struct ChannelMetadata {
+    #[serde(rename = "channelMetadataRenderer")]
+    channel: Option<ChannelProfile>,
+}
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct ChannelProfile {
+    title: V,
+    description: V,
+}
+
+fn direct_fields<const LIMIT: usize, Metadata: serde::de::DeserializeOwned>(
     agent: &ureq::Agent,
     cmd: &str,
     endpoint: &str,
     arg: &str,
-) -> Result<(Vec<StreamInfo>, V), String> {
+) -> Result<(Vec<StreamInfo>, Option<Metadata>), String> {
     let path = script_path()?;
-    let body = script("payload", &path, cmd, arg)?;
+    let body = script("payload", path, cmd, arg)?;
     let mut response = agent
         .post(format!(
             "https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"
@@ -814,7 +839,7 @@ fn direct_fields<const LIMIT: usize>(
         .send_json(body)
         .map_err(|e| e.to_string())?;
     let limit = if cmd == "search" { 4 << 20 } else { 6 << 20 };
-    let fields: BrowseFields<LIMIT> = youtube_document(response.body_mut(), &path, cmd, limit)?;
+    let fields: BrowseFields<LIMIT, Metadata> = youtube_document(response.body_mut(), path, cmd, limit)?;
     let rows = fields
         .contents
         .ok_or("Respuesta sin contenido compatible")?;
@@ -835,7 +860,7 @@ type FeedRows = Result<Vec<FeedRow>, String>;
 
 fn feed_rows(base: &str, id: &str) -> FeedRows {
     if base.is_empty() {
-        let (rows, _) = direct_fields::<FEED_ROWS>(agent(), "channel", "browse", id)?;
+        let (rows, _) = direct_fields::<FEED_ROWS, serde::de::IgnoredAny>(agent(), "channel", "browse", id)?;
         return Ok(rows
             .into_iter()
             .map(|stream| FeedRow {
