@@ -321,7 +321,8 @@ pub fn script(name: &str, path: &std::path::Path, cmd: &str, arg: &str) -> Resul
 }
 
 const STOCK: &str = include_str!("../../../extractors/youtube.js");
-fn script_source(path: &std::path::Path) -> Result<String, String> {
+fn script_source(path: &std::path::Path) -> Result<std::borrow::Cow<'static, str>, String> {
+    use std::borrow::Cow;
     const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
     let source = match std::fs::File::open(path) {
         Ok(file) => {
@@ -332,9 +333,9 @@ fn script_source(path: &std::path::Path) -> Result<String, String> {
             if source.len() as u64 > MAX_SCRIPT_BYTES {
                 return Err("youtube.js supera el límite de 1 MiB".into());
             }
-            source
+            Cow::Owned(source)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => STOCK.to_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Cow::Borrowed(STOCK),
         Err(e) => return Err(e.to_string()),
     };
     Ok(source)
@@ -359,7 +360,7 @@ fn run_script<'a>(
 
 fn run_source<'a>(
     name: &str,
-    source: String,
+    source: std::borrow::Cow<'static, str>,
     cmd: &str,
     arg: &'a str,
 ) -> Result<std::borrow::Cow<'a, str>, String> {
@@ -385,7 +386,7 @@ fn run_source<'a>(
     let context = Context::full(&rt).map_err(|e| e.to_string())?;
     let data = context
         .with(|ctx| -> rquickjs::Result<std::borrow::Cow<'_, str>> {
-            ctx.eval::<(), _>(source)?;
+            ctx.eval::<(), _>(source.into_owned())?;
             ctx.eval::<(), _>("if(globalThis.apiVersion!==1)throw Error('apiVersion')")?;
             let f: Function = ctx.globals().get(name)?;
             // A custom mapper can also return the same input string.
@@ -494,6 +495,8 @@ fn youtube_document<T: serde::de::DeserializeOwned>(
         let mapped = run_source("mapResponse", source, cmd, &raw)?;
         return parse_mapped(&mapped);
     }
+    // The identity mapper needs neither QuickJS nor the source while reading the body.
+    drop(source);
     let mut input = BufReader::with_capacity(16 * 1024, response.reader());
     loop {
         let bytes = input.fill_buf().map_err(|e| e.to_string())?;
