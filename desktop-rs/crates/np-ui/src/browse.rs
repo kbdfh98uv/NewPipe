@@ -96,14 +96,19 @@ fn play(p: &Painter, c: Pos2, r: f32, color: Color32) {
         Stroke::NONE,
     ));
 }
-fn icon(p: &Painter, c: Pos2, i: usize, col: Color32) {
-    let s = Stroke::new(1.8, col);
-    let line = |v: &[(f32, f32)]| {
+pub(super) fn icon_line(p: &Painter, c: Pos2, s: Stroke, v: &[(f32, f32)]) {
+    if let &[(x1, y1), (x2, y2)] = v {
+        p.line_segment([c + vec2(x1, y1), c + vec2(x2, y2)], s);
+    } else {
         p.add(Shape::line(
             v.iter().map(|&(x, y)| c + vec2(x, y)).collect(),
             s,
         ));
-    };
+    }
+}
+fn icon(p: &Painter, c: Pos2, i: usize, col: Color32) {
+    let s = Stroke::new(1.8, col);
+    let line = |v: &[(f32, f32)]| icon_line(p, c, s, v);
     match i {
         0 => line(&[
             (-9., -1.),
@@ -576,7 +581,8 @@ impl App {
                         band.min + vec2(col as f32 * (w + gap), 0.),
                         vec2(w, h),
                     );
-                    if !ui.is_rect_visible(r.expand(76.)) {
+                    let card = Rect::from_min_size(r.min, vec2(w, h + 94.));
+                    if !ui.is_rect_visible(card) {
                         continue;
                     }
                     let id = ui.scope_id().with(("video", i));
@@ -588,7 +594,10 @@ impl App {
                         p.rect_filled(r, 11, TILE);
                         play(p, r.center(), 13., MUTED);
                     }
-                    if !item.duration.is_empty() && r.bottom() >= ui.clip_rect().top() {
+                    if !item.duration.is_empty()
+                        && r.bottom() >= ui.clip_rect().top()
+                        && r.bottom() - 32. <= ui.clip_rect().bottom()
+                    {
                         let g = p.layout_no_wrap(item.duration.clone(), bold(12.), Color32::WHITE);
                         let pos = r.max - g.size() - vec2(13., 10.);
                         p.rect_filled(
@@ -597,6 +606,17 @@ impl App {
                             Color32::from_black_alpha(210),
                         );
                         p.galley(pos, g, Color32::WHITE);
+                    }
+                    // A partially visible last row often shows only the image.
+                    // Preserve its interactions without laying out offscreen text.
+                    if r.bottom() >= ui.clip_rect().bottom() {
+                        if hit.hovered() || hit.has_focus() {
+                            p.rect_stroke(r, 11, Stroke::new(2., ACCENT), StrokeKind::Inside);
+                        }
+                        if hit.clicked() {
+                            open = Some(item.id.clone());
+                        }
+                        continue;
                     }
                     let mut top = r.left_bottom() + vec2(0., 11.);
                     if !item.author.is_empty() {
@@ -653,9 +673,11 @@ impl App {
                         {
                             channel = Some(item.channel_id.clone());
                         }
-                        label(p, meta, &item.author, FontId::proportional(13.5), MUTED, 1);
+                        if meta.top() <= ui.clip_rect().bottom() {
+                            label(p, meta, &item.author, FontId::proportional(13.5), MUTED, 1);
+                        }
                     }
-                    if !item.detail.is_empty() {
+                    if !item.detail.is_empty() && meta.top() + 17. <= ui.clip_rect().bottom() {
                         label(
                             p,
                             meta.translate(vec2(0., 17.)),

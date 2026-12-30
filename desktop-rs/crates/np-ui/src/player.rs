@@ -125,16 +125,21 @@ fn paint(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
             color,
         );
     };
-    let line = |points: &[(f32, f32)]| {
-        p.add(Shape::line(
-            points.iter().map(|&(x, y)| c + vec2(x, y)).collect(),
-            stroke,
-        ));
-    };
+    let line = |points: &[(f32, f32)]| super::browse::icon_line(p, c, stroke, points);
     match icon {
         Icon::Gear => {
-            for a in 0..8 {
-                let v = Vec2::angled(a as f32 * std::f32::consts::FRAC_PI_4);
+            const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            for (x, y) in [
+                (1., 0.),
+                (D, D),
+                (0., 1.),
+                (-D, D),
+                (-1., 0.),
+                (-D, -D),
+                (0., -1.),
+                (D, -D),
+            ] {
+                let v = vec2(x, y);
                 p.line_segment([c + v * 6., c + v * 10.], Stroke::new(3.2, color));
             }
             p.circle_stroke(c, 6., Stroke::new(3., color));
@@ -640,8 +645,10 @@ impl App {
                 });
             });
         }
-        for action in actions.into_iter().take(action_count).flatten() {
-            self.apply(&ctx, action);
+        if action_count != 0 {
+            for &action in actions[..action_count].iter().flatten() {
+                self.apply(&ctx, action);
+            }
             ctx.request_repaint();
         }
 
@@ -695,8 +702,7 @@ impl App {
             Action::VolumeBy(by) => self.mpv(&["add", "volume", &by.to_string()]),
             Action::Audio => {
                 self.s.audio_only = !self.s.audio_only;
-                // Output transitions need the native frame to create the child.
-                ctx.request_repaint();
+                // The batch repaint applies the output change on the next frame.
             }
         }
     }
