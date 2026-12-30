@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{
     fs::File,
     io::{self, Read},
@@ -21,6 +21,7 @@ pub struct Db {
 }
 
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const SUBSCRIPTION_ID: &str = "SELECT uid FROM subscriptions WHERE service_id=0 AND url=?1";
 
 fn parent_dir(path: &Path) -> &Path {
     path.parent()
@@ -37,7 +38,7 @@ fn validate(c: &Connection) -> Result<()> {
     if version != 9 || id != "7591e8039faa74d8c0517dc867af9d3e" {
         return Err("Se requiere Room v9".into());
     }
-    if c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
+    if c.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))? != "ok"
         || c.prepare("PRAGMA foreign_key_check")?.exists([])?
     {
         return Err("Base dañada".into());
@@ -71,13 +72,20 @@ fn query(l: List) -> &'static str {
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let new = !path.exists();
-        let c = Connection::open(path)?;
+        let mut c = Connection::open(path)?;
         c.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
-        if new {
-            c.execute_batch(include_str!("v9.sql"))?
-        }
         c.execute_batch("PRAGMA cache_size=-512;PRAGMA mmap_size=0;PRAGMA temp_store=FILE;PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;")?;
-        validate(&c)?;
+        // Create all Room tables and indices with a single durable commit.
+        // On subsequent opens, validate against one consistent read snapshot.
+        let t = c.transaction()?;
+        if new {
+            t.execute_batch(include_str!("v9.sql"))?;
+        }
+        validate(&t)?;
+        t.commit()?;
+        // The integrity scan touches pages unrelated to the initial screen.
+        // Release those pages now; normal queries can still use the full cache.
+        c.execute_batch("PRAGMA shrink_memory")?;
         Ok(Self {
             connection: c,
             list_revision: 0,
@@ -125,30 +133,64 @@ impl Db {
     pub fn subscribed(&self, url: &str) -> Result<bool> {
         Ok(self
             .connection
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE service_id=0 AND url=?1)",
-            )?
-            .query_row([url], |row| row.get(0))?)
+            .prepare_cached(SUBSCRIPTION_ID)?
+            .exists([url])?)
     }
     pub fn subscribe(&mut self, name: &str, url: &str, group: &str) -> Result<()> {
-        let t = self.connection.transaction()?;
-        t.execute("INSERT OR IGNORE INTO subscriptions(service_id,name,url,notification_mode) VALUES(0,?1,?2,0)",(name,url))?;
+        let t = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = t.total_changes();
+        let existing: Option<i64> = t
+            .prepare_cached(SUBSCRIPTION_ID)?
+            .query_row([url], |r| r.get(0))
+            .optional()?;
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                t.execute(
+                    "INSERT INTO subscriptions(service_id,name,url,notification_mode)
+                     VALUES(0,?1,?2,0)",
+                    (name, url),
+                )?;
+                t.last_insert_rowid()
+            }
+        };
         if !group.is_empty() {
             t.execute("INSERT INTO feed_group(name,icon_id,sort_order) SELECT ?1,0,0 WHERE NOT EXISTS(SELECT 1 FROM feed_group WHERE name=?1)",[group])?;
-            t.execute("INSERT OR IGNORE INTO feed_group_subscription_join SELECT g.uid,s.uid FROM feed_group g,subscriptions s WHERE g.name=?1 AND s.url=?2 AND s.service_id=0",(group,url))?;
+            t.execute(
+                "INSERT OR IGNORE INTO feed_group_subscription_join
+                 SELECT uid,?2 FROM feed_group WHERE name=?1",
+                (group, id),
+            )?;
         }
         t.commit()?;
-        self.list_revision = self.connection.total_changes();
+        let after = self.connection.total_changes();
+        if before != after {
+            self.list_revision = after;
+        }
         Ok(())
     }
     pub fn record(&mut self, title: &str, url: &str, playlist: Option<&str>) -> Result<()> {
-        let t = self.connection.transaction()?;
-        let inserted=t.prepare_cached("INSERT OR IGNORE INTO streams(service_id,url,title,stream_type,duration,uploader) VALUES(0,?1,?2,'VIDEO_STREAM',-1,'')")?.execute((url,title))?;
-        let id: i64 = if inserted == 1 {
-            t.last_insert_rowid()
-        } else {
-            t.prepare_cached("SELECT uid FROM streams WHERE service_id=0 AND url=?1")?
-                .query_row([url], |r| r.get(0))?
+        // INSERT OR IGNORE on an AUTOINCREMENT table still advances
+        // sqlite_sequence on replays. Reserve the writer before the lookup.
+        let t = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<i64> = t
+            .prepare_cached("SELECT uid FROM streams WHERE service_id=0 AND url=?1")?
+            .query_row([url], |r| r.get(0))
+            .optional()?;
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                t.prepare_cached(
+                    "INSERT INTO streams(service_id,url,title,stream_type,duration,uploader)
+                     VALUES(0,?1,?2,'VIDEO_STREAM',-1,'')",
+                )?
+                .execute((url, title))?;
+                t.last_insert_rowid()
+            }
         };
         if let Some(name) = playlist {
             t.execute("INSERT INTO playlists(name,is_thumbnail_permanent,thumbnail_stream_id,display_index) SELECT ?1,0,?2,0 WHERE NOT EXISTS(SELECT 1 FROM playlists WHERE name=?1)",(name,id))?;
@@ -209,6 +251,11 @@ pub fn import(zip: &Path, path: &Path) -> Result<()> {
     copy_snapshot(&src, &mut dst)
 }
 pub fn export(path: &Path, out: &Path) -> Result<()> {
+    // Avoid copying and compressing an entire database for an existing path.
+    // persist_noclobber below still guards against concurrent creation.
+    if out.try_exists()? {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+    }
     let snapshot = NamedTempFile::new()?;
     {
         let src = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -340,7 +387,11 @@ fn migrate(c: &mut Connection) -> Result<()> {
 pub fn save_feed(value: &str) -> Result<()> {
     let c = Connection::open("feed-cache.sqlite")?;
     c.execute_batch("PRAGMA cache_size=-256;CREATE TABLE IF NOT EXISTS cached(id INTEGER PRIMARY KEY,data TEXT)")?;
-    c.execute("INSERT OR REPLACE INTO cached VALUES(1,?1)", [value])?;
+    c.execute(
+        "INSERT INTO cached VALUES(1,?1) ON CONFLICT(id) DO UPDATE
+         SET data=excluded.data WHERE cached.data IS NOT excluded.data",
+        [value],
+    )?;
     Ok(())
 }
 pub fn load_feed() -> Result<String> {
@@ -357,7 +408,16 @@ impl Db {
             let written=self.connection.prepare_cached("INSERT INTO stream_state(stream_id,progress_time) SELECT uid,?2 FROM streams WHERE service_id=0 AND url=?1 ON CONFLICT(stream_id) DO UPDATE SET progress_time=excluded.progress_time")?.execute((url,n))?;
             return Ok(if written == 0 { 0 } else { n });
         }
-        Ok(self.connection.prepare_cached("SELECT coalesce(max(progress_time),0) FROM stream_state JOIN streams ON uid=stream_id WHERE service_id=0 AND url=?1")?.query_row([url],|r|r.get(0))?)
+        // (service_id, url) is unique and stream_id is the primary key.
+        Ok(self
+            .connection
+            .prepare_cached(
+                "SELECT progress_time FROM stream_state
+                 WHERE stream_id=(SELECT uid FROM streams WHERE service_id=0 AND url=?1)",
+            )?
+            .query_row([url], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default())
     }
 }
 #[test]
