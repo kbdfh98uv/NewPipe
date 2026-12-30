@@ -53,6 +53,8 @@ Con el marcador portable activo, los archivos de datos se crearán junto al paqu
 
 El empaquetador falla si Windows no puede cargar la DLL indicada.
 
+La distribución de shinchiro del 10 de diciembre de 2026 fijada en el workflow importa `vulkan-1.dll` de 64 bits. Windows la necesita al cargar libmpv, incluso si se elige D3D11VA para decodificar. Si falta, actualizá el controlador oficial de la GPU. La necesidad de esta biblioteca depende de cómo se compiló libmpv.
+
 - **Error 126:** falta la DLL solicitada o una de sus dependencias.
 - **Error 193:** arquitectura o formato incorrecto; comprueba que sea x64.
 - Si la carga falla, inspecciona dependencias con `dumpbin /dependents` y verifica el runtime Visual C++ x64 requerido por esa distribución.

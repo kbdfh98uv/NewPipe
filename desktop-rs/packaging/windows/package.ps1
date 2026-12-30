@@ -13,7 +13,13 @@ try {
     }
     $dest = 'target/package'
     New-Item -ItemType Directory -Force "$dest/extractors" | Out-Null
-    Copy-Item target/release/np-cli.exe,target/release/np-ui.exe,LICENSE,README.md,THIRD_PARTY.md $dest
+    $bin = 'target/release'
+    if (!$Pgo -and !$Built -and $env:CARGO_TARGET_DIR) {
+        $bin = Join-Path $env:CARGO_TARGET_DIR 'release'
+    }
+    Copy-Item "$bin/np-cli.exe","$bin/np-ui.exe",LICENSE,README.md,THIRD_PARTY.md $dest
+    New-Item -ItemType Directory -Force "$dest/docs" | Out-Null
+    Copy-Item docs/*.md "$dest/docs/"
     Copy-Item extractors/youtube.js "$dest/extractors/"
     Copy-Item -LiteralPath $dll -Destination "$dest/libmpv-2.dll"
     if ($Portable) { New-Item -ItemType File -Force "$dest/portable" | Out-Null }
@@ -26,7 +32,7 @@ public static extern bool FreeLibrary(IntPtr module);
     $h=[NewPipe.Loader]::LoadLibraryExW((Resolve-Path "$dest/libmpv-2.dll").Path,[IntPtr]::Zero,0x1100)
     if ($h -eq [IntPtr]::Zero) {
         $code=[Runtime.InteropServices.Marshal]::GetLastWin32Error()
-        throw "No se pudo cargar libmpv-2.dll (Win32 $code). Verifique arquitectura x64, DLL dependientes y Visual C++ Redistributable x64."
+        throw "No se pudo cargar libmpv-2.dll (Win32 $code). Verificá la arquitectura x64 y las dependencias. La DLL usada en CI requiere vulkan-1.dll x64 del controlador gráfico. Otras distribuciones pueden requerir Visual C++ Redistributable x64."
     }
     [void][NewPipe.Loader]::FreeLibrary($h)
 } finally { Pop-Location }
