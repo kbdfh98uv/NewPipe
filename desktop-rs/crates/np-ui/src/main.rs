@@ -439,6 +439,13 @@ impl App {
         // Destroy the mpv client before releasing its native parent.
         self.player = None;
         self.surface = None;
+        // An unsuccessful open may also have populated the Linux module
+        // cache, even when the frame started with no active player.
+        #[cfg(target_os = "linux")]
+        {
+            let delay = std::time::Duration::from_secs(if self.s.nano() { 5 } else { 30 });
+            self.release_module_at = Some(std::time::Instant::now() + delay);
+        }
     }
     #[cfg(feature = "mpv")]
     fn events(&mut self, ctx: &Context) {
@@ -1179,8 +1186,6 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        #[cfg(all(feature = "mpv", target_os = "linux"))]
-        let was_playing = self.player.is_some();
 
         self.check_timer(&ctx);
         #[cfg(feature = "mpv")]
@@ -1360,10 +1365,6 @@ impl eframe::App for App {
             // cached module with one delayed repaint, never a polling loop.
             if self.player.is_some() {
                 self.release_module_at = None;
-            } else if was_playing {
-                let grace = std::time::Duration::from_secs(if self.s.nano() { 5 } else { 30 });
-                self.release_module_at = Some(std::time::Instant::now() + grace);
-                ctx.request_repaint_after(grace);
             } else if let Some(deadline) = self.release_module_at {
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 if remaining.is_zero() {
