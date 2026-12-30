@@ -5,6 +5,7 @@ mod extras;
 use np_core::{ChannelInfo, StreamInfo, Track};
 use serde_json::{Value as V, json};
 use std::{
+    borrow::Borrow,
     io::{BufRead, BufReader, Read},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -101,9 +102,44 @@ pub fn info(v: &V) -> Result<StreamInfo, MediaError> {
     media_info(v, false)
 }
 
-// Both providers expose the same track metadata with different field names.
-// Read it in place instead of constructing a second tree of signed URLs.
+fn format_keys(flat: bool) -> [&'static str; 2] {
+    [
+        if flat { "formatStreams" } else { "formats" },
+        "adaptiveFormats",
+    ]
+}
+
+// The public parser and CLI metadata commands must preserve the input.
 fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
+    let data = if flat { v } else { &v["streamingData"] };
+    let formats =
+        format_keys(flat).map(|key| data[key].as_array().map(Vec::as_slice).unwrap_or_default());
+    read_media(v, flat, formats)
+}
+
+// Native playback owns the document. Drain the two lists so each row and
+// its source URL are freed as soon as the corresponding Track is built.
+fn consume_media(mut v: V, flat: bool) -> Result<StreamInfo, MediaError> {
+    let formats = {
+        let data = if flat {
+            Some(&mut v)
+        } else {
+            v.get_mut("streamingData")
+        };
+        let mut object = data.and_then(V::as_object_mut);
+        format_keys(flat).map(|key| match object.as_mut().and_then(|o| o.remove(key)) {
+            Some(V::Array(rows)) => rows,
+            _ => Vec::new(),
+        })
+    };
+    read_media(&v, flat, formats)
+}
+
+fn read_media<T>(v: &V, flat: bool, formats: [T; 2]) -> Result<StreamInfo, MediaError>
+where
+    T: AsRef<[V]> + IntoIterator,
+    T::Item: Borrow<V>,
+{
     let status = &v["playabilityStatus"];
     if let Some(code) = status["status"].as_str()
         && code != "OK"
@@ -118,19 +154,25 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
         .as_str()
         .ok_or_else(|| format!("Vídeo no disponible: {}", v["playabilityStatus"]["reason"]))?;
     let data = if flat { v } else { &v["streamingData"] };
-    let keys = [
-        if flat { "formatStreams" } else { "formats" },
-        "adaptiveFormats",
+    let count = formats.iter().map(|rows| rows.as_ref().len()).sum::<usize>();
+    let manifests = [
+        (
+            if flat { "hlsUrl" } else { "hlsManifestUrl" },
+            "application/vnd.apple.mpegurl",
+        ),
+        (
+            if flat { "dashUrl" } else { "dashManifestUrl" },
+            "application/dash+xml",
+        ),
     ];
-    let capacity = keys
+    let extra = manifests
         .iter()
-        .filter_map(|&k| data[k].as_array())
-        .map(Vec::len)
-        .sum::<usize>()
-        .min(128);
-    let mut tracks = Vec::with_capacity(capacity);
-    for k in keys {
-        for t in data[k].as_array().into_iter().flatten() {
+        .filter(|(k, _)| data[*k].is_string())
+        .count();
+    let mut tracks = Vec::with_capacity(count.min(128) + extra);
+    for rows in formats {
+        for row in rows {
+            let t: &V = row.borrow();
             if let Some(url) = t["url"]
                 .as_str()
                 .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
@@ -172,16 +214,7 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
             }
         }
     }
-    for (key, mime) in [
-        (
-            if flat { "hlsUrl" } else { "hlsManifestUrl" },
-            "application/vnd.apple.mpegurl",
-        ),
-        (
-            if flat { "dashUrl" } else { "dashManifestUrl" },
-            "application/dash+xml",
-        ),
-    ] {
+    for (key, mime) in manifests {
         if let Some(url) = data[key]
             .as_str()
             .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
@@ -209,10 +242,7 @@ fn media_info(v: &V, flat: bool) -> Result<StreamInfo, MediaError> {
         ));
     }
     if tracks.is_empty() {
-        if keys
-            .iter()
-            .all(|k| data[k].as_array().is_none_or(Vec::is_empty))
-        {
+        if count == 0 {
             return Err(MediaError::Missing);
         }
         return Err(MediaError::Unsupported);
@@ -480,8 +510,7 @@ fn player_fields(fields: PlayerFields, id: &str) -> Result<StreamInfo, String> {
         .into_iter()
         .collect(),
     );
-    let item = info(&v).map_err(|e| e.to_string())?;
-    drop(v);
+    let item = consume_media(v, false).map_err(|e| e.to_string())?;
     if item.id != id {
         return Err("El video recibido no coincide con el solicitado.".into());
     }
@@ -1088,7 +1117,7 @@ fn absolute(v: &mut V, base: &str) {
         && path.starts_with('/')
         && !path.starts_with("//")
     {
-        *v = json!(format!("{}{path}", base.trim_end_matches('/')))
+        *v = V::String(format!("{}{path}", base.trim_end_matches('/')))
     }
 }
 fn api_rows(list: &V, limit: usize) -> Reply {
@@ -1372,7 +1401,7 @@ pub fn playback_item(
         if let Some(error) = v["error"].as_str() {
             return Err(error.to_owned());
         }
-        let item = media_info(&v, true).map_err(|e| e.to_string())?;
+        let item = consume_media(v, true).map_err(|e| e.to_string())?;
         Ok((item, url.to_owned()))
     });
     if automatic {
