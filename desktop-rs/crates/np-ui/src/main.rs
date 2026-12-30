@@ -1,7 +1,7 @@
 use eframe::egui::{self, Context, Key, Ui};
 use np_core::{Settings, StreamInfo};
 use np_db::{Db, List};
-use std::{path::Path, sync::mpsc};
+use std::{path::Path, sync::{Arc, mpsc}};
 mod browse;
 mod controls;
 mod player;
@@ -30,8 +30,7 @@ fn load_content(instance: String, cmd: &str, arg: &str, automatic: bool, nano: b
     }
     let (mut page, server) = match cmd {
         "cached-feed" => {
-            let rows = np_db::load_feed()
-                .and_then(|s| Ok(serde_json::from_str(&s)?))
+            let rows = np_db::with_feed(|s| Ok(serde_json::from_str(s)?))
                 .map_err(|_| "Sin feed guardado".to_owned())?;
             (Page::Rows(rows), instance)
         }
@@ -118,7 +117,7 @@ struct App {
     pending_jump: Option<usize>,
     #[cfg(feature = "mpv")]
     current: String,
-    last: Option<(String, String)>,
+    last: Option<Arc<(String, String)>>,
     page: u32,
     library_pages: [usize; 4],
     visible_pages: [Option<LibraryPage>; 2],
@@ -158,12 +157,12 @@ struct App {
     cache: thumb::Cache,
     tab: usize,
     channel: String,
-    submitted: Option<String>,
+    submitted: Option<Arc<(String, String)>>,
     q: String,
     group: String,
     status: String,
     items: Vec<StreamInfo>,
-    pending: Option<(String, mpsc::Receiver<Reply>)>,
+    pending: Option<mpsc::Receiver<Reply>>,
     full: bool,
     controls: controls::Controls,
 }
@@ -560,11 +559,14 @@ impl App {
             self.next_servers = None;
         }
         let (tx, rx) = mpsc::channel();
+        // The worker, pagination and retry UI share the same query, even
+        // for a feed containing all subscribed channel IDs.
+        let request = Arc::new((cmd.to_owned(), arg));
         if cmd.starts_with("search") {
-            self.submitted = Some(arg.clone());
+            self.submitted = Some(request.clone());
         }
-        self.last = Some((cmd.into(), arg.clone()));
-        self.pending = Some((cmd.into(), rx));
+        self.last = Some(request.clone());
+        self.pending = Some(rx);
         self.failed = false;
         self.status = "Cargando…".into();
         let ctx = ctx.clone();
@@ -573,11 +575,10 @@ impl App {
         let nano = self.s.nano();
         let automatic =
             self.s.instance.trim().is_empty() && !self.s.direct_experimental && cmd == "info";
-        let cmd = cmd.to_owned();
         let worker = std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(move || {
-                let r = load_content(instance, &cmd, &arg, automatic, nano);
+                let r = load_content(instance, &request.0, &request.1, automatic, nano);
                 let _ = tx.send(r.map_err(|e| {
                     if alternate && !automatic {
                         format!("Invidious · {e}")
@@ -594,7 +595,7 @@ impl App {
         }
     }
     fn receive(&mut self, frame: &eframe::Frame) -> Result<(), String> {
-        let Some((_, r)) = &self.pending else {
+        let Some(r) = &self.pending else {
             return Ok(());
         };
         let result = match r.try_recv() {
@@ -602,9 +603,7 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Err(_) => Err("Worker cerrado".into()),
         };
-        let Some((cmd, _)) = self.pending.take() else {
-            return Ok(());
-        };
+        self.pending = None;
         let jump = self.pending_jump.take();
         let (content, server) = result?;
         self.status.clear();
@@ -640,6 +639,8 @@ impl App {
                 }
             }
             Content::Browse(page) => {
+                let request = self.last.take();
+                let cmd = request.as_ref().map_or("", |query| query.0.as_str());
                 if !cmd.starts_with("search") {
                     self.clear_query();
                 }
@@ -1131,7 +1132,7 @@ impl eframe::App for App {
                     ui.label(&self.status);
                     if self.failed
                         && self.pending.is_none()
-                        && let Some((cmd, arg)) = &self.last
+                        && let Some((cmd, arg)) = self.last.as_deref()
                     {
                         let retry = ui.button("Reintentar").clicked();
                         let mut alternate = false;
@@ -1155,7 +1156,8 @@ impl eframe::App for App {
                                 arg.clone(),
                                 np_extractor::public_order(&self.preferred),
                             );
-                        } else if retry && let Some((cmd, arg)) = self.last.take() {
+                        } else if retry && let Some(last) = self.last.take() {
+                            let (cmd, arg) = Arc::unwrap_or_clone(last);
                             self.request(&ctx, &cmd, arg);
                         }
                     }

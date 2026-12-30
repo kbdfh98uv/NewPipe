@@ -538,7 +538,7 @@ impl App {
                             }
                         }
                         if !self.s.instance.is_empty()
-                            && let Some(query) = &self.submitted
+                            && let Some((_, query)) = self.submitted.as_deref()
                             && self.pending.is_none()
                             && ui.button("Siguiente").clicked()
                         {
