@@ -1224,6 +1224,7 @@ impl eframe::App for App {
             self.visible_pages = [None, None];
         }
         self.cache.finish_frame();
+        self.cache.reclaim_hidden(&ctx, self.s.nano());
         #[cfg(all(feature = "mpv", target_os = "linux"))]
         {
             // Keep rapid playlist transitions warm. Once idle, release the

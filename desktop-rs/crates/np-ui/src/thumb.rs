@@ -51,6 +51,7 @@ impl Textures {
 #[derive(Default)]
 struct Pressure {
     checked: Option<Instant>,
+    hidden_since: Option<Instant>,
     limit: Option<usize>,
     tile_bytes: usize,
     requested: usize,
@@ -624,6 +625,25 @@ impl Cache {
             *visible = false;
         }
     }
+    // Give brief tab changes a grace period. Only schedule a wakeup while
+    // there is something to free, never a repeating cleanup task.
+    pub fn reclaim_hidden(&mut self, ctx: &Context, nano: bool) {
+        if self.pressure.requested != 0 || self.bytes == 0 {
+            self.pressure.hidden_since = None;
+            return;
+        }
+        let since = self.pressure.hidden_since.get_or_insert_with(Instant::now);
+        let grace = Duration::from_secs(if nano { 5 } else { 30 });
+        let left = grace.saturating_sub(since.elapsed());
+        if left.is_zero() {
+            self.pressure.hidden_since = None;
+            self.textures = Textures::default();
+            self.bytes = 0;
+        } else {
+            ctx.request_repaint_after(left);
+        }
+    }
+
     pub fn drain(&mut self, ctx: &Context) {
         while let Ok((url, img)) = self.rx.try_recv() {
             self.saturated = false;
