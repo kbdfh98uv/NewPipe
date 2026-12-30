@@ -242,3 +242,30 @@ pub(super) fn feed(req: ApiRequest) -> FeedRows {
         })
         .collect())
 }
+
+#[test]
+fn thumbnails_skip_unused_sizes_and_tolerate_invalid_values() {
+    let page = serde_json::json!([
+        {"videoId":"first","videoThumbnails":[
+            {"url":"https://example.org/first"},
+            {"width":320,"url":"https://example.org/selected","extra":{"nested":[1,2]}},
+            {"url":"https://example.org/last"}
+        ]},
+        {"videoId":"second","videoThumbnails":[{},{"url":"file:///not-allowed"}]},
+        {"videoId":"third","videoThumbnails":[{},{"url":format!("https://example.org/{}", "x".repeat(4096))}]},
+        {"videoId":"fourth","videoThumbnails":[{},{"url":["bad"]}]},
+        {"videoId":"fifth","videoThumbnails":true},
+        {"videoId":"sixth","videoThumbnails":[]},
+        {"videoId":"seventh","videoThumbnails":[{}]},
+        {"videoId":"eighth"}
+    ]);
+    let json = page.to_string();
+    let rows: Videos<10> = serde_json::from_reader(json.as_bytes()).unwrap();
+    assert_eq!(rows.0.len(), 8);
+    assert_eq!(rows.0[0].video_thumbnails, "https://example.org/selected");
+    assert!(
+        rows.0[1..]
+            .iter()
+            .all(|row| row.video_thumbnails.is_empty())
+    );
+}

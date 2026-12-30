@@ -1316,6 +1316,57 @@ fn small_player_reply_keeps_tracks_and_drops_metadata() {
     assert_eq!(small, full);
 }
 #[test]
+fn native_playback_matches_full_metadata_without_extra_fields() {
+    let base = "https://instance.example";
+    let mut full = json!({
+        "videoId":"v","title":"Demo","authorId":"creator",
+        "formatStreams":[{"url":"/muxed","type":"video/mp4","qualityLabel":"360p"}],
+        "adaptiveFormats":[
+            {"url":"/video","type":"video/mp4","size":"1280x720","fps":30,"bitrate":"1500000","unused":[1,2,3]},
+            {"url":"/audio","type":"audio/mp4","audioTrack":{"id":"ja.or","displayName":"日本語","unused":"ignored"}}
+        ],
+        "hlsUrl":"/playlist.m3u8","dashUrl":"/manifest.mpd",
+        "captions":[{"url":"/captions","label":"Español"}],
+        "recommendedVideos":[{"videoId":"ignored"}]
+    });
+    let json = full.to_string();
+    let PlaybackFields(mut compact) = serde_json::from_reader(json.as_bytes()).unwrap();
+    assert!(compact.get("recommendedVideos").is_none());
+    assert!(compact["adaptiveFormats"][0].get("unused").is_none());
+    assert!(
+        compact["adaptiveFormats"][1]["audioTrack"]
+            .get("unused")
+            .is_none()
+    );
+    normalize_video(base, &mut compact).unwrap();
+    normalize_video(base, &mut full).unwrap();
+    let item = consume_media(compact, true).unwrap();
+    assert_eq!(item.tracks.len(), 5);
+    assert_eq!(item.tracks[1].height, 720);
+    assert_eq!(item.tracks[2].role, np_core::AudioRole::Original);
+    assert_eq!(item.captions[0].url, "https://instance.example/captions");
+    assert_eq!(json!(item), json!(media_info(&full, true).unwrap()));
+}
+
+#[test]
+fn filtered_formats_keep_missing_and_unsupported_distinct() {
+    for (formats, error) in [
+        (json!([]), MediaError::Missing),
+        (
+            json!([null, false, {"type":"video/mp4"}]),
+            MediaError::Unsupported,
+        ),
+        (
+            json!([{"url":format!("https://example.org/{}", "z".repeat(MAX_MEDIA_URL_BYTES))}]),
+            MediaError::Unsupported,
+        ),
+    ] {
+        let raw = json!({"videoId":"v","adaptiveFormats":formats});
+        let PlaybackFields(doc) = serde_json::from_value(raw).unwrap();
+        assert_eq!(consume_media(doc, true).unwrap_err(), error);
+    }
+}
+#[test]
 fn mapped_response_preserves_input_and_edits() {
     let path = std::env::temp_dir().join(format!("mapping-{}.js", std::process::id()));
     let data = r#"{"test":"á 🌞"}"#;
@@ -1466,6 +1517,31 @@ fn feed_order() {
         ])),
         "acb"
     );
+}
+
+#[test]
+fn nano_feed_deduplicates_after_sorting_and_keeps_the_latest_upload() {
+    let pool = Pool::for_profile(String::new(), true).unwrap();
+    assert_eq!(pool.feed_limit, 8);
+    assert_eq!(feed_limit_for_profile(false), 32);
+    let row = |id: &str, date: u64| FeedRow {
+        stream: StreamInfo {
+            id: id.to_owned(),
+            title: date.to_string(),
+            ..Default::default()
+        },
+        published: Some(date.into()),
+    };
+    let rows = merge(vec![
+        vec![row("same", 2), row("other", 3)],
+        vec![row("same", 4)],
+    ]);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].stream.title, "4");
+    assert_eq!(rows[1].stream.id, "other");
+    let raw = feed_json(rows).unwrap();
+    assert_eq!(raw[0]["id"], "same");
+    assert_eq!(raw[0]["published"], 4);
 }
 impl Pool {
     pub fn feed(&self, ids: &str) -> Reply {

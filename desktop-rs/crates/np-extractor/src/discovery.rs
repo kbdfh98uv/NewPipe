@@ -15,7 +15,7 @@ pub(super) struct Rows<const LIMIT: usize>(pub Vec<StreamInfo>);
 impl<'de, const LIMIT: usize> Deserialize<'de> for Rows<LIMIT> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut rows = Self(Vec::new());
-        (&mut rows).deserialize(d)?;
+        Node::Container(&mut rows).deserialize(d)?;
         Ok(rows)
     }
 }
@@ -29,31 +29,41 @@ enum Key {
     Container,
 }
 
-impl<'de, const LIMIT: usize> DeserializeSeed<'de> for &mut Rows<LIMIT> {
+// A renderer must be an object. A malformed sibling (including a scalar or
+// an array) should not discard all the usable videos in the same response.
+enum Node<'a, const LIMIT: usize> {
+    Container(&'a mut Rows<LIMIT>),
+    Video(&'a mut Rows<LIMIT>),
+}
+
+impl<'de, const LIMIT: usize> DeserializeSeed<'de> for Node<'_, LIMIT> {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        if self.0.len() == LIMIT {
-            IgnoredAny::deserialize(d).map(|_| ())
-        } else {
-            d.deserialize_any(self)
-        }
+        d.deserialize_any(self)
     }
 }
 
-impl<'de, const LIMIT: usize> Visitor<'de> for &mut Rows<LIMIT> {
+impl<'de, const LIMIT: usize> Visitor<'de> for Node<'_, LIMIT> {
     type Value = ();
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("contenido de YouTube")
     }
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
-        while self.0.len() < LIMIT {
-            match map.next_key::<Key>()? {
-                Some(Key::Video) => {
-                    if let Some(row) = map.next_value::<Option<Renderer>>()?.and_then(video) {
-                        self.0.push(row);
-                    }
+        let rows = match self {
+            Self::Container(rows) => rows,
+            Self::Video(rows) => {
+                let renderer =
+                    Renderer::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                if let Some(row) = video(renderer) {
+                    rows.0.push(row);
                 }
-                Some(Key::Container) => map.next_value_seed(&mut *self)?,
+                return Ok(());
+            }
+        };
+        while rows.0.len() < LIMIT {
+            match map.next_key::<Key>()? {
+                Some(Key::Video) => map.next_value_seed(Node::Video(rows))?,
+                Some(Key::Container) => map.next_value_seed(Node::Container(rows))?,
                 None => return Ok(()),
             }
         }
@@ -61,7 +71,14 @@ impl<'de, const LIMIT: usize> Visitor<'de> for &mut Rows<LIMIT> {
         Ok(())
     }
     fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<(), S::Error> {
-        while seq.next_element_seed(&mut *self)?.is_some() {}
+        if let Self::Container(rows) = self {
+            while rows.0.len() < LIMIT {
+                if seq.next_element_seed(Node::Container(rows))?.is_none() {
+                    return Ok(());
+                }
+            }
+        }
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
         Ok(())
     }
     fn visit_unit<E>(self) -> Result<(), E> {
@@ -159,4 +176,31 @@ fn video(mut r: Renderer) -> Option<StreamInfo> {
         detail,
         ..Default::default()
     })
+}
+
+#[test]
+fn malformed_renderer_does_not_discard_surrounding_results() {
+    let input = serde_json::json!([
+        {"gridVideoRenderer":{"videoId":"first","title":{"simpleText":"uno"}}},
+        {"videoRenderer":false},
+        {"videoRenderer":["not a video"]},
+        {"videoRenderer":{"videoId":"a".repeat(129)}},
+        {"nested":{"videoRenderer":{
+            "videoId":"second",
+            "title":{"runs":[{"text":"🎵".repeat(299)},{"text":"árbol"}]},
+            "thumbnail":{"thumbnails":[
+                {"width":320,"url":"file:///invalid"},
+                {"width":240,"url":"https://example.org/small"}
+            ]}
+        }}},
+        {"videoRenderer":{"videoId":"past page limit"}}
+    ]);
+    let json = input.to_string();
+    let rows: Rows<2> = serde_json::from_reader(json.as_bytes()).unwrap();
+    assert_eq!(rows.0.len(), 2);
+    assert_eq!(rows.0[0].id, "first");
+    assert_eq!(rows.0[1].id, "second");
+    assert_eq!(rows.0[1].title, format!("{}á", "🎵".repeat(299)));
+    assert_eq!(rows.0[1].thumbnail, "https://example.org/small");
+    assert_eq!(super::videos(&input).len(), 3);
 }
