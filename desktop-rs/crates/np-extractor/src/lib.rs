@@ -1021,35 +1021,100 @@ struct PlaybackFields(V);
 
 impl<'de> serde::Deserialize<'de> for PlaybackFields {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Fields;
-        impl<'de> serde::de::Visitor<'de> for Fields {
-            type Value = PlaybackFields;
+        d.deserialize_map(PlaybackPart::Video).map(Self)
+    }
+}
 
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("objeto de video")
-            }
+// Apply a different projection inside each format and its audio metadata.
+// Unknown fields are skipped directly in the reader, even for large arrays.
+#[derive(Clone, Copy)]
+enum PlaybackPart {
+    Video,
+    Formats,
+    Track,
+    Audio,
+}
+impl<'de> serde::de::DeserializeSeed<'de> for PlaybackPart {
+    type Value = V;
 
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut kept = serde_json::Map::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "error" | "videoId" | "title" | "author" | "authorId" | "channelId"
-                        | "thumbnail" | "hlsUrl" | "dashUrl" | "formatStreams"
-                        | "adaptiveFormats" | "captions" | "cards" => {
-                            kept.insert(key, map.next_value()?);
-                        }
-                        _ => {
-                            map.next_value::<serde::de::IgnoredAny>()?;
-                        }
-                    }
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<V, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+impl<'de> serde::de::Visitor<'de> for PlaybackPart {
+    type Value = V;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("datos de reproducción")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<V, A::Error> {
+        let mut kept = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let value = match (self, key.as_str()) {
+                (Self::Video, "formatStreams" | "adaptiveFormats") => {
+                    map.next_value_seed(Self::Formats)?
                 }
-                Ok(PlaybackFields(V::Object(kept)))
+                (Self::Track, "audioTrack") => map.next_value_seed(Self::Audio)?,
+                (
+                    Self::Video,
+                    "error" | "videoId" | "title" | "author" | "authorId" | "channelId"
+                    | "thumbnail" | "hlsUrl" | "dashUrl" | "captions" | "cards",
+                )
+                | (
+                    Self::Track,
+                    "url" | "type" | "height" | "resolution" | "qualityLabel" | "size" | "fps"
+                    | "bitrate" | "xtags",
+                )
+                | (Self::Audio, "displayName" | "id") => map.next_value()?,
+                _ => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                    continue;
+                }
+            };
+            kept.insert(key, value);
+        }
+        Ok(V::Object(kept))
+    }
+
+    fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut seq: S) -> Result<V, S::Error> {
+        if !matches!(self, Self::Formats) {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            return Ok(V::Null);
+        }
+        let mut formats = Vec::new();
+        let mut present = false;
+        while let Some(row) = seq.next_element_seed(Self::Track)? {
+            present = true;
+            if row["url"].is_string() {
+                formats.push(row);
             }
         }
-        d.deserialize_map(Fields)
+        // read_media distinguishes an unsupported list from an empty list.
+        if present && formats.is_empty() {
+            formats.push(V::Null);
+        }
+        Ok(V::Array(formats))
+    }
+
+    // As with Value::as_array / get, ignore optional fields of the wrong type.
+    fn visit_unit<E>(self) -> Result<V, E> {
+        Ok(V::Null)
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<V, E> {
+        Ok(V::Null)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<V, E> {
+        Ok(V::Null)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<V, E> {
+        Ok(V::Null)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<V, E> {
+        Ok(V::Null)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<V, E> {
+        Ok(V::Null)
     }
 }
 // Skip nested HTML, avatars and unrelated channel metadata before creating a JSON tree.
