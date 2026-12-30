@@ -22,7 +22,7 @@ struct Entry {
     author: String,
     text: String,
     preview_end: Option<usize>,
-    links: Box<[TimeLink]>,
+    links: std::cell::OnceCell<Box<[TimeLink]>>,
     layout: Option<(f32, f32, f32)>,
     closed_height: Option<f32>,
     date: String,
@@ -31,6 +31,28 @@ struct Entry {
     pinned: bool,
     expanded: bool,
 }
+impl Entry {
+    fn estimate(&self, width: f32, parent: bool) -> f32 {
+        let bytes = self.preview_end.unwrap_or(self.text.len());
+        let columns = ((width - 42.) / 7.).max(12.) as usize;
+        let lines = bytes.div_ceil(columns).clamp(1, 12);
+        let mut height = 48. + 17. * lines as f32;
+        if self.pinned {
+            height += 18.;
+        }
+        if self.preview_end.is_some() {
+            height += 24.;
+        }
+        if parent {
+            height += 10.;
+            if self.token.is_some() || self.replies > 0 {
+                height += 24.;
+            }
+        }
+        height
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Discussion {
     pub open: bool,
@@ -117,7 +139,7 @@ fn entries(items: Vec<np_extractor::CommentFields>) -> Vec<Entry> {
                 author: short_text(x.author, 80, "Usuario"),
                 date: short_text(x.published_text, 64, ""),
                 preview_end: text.char_indices().nth(240).map(|v| v.0),
-                links: timestamps(&text),
+                links: Default::default(),
                 layout: None,
                 closed_height: None,
                 text,
@@ -223,21 +245,27 @@ impl App {
         ScrollArea::vertical()
             .id_salt(("discussion", self.cursor))
             .show(ui, |ui| {
+                let width = ui.available_width();
+                let scale = ui.pixels_per_point();
+                let clip = ui.clip_rect();
+                let ahead = clip.bottom() + clip.height() * 0.5;
                 for (i, entry) in self.comments.entries.iter_mut().enumerate() {
                     let open = thread.index == Some(i) && thread.visible;
-                    let width = ui.available_width();
-                    if !open
-                        && let Some(height) = entry.closed_height
-                        && entry.layout.is_some_and(|(w, scale, _)| {
-                            w == width && scale == ui.ctx().pixels_per_point()
-                        })
-                        && !ui.is_rect_visible(Rect::from_min_size(
-                            ui.next_widget_position(),
-                            vec2(width, height),
-                        ))
-                    {
-                        ui.allocate_space(vec2(width, height));
-                        continue;
+                    if !open {
+                        let top = ui.next_widget_position().y;
+                        if let Some(height) = entry.closed_height
+                            && entry.layout.is_some_and(|(w, dpi, _)| w == width && dpi == scale)
+                            && (top > clip.bottom() || top + height < clip.top())
+                        {
+                            ui.allocate_space(vec2(width, height));
+                            continue;
+                        }
+                        // Only estimate below the viewport. Every preceding row
+                        // has an exact height, even after a scrollbar jump.
+                        if top > ahead {
+                            ui.allocate_space(vec2(width, entry.estimate(width, true)));
+                            continue;
+                        }
                     }
                     let block = ui.push_id(i, |ui| {
                         comment(ui, entry, &mut action);
@@ -273,6 +301,11 @@ impl App {
                                 }
                                 if open {
                                     for (n, row) in thread.rows.iter_mut().enumerate() {
+                                        if row.layout.is_none() && ui.next_widget_position().y > ahead {
+                                            let width = ui.available_width();
+                                            ui.allocate_space(vec2(width, row.estimate(width, false)));
+                                            continue;
+                                        }
                                         ui.push_id(n, |ui| comment(ui, row, &mut action));
                                     }
                                     if thread.pending.is_some() {
@@ -594,9 +627,12 @@ fn body(ui: &mut Ui, entry: &Entry, action: &mut Option<CommentAction>) {
     };
     let text = &entry.text[..end];
     let clipped = end < entry.text.len();
-    let links = &entry.links[..entry
-        .links
-        .partition_point(|l| usize::from(l.bytes.end) <= end)];
+    let all = entry.links.get_or_init(|| timestamps(&entry.text));
+    let links = if clipped {
+        &all[..all.partition_point(|l| usize::from(l.bytes.end) <= end)]
+    } else {
+        all.as_ref()
+    };
     let normal = TextFormat::simple(FontId::proportional(14.), Color32::from_gray(240));
     if links.is_empty() {
         let plain = if clipped {
@@ -613,11 +649,14 @@ fn body(ui: &mut Ui, entry: &Entry, action: &mut Option<CommentAction>) {
     }
     let mut job = text::LayoutJob::default();
     job.text.reserve(text.len() + 3);
+    job.sections.reserve(links.len() * 2 + 1 + usize::from(clipped));
     let mut offset = 0;
     for link in links {
         let start = usize::from(link.bytes.start);
         let end = usize::from(link.bytes.end);
-        job.append(&text[offset..start], 0., normal.clone());
+        if start > offset {
+            job.append(&text[offset..start], 0., normal.clone());
+        }
         job.append(
             &text[start..end],
             0.,
