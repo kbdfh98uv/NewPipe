@@ -566,162 +566,155 @@ impl App {
             grid = grid.vertical_scroll_offset(0.);
         }
         grid.show_rows(ui, h + 94., rows, |ui, range| {
-                for row in range {
-                    let (band, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), h + 94.), Sense::hover());
-                    for col in 0..cols {
-                        let i = row * cols + col;
-                        let Some(item) = self.items.get(i) else { break };
-                        let r = Rect::from_min_size(
-                            band.min + vec2(col as f32 * (w + gap), 0.),
-                            vec2(w, h),
-                        );
-                        if !ui.is_rect_visible(r.expand(76.)) {
-                            continue;
-                        }
-                        let id = ui.scope_id().with(("video", i));
-                        let hit = ui
-                            .interact(r, id, Sense::click())
-                            .on_hover_cursor(CursorIcon::PointingHand);
-                        let p = ui.painter();
-                        if ui.is_rect_visible(r) && !self.cache.show(ui, &item.thumbnail, r) {
-                            p.rect_filled(r, 11, TILE);
-                            play(p, r.center(), 13., MUTED);
-                        }
-                        if !item.duration.is_empty() && r.bottom() >= ui.clip_rect().top() {
-                            let g =
-                                p.layout_no_wrap(item.duration.clone(), bold(12.), Color32::WHITE);
-                            let pos = r.max - g.size() - vec2(13., 10.);
-                            p.rect_filled(
-                                Rect::from_min_size(pos, g.size()).expand2(vec2(5., 2.)),
-                                5,
-                                Color32::from_black_alpha(210),
-                            );
-                            p.galley(pos, g, Color32::WHITE);
-                        }
-                        let mut top = r.left_bottom() + vec2(0., 11.);
-                        if !item.author.is_empty() {
-                            let color =
-                                [0x7652af, 0x26756e, 0xa94d36, 0x3867a4, 0x955376, 0x946726]
-                                    [item.author.bytes().fold(0usize, |a, b| a + b as usize) % 6];
-                            let c = top + vec2(16., 17.);
-                            if !item.channel_id.is_empty()
-                                && ui
-                                    .interact(
-                                        Rect::from_center_size(c, Vec2::splat(34.)),
-                                        id.with("avatar"),
-                                        Sense::click(),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                            {
-                                channel = Some(item.channel_id.clone());
-                            }
-                            p.circle_filled(c, 16., rgb(color));
-                            p.text(
-                                c,
-                                Align2::CENTER_CENTER,
-                                item.author.chars().take(1).collect::<String>(),
-                                bold(15.),
-                                Color32::WHITE,
-                            );
-                            top.x += 43.;
-                        }
-                        let title_rect =
-                            Rect::from_min_size(top, vec2(w - (top.x - r.left()) - 23., 43.));
-                        let title = ui
-                            .interact(title_rect, id.with("title"), Sense::click())
-                            .on_hover_cursor(CursorIcon::PointingHand);
-                        let hovered = hit.hovered()
-                            || title.hovered()
-                            || hit.has_focus()
-                            || title.has_focus();
-                        if hovered {
-                            p.rect_stroke(r, 11, Stroke::new(2., ACCENT), StrokeKind::Inside);
-                        }
-                        if hit.clicked() || title.clicked() {
-                            open = Some(item.id.clone())
-                        }
-                        let th = label(p, title_rect, &item.title, bold(15.), Color32::WHITE, 2);
-                        let meta = title_rect.translate(vec2(0., th + 4.));
-                        if !item.author.is_empty() {
-                            if !item.channel_id.is_empty()
-                                && ui
-                                    .interact(
-                                        Rect::from_min_size(meta.min, vec2(meta.width(), 17.)),
-                                        id.with("author"),
-                                        Sense::click(),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                            {
-                                channel = Some(item.channel_id.clone());
-                            }
-                            label(p, meta, &item.author, FontId::proportional(13.5), MUTED, 1);
-                        }
-                        if !item.detail.is_empty() {
-                            label(
-                                p,
-                                meta.translate(vec2(0., 17.)),
-                                &item.detail,
-                                FontId::proportional(13.),
-                                MUTED,
-                                1,
-                            );
-                        }
-                        let c = r.right_bottom() + vec2(-9., 22.);
-                        let menu = ui
-                            .interact(
-                                Rect::from_center_size(c, vec2(23., 32.)),
-                                id.with("menu"),
-                                Sense::click(),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand);
-                        for y in [-5., 0., 5.] {
-                            p.circle_filled(
-                                c + vec2(0., y),
-                                1.65,
-                                if menu.hovered() {
-                                    Color32::WHITE
-                                } else {
-                                    MUTED
-                                },
-                            );
-                        }
-                        Popup::menu(&menu).show(|ui| {
-                            if !item.channel_id.is_empty()
-                                && ui.button("Suscribirme al canal").clicked()
-                            {
-                                join = Some((item.channel_id.clone(), item.author.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Agregar a la cola").clicked() {
-                                self.status = if super::enqueue(&mut self.queue, &item.id) {
-                                    self.next_result.take();
-                                    "Añadido a la cola".into()
-                                } else {
-                                    format!("Cola llena · máximo {} videos", super::MAX_QUEUE_ITEMS)
-                                };
-                                ui.close()
-                            }
-                            if ui.button("Guardar en Favoritos").clicked() {
-                                self.status = self
-                                    .db
-                                    .record(
-                                        &item.title,
-                                        &format!("https://www.youtube.com/watch?v={}", item.id),
-                                        Some("Favoritos"),
-                                    )
-                                    .map_or_else(
-                                        |e| e.to_string(),
-                                        |_| "Guardado en Favoritos".into(),
-                                    );
-                                ui.close()
-                            }
-                        });
+            for row in range {
+                let (band, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), h + 94.), Sense::hover());
+                for col in 0..cols {
+                    let i = row * cols + col;
+                    let Some(item) = self.items.get(i) else { break };
+                    let r = Rect::from_min_size(
+                        band.min + vec2(col as f32 * (w + gap), 0.),
+                        vec2(w, h),
+                    );
+                    if !ui.is_rect_visible(r.expand(76.)) {
+                        continue;
                     }
+                    let id = ui.scope_id().with(("video", i));
+                    let hit = ui
+                        .interact(r, id, Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    let p = ui.painter();
+                    if ui.is_rect_visible(r) && !self.cache.show(ui, &item.thumbnail, r) {
+                        p.rect_filled(r, 11, TILE);
+                        play(p, r.center(), 13., MUTED);
+                    }
+                    if !item.duration.is_empty() && r.bottom() >= ui.clip_rect().top() {
+                        let g = p.layout_no_wrap(item.duration.clone(), bold(12.), Color32::WHITE);
+                        let pos = r.max - g.size() - vec2(13., 10.);
+                        p.rect_filled(
+                            Rect::from_min_size(pos, g.size()).expand2(vec2(5., 2.)),
+                            5,
+                            Color32::from_black_alpha(210),
+                        );
+                        p.galley(pos, g, Color32::WHITE);
+                    }
+                    let mut top = r.left_bottom() + vec2(0., 11.);
+                    if !item.author.is_empty() {
+                        let color = [0x7652af, 0x26756e, 0xa94d36, 0x3867a4, 0x955376, 0x946726]
+                            [item.author.bytes().fold(0usize, |a, b| a + b as usize) % 6];
+                        let c = top + vec2(16., 17.);
+                        if !item.channel_id.is_empty()
+                            && ui
+                                .interact(
+                                    Rect::from_center_size(c, Vec2::splat(34.)),
+                                    id.with("avatar"),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                        {
+                            channel = Some(item.channel_id.clone());
+                        }
+                        p.circle_filled(c, 16., rgb(color));
+                        p.text(
+                            c,
+                            Align2::CENTER_CENTER,
+                            item.author.chars().take(1).collect::<String>(),
+                            bold(15.),
+                            Color32::WHITE,
+                        );
+                        top.x += 43.;
+                    }
+                    let title_rect =
+                        Rect::from_min_size(top, vec2(w - (top.x - r.left()) - 23., 43.));
+                    let title = ui
+                        .interact(title_rect, id.with("title"), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    let hovered =
+                        hit.hovered() || title.hovered() || hit.has_focus() || title.has_focus();
+                    if hovered {
+                        p.rect_stroke(r, 11, Stroke::new(2., ACCENT), StrokeKind::Inside);
+                    }
+                    if hit.clicked() || title.clicked() {
+                        open = Some(item.id.clone())
+                    }
+                    let th = label(p, title_rect, &item.title, bold(15.), Color32::WHITE, 2);
+                    let meta = title_rect.translate(vec2(0., th + 4.));
+                    if !item.author.is_empty() {
+                        if !item.channel_id.is_empty()
+                            && ui
+                                .interact(
+                                    Rect::from_min_size(meta.min, vec2(meta.width(), 17.)),
+                                    id.with("author"),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                        {
+                            channel = Some(item.channel_id.clone());
+                        }
+                        label(p, meta, &item.author, FontId::proportional(13.5), MUTED, 1);
+                    }
+                    if !item.detail.is_empty() {
+                        label(
+                            p,
+                            meta.translate(vec2(0., 17.)),
+                            &item.detail,
+                            FontId::proportional(13.),
+                            MUTED,
+                            1,
+                        );
+                    }
+                    let c = r.right_bottom() + vec2(-9., 22.);
+                    let menu = ui
+                        .interact(
+                            Rect::from_center_size(c, vec2(23., 32.)),
+                            id.with("menu"),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    for y in [-5., 0., 5.] {
+                        p.circle_filled(
+                            c + vec2(0., y),
+                            1.65,
+                            if menu.hovered() {
+                                Color32::WHITE
+                            } else {
+                                MUTED
+                            },
+                        );
+                    }
+                    Popup::menu(&menu).show(|ui| {
+                        if !item.channel_id.is_empty()
+                            && ui.button("Suscribirme al canal").clicked()
+                        {
+                            join = Some((item.channel_id.clone(), item.author.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Agregar a la cola").clicked() {
+                            self.status = if super::enqueue(&mut self.queue, &item.id) {
+                                self.next_result.take();
+                                "Añadido a la cola".into()
+                            } else {
+                                format!("Cola llena · máximo {} videos", super::MAX_QUEUE_ITEMS)
+                            };
+                            ui.close()
+                        }
+                        if ui.button("Guardar en Favoritos").clicked() {
+                            self.status = self
+                                .db
+                                .record(
+                                    &item.title,
+                                    &format!("https://www.youtube.com/watch?v={}", item.id),
+                                    Some("Favoritos"),
+                                )
+                                .map_or_else(|e| e.to_string(), |_| "Guardado en Favoritos".into());
+                            ui.close()
+                        }
+                    });
                 }
-            });
+            }
+        });
         if let Some((id, name)) = join {
             self.join_channel(&id, &name);
         }

@@ -21,7 +21,9 @@ fn prefix(text: &str, limit: usize) -> &str {
     if text.len() <= limit {
         return text;
     }
-    text.char_indices().nth(limit).map_or(text, |(end, _)| &text[..end])
+    text.char_indices()
+        .nth(limit)
+        .map_or(text, |(end, _)| &text[..end])
 }
 
 pub(super) fn read(v: &V, item: &mut StreamInfo) {
@@ -41,10 +43,9 @@ pub(super) fn read(v: &V, item: &mut StreamInfo) {
         else {
             continue;
         };
-        let mut label = t["label"].as_str().map_or_else(
-            || title(&t["name"], 80),
-            |name| prefix(name, 80).to_owned(),
-        );
+        let mut label = t["label"]
+            .as_str()
+            .map_or_else(|| title(&t["name"], 80), |name| prefix(name, 80).to_owned());
         if label.is_empty() {
             let code = t["languageCode"]
                 .as_str()
@@ -72,11 +73,7 @@ pub(super) fn read(v: &V, item: &mut StreamInfo) {
             let label = title(&t["languageName"], 80);
             item.translations.push((
                 code.into(),
-                if label.is_empty() {
-                    code.into()
-                } else {
-                    label
-                },
+                if label.is_empty() { code.into() } else { label },
             ));
         }
     }
@@ -89,8 +86,7 @@ pub(super) fn read(v: &V, item: &mut StreamInfo) {
         let r = &t["cardRenderer"];
         let teaser = &r["teaser"]["simpleCardTeaserRenderer"];
         let start = &r["cueRanges"][0]["startCardActiveMs"];
-        if let Some(ms) = start.as_u64().or_else(|| start.as_str()?.parse().ok())
-        {
+        if let Some(ms) = start.as_u64().or_else(|| start.as_str()?.parse().ok()) {
             let text = title(&teaser["message"], 140);
             if !text.trim().is_empty() {
                 item.cards.push((ms, text));

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Compact Invidious lists. Avoid keeping descriptions, HTML and extra
 //! thumbnails for every search result while the network response is parsed.
-use super::{ApiRequest, ChannelInfo, FeedRow, FeedRows, Page, StreamInfo, V, duration, owned_string, read_body};
+use super::{
+    ApiRequest, ChannelInfo, FeedRow, FeedRows, Page, StreamInfo, V, duration, owned_string,
+    read_body,
+};
 use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, SeqAccess, Visitor},

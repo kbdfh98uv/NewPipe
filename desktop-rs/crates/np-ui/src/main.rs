@@ -1,7 +1,10 @@
 use eframe::egui::{self, Context, Key, Ui};
 use np_core::{Settings, StreamInfo};
 use np_db::{Db, List};
-use std::{path::Path, sync::{Arc, mpsc}};
+use std::{
+    path::Path,
+    sync::{Arc, mpsc},
+};
 mod browse;
 mod controls;
 mod player;
@@ -761,14 +764,21 @@ impl App {
     }
     fn subscribed(&self, id: &str) -> bool {
         !id.is_empty()
-            && self.db.subscribed(&format!("https://www.youtube.com/channel/{id}")).unwrap_or(false)
+            && self
+                .db
+                .subscribed(&format!("https://www.youtube.com/channel/{id}"))
+                .unwrap_or(false)
     }
 
     // Only the active profile and player show a subscription badge.
     fn refresh_subscriptions(&mut self) {
         self.player_joined = self.subscribed(&self.channel_id);
         self.profile_joined = self.profile.as_ref().is_some_and(|p| {
-            if p.id == self.channel_id { self.player_joined } else { self.subscribed(&p.id) }
+            if p.id == self.channel_id {
+                self.player_joined
+            } else {
+                self.subscribed(&p.id)
+            }
         });
     }
 
@@ -979,7 +989,8 @@ impl App {
                     self.visible_pages = [None, None];
                     self.library_pages = [0; 4];
                 }
-                self.status = result.map_or_else(|e| e.to_string(), |_| "Operación completada".into());
+                self.status =
+                    result.map_or_else(|e| e.to_string(), |_| "Operación completada".into());
                 self.confirm = None
             }
             if ui.button("Cancelar").clicked() {

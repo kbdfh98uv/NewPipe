@@ -135,7 +135,10 @@ fn entries(items: Vec<np_extractor::CommentFields>) -> Vec<Entry> {
                     Value::String(id) => id,
                     _ => String::new(),
                 },
-                token: x.replies.get_mut("continuation").and_then(|v| token(v.take())),
+                token: x
+                    .replies
+                    .get_mut("continuation")
+                    .and_then(|v| token(v.take())),
                 author: short_text(x.author, 80, "Usuario"),
                 date: short_text(x.published_text, 64, ""),
                 preview_end: text.char_indices().nth(240).map(|v| v.0),
@@ -245,92 +248,94 @@ impl App {
             }
         }
         scroll.show(ui, |ui| {
-                let width = ui.available_width();
-                let scale = ui.pixels_per_point();
-                let clip = ui.clip_rect();
-                let ahead = clip.bottom() + clip.height() * 0.5;
-                for (i, entry) in self.comments.entries.iter_mut().enumerate() {
-                    let open = thread.index == Some(i) && thread.visible;
-                    if !open {
-                        let top = ui.next_widget_position().y;
-                        if let Some(height) = entry.closed_height
-                            && entry.layout.is_some_and(|(w, dpi, _)| w == width && dpi == scale)
-                            && (top > clip.bottom() || top + height < clip.top())
-                        {
-                            ui.allocate_space(vec2(width, height));
-                            continue;
-                        }
-                        // Only estimate below the viewport. Every preceding row
-                        // has an exact height, even after a scrollbar jump.
-                        if top > ahead {
-                            ui.allocate_space(vec2(width, entry.estimate(width, true)));
-                            continue;
-                        }
+            let width = ui.available_width();
+            let scale = ui.pixels_per_point();
+            let clip = ui.clip_rect();
+            let ahead = clip.bottom() + clip.height() * 0.5;
+            for (i, entry) in self.comments.entries.iter_mut().enumerate() {
+                let open = thread.index == Some(i) && thread.visible;
+                if !open {
+                    let top = ui.next_widget_position().y;
+                    if let Some(height) = entry.closed_height
+                        && entry
+                            .layout
+                            .is_some_and(|(w, dpi, _)| w == width && dpi == scale)
+                        && (top > clip.bottom() || top + height < clip.top())
+                    {
+                        ui.allocate_space(vec2(width, height));
+                        continue;
                     }
-                    let block = ui.push_id(i, |ui| {
-                        comment(ui, entry, &mut action);
-                        if entry.replies > 0 || entry.token.is_some() {
-                            ui.indent("thread", |ui| {
-                                if entry.token.is_none() {
-                                    ui.small(format!(
-                                        "{} respuestas · el servidor no envió el hilo",
-                                        entry.replies
-                                    ));
-                                } else if ui
-                                    .add_enabled(
-                                        thread.pending.is_none(),
-                                        Link::new(if open {
-                                            "Ocultar respuestas".to_owned()
-                                        } else {
-                                            format!("Ver respuestas ({})", entry.replies)
-                                        }),
-                                    )
-                                    .clicked()
-                                {
-                                    if thread.index == Some(i) {
-                                        thread.visible = !thread.visible;
+                    // Only estimate below the viewport. Every preceding row
+                    // has an exact height, even after a scrollbar jump.
+                    if top > ahead {
+                        ui.allocate_space(vec2(width, entry.estimate(width, true)));
+                        continue;
+                    }
+                }
+                let block = ui.push_id(i, |ui| {
+                    comment(ui, entry, &mut action);
+                    if entry.replies > 0 || entry.token.is_some() {
+                        ui.indent("thread", |ui| {
+                            if entry.token.is_none() {
+                                ui.small(format!(
+                                    "{} respuestas · el servidor no envió el hilo",
+                                    entry.replies
+                                ));
+                            } else if ui
+                                .add_enabled(
+                                    thread.pending.is_none(),
+                                    Link::new(if open {
+                                        "Ocultar respuestas".to_owned()
                                     } else {
-                                        *thread = Thread {
-                                            index: Some(i),
-                                            visible: true,
-                                            next: entry.token.clone(),
-                                            ..Default::default()
-                                        };
+                                        format!("Ver respuestas ({})", entry.replies)
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                if thread.index == Some(i) {
+                                    thread.visible = !thread.visible;
+                                } else {
+                                    *thread = Thread {
+                                        index: Some(i),
+                                        visible: true,
+                                        next: entry.token.clone(),
+                                        ..Default::default()
+                                    };
+                                    load = thread.next.clone();
+                                }
+                            }
+                            if open {
+                                for (n, row) in thread.rows.iter_mut().enumerate() {
+                                    if row.layout.is_none() && ui.next_widget_position().y > ahead {
+                                        let width = ui.available_width();
+                                        ui.allocate_space(vec2(width, row.estimate(width, false)));
+                                        continue;
+                                    }
+                                    ui.push_id(n, |ui| comment(ui, row, &mut action));
+                                }
+                                if thread.pending.is_some() {
+                                    ui.weak("Cargando respuestas…");
+                                } else if let Some(e) = &thread.error {
+                                    ui.weak(e);
+                                    if ui.button("Reintentar").clicked() {
                                         load = thread.next.clone();
                                     }
-                                }
-                                if open {
-                                    for (n, row) in thread.rows.iter_mut().enumerate() {
-                                        if row.layout.is_none() && ui.next_widget_position().y > ahead {
-                                            let width = ui.available_width();
-                                            ui.allocate_space(vec2(width, row.estimate(width, false)));
-                                            continue;
-                                        }
-                                        ui.push_id(n, |ui| comment(ui, row, &mut action));
+                                } else if thread.next.is_some() {
+                                    if ui.link("Página siguiente").clicked() {
+                                        load = thread.next.clone();
                                     }
-                                    if thread.pending.is_some() {
-                                        ui.weak("Cargando respuestas…");
-                                    } else if let Some(e) = &thread.error {
-                                        ui.weak(e);
-                                        if ui.button("Reintentar").clicked() {
-                                            load = thread.next.clone();
-                                        }
-                                    } else if thread.next.is_some() {
-                                        if ui.link("Página siguiente").clicked() {
-                                            load = thread.next.clone();
-                                        }
-                                    } else if thread.rows.is_empty() {
-                                        ui.weak("Sin respuestas disponibles");
-                                    }
+                                } else if thread.rows.is_empty() {
+                                    ui.weak("Sin respuestas disponibles");
                                 }
-                            });
-                        }
-                        ui.add_space(10.);
-                    });
-                    entry.closed_height =
-                        (!open && entry.layout.is_some()).then_some(block.response.rect.height());
-                }
-            });
+                            }
+                        });
+                    }
+                    ui.add_space(10.);
+                });
+                entry.closed_height =
+                    (!open && entry.layout.is_some()).then_some(block.response.rect.height());
+            }
+        });
         if let Some(token_value) = load
             && let Some(id) = self.queue.get(self.cursor).cloned()
         {
@@ -341,10 +346,8 @@ impl App {
             match std::thread::Builder::new()
                 .stack_size(1024 * 1024)
                 .spawn(move || {
-                    let result =
-                        np_extractor::discussion_replies(&base, &id, &token_value).map(|page| {
-                            (entries(page.comments), token(page.continuation))
-                        });
+                    let result = np_extractor::discussion_replies(&base, &id, &token_value)
+                        .map(|page| (entries(page.comments), token(page.continuation)));
                     let _ = tx.send(result);
                     super::notify_ready(&ctx);
                 }) {
@@ -649,7 +652,8 @@ fn body(ui: &mut Ui, entry: &Entry, action: &mut Option<CommentAction>) {
     }
     let mut job = text::LayoutJob::default();
     job.text.reserve(text.len() + 3);
-    job.sections.reserve(links.len() * 2 + 1 + usize::from(clipped));
+    job.sections
+        .reserve(links.len() * 2 + 1 + usize::from(clipped));
     let mut offset = 0;
     for link in links {
         let start = usize::from(link.bytes.start);

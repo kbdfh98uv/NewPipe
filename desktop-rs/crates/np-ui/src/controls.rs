@@ -361,10 +361,7 @@ impl App {
         // video stream when a dedicated audio track is available.
         let separate_audio = self.s.nano()
             && self.s.audio_only
-            && choices
-                .tracks
-                .iter()
-                .any(|t| t.mime.starts_with("audio/"));
+            && choices.tracks.iter().any(|t| t.mime.starts_with("audio/"));
         if !player.audio_output_only() && !separate_audio {
             let vid = if self.s.audio_only {
                 "no"
@@ -877,7 +874,11 @@ impl App {
                     let same = (height, audio) == (v.height, v.audio)
                         && v.native_video.is_none()
                         && v.native_audio.is_none()
-                        && if video { height.is_some() } else { audio.is_some() };
+                        && if video {
+                            height.is_some()
+                        } else {
+                            audio.is_some()
+                        };
                     if !same {
                         self.switch(height, audio)?;
                     }

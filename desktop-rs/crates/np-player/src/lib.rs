@@ -252,7 +252,10 @@ fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
         ("cache-pause", "yes".into()),
         ("cache-pause-initial", "yes".into()),
         ("cache-pause-wait", "2".into()),
-        ("demuxer-readahead-secs", if nano { "6" } else { "12" }.into()),
+        (
+            "demuxer-readahead-secs",
+            if nano { "6" } else { "12" }.into(),
+        ),
         ("framedrop", "vo".into()),
         ("idle", "yes".into()),
         (

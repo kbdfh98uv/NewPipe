@@ -415,12 +415,7 @@ fn load(
 }
 
 // Return the HTTP connection and release the body before decoding pixels.
-fn download(
-    a: &ureq::Agent,
-    url: &str,
-    cancel: &AtomicBool,
-    bytes: &mut Vec<u8>,
-) -> Option<()> {
+fn download(a: &ureq::Agent, url: &str, cancel: &AtomicBool, bytes: &mut Vec<u8>) -> Option<()> {
     let mut response = a.get(url).call().ok()?;
     bytes.clear();
     if let Some(len) = response.body().content_length() {
@@ -690,7 +685,10 @@ impl Cache {
                 url: url.clone(),
                 cancel: ticket.clone(),
             };
-            match self.workers.submit(ui.ctx(), &self.tx, &self.disk, Some(request)) {
+            match self
+                .workers
+                .submit(ui.ctx(), &self.tx, &self.disk, Some(request))
+            {
                 Ok(true) => {
                     self.pending.insert(url, (ticket, true));
                 }

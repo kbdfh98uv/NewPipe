@@ -49,7 +49,10 @@ impl Workers {
         disk: &Usage,
         job: Option<Request>,
     ) -> io::Result<bool> {
-        let mut state = self.state.lock().map_err(|_| io::Error::other("Cola de miniaturas cerrada"))?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("Cola de miniaturas cerrada"))?;
         let (limit, capacity) = if self.nano { (1, 4) } else { (2, 12) };
         if state.jobs.len() >= capacity {
             return Ok(false);
@@ -76,8 +79,12 @@ impl Workers {
 
     fn next(&self) -> Option<(Request, Session)> {
         let idle = Duration::from_secs(if self.nano { 5 } else { 30 });
-        let (mut state, _) = self.ready.wait_timeout_while(self.state.lock().ok()?, idle,
-            |s| !s.closed && s.jobs.is_empty()).ok()?;
+        let (mut state, _) = self
+            .ready
+            .wait_timeout_while(self.state.lock().ok()?, idle, |s| {
+                !s.closed && s.jobs.is_empty()
+            })
+            .ok()?;
         if let Some(job) = state.jobs.pop_front() {
             let agent = state.http.get_or_insert_with(session).clone();
             return Some((job, agent));
@@ -124,11 +131,12 @@ impl Workers {
         });
         let mut scratch = Vec::new();
         let reuse_limit = if self.nano { 16 * 1024 } else { 64 * 1024 };
-        while let Some((Request {url, cancel}, agent)) = self.next() {
-            let (image, save) = match load(&agent, &url, usage, max, self.size, &cancel, &mut scratch) {
-                Some((image, path)) if !cancel.load(Ordering::Relaxed) => (Some(image), path),
-                _ => (None, None),
-            };
+        while let Some((Request { url, cancel }, agent)) = self.next() {
+            let (image, save) =
+                match load(&agent, &url, usage, max, self.size, &cancel, &mut scratch) {
+                    Some((image, path)) if !cancel.load(Ordering::Relaxed) => (Some(image), path),
+                    _ => (None, None),
+                };
             // Publish before disk I/O. If both slots are busy, use the time
             // to persist the image before blocking on the bounded channel.
             let deferred = match out.try_send((url, image)) {
@@ -139,7 +147,9 @@ impl Workers {
                 Err(std::sync::mpsc::TrySendError::Full(item)) => Some(item),
                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return,
             };
-            if let Some(path) = save && !cancel.load(Ordering::Relaxed) {
+            if let Some(path) = save
+                && !cancel.load(Ordering::Relaxed)
+            {
                 store(Path::new(&path), &scratch, usage, max);
             }
             if scratch.capacity() > reuse_limit {

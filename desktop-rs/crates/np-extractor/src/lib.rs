@@ -143,7 +143,10 @@ where
         .as_str()
         .ok_or_else(|| format!("Vídeo no disponible: {}", v["playabilityStatus"]["reason"]))?;
     let data = if flat { v } else { &v["streamingData"] };
-    let count = formats.iter().map(|rows| rows.as_ref().len()).sum::<usize>();
+    let count = formats
+        .iter()
+        .map(|rows| rows.as_ref().len())
+        .sum::<usize>();
     let manifests = [
         (
             if flat { "hlsUrl" } else { "hlsManifestUrl" },
@@ -839,7 +842,8 @@ fn direct_fields<const LIMIT: usize, Metadata: serde::de::DeserializeOwned>(
         .send_json(body)
         .map_err(|e| e.to_string())?;
     let limit = if cmd == "search" { 4 << 20 } else { 6 << 20 };
-    let fields: BrowseFields<LIMIT, Metadata> = youtube_document(response.body_mut(), path, cmd, limit)?;
+    let fields: BrowseFields<LIMIT, Metadata> =
+        youtube_document(response.body_mut(), path, cmd, limit)?;
     let rows = fields
         .contents
         .ok_or("Respuesta sin contenido compatible")?;
@@ -860,7 +864,8 @@ type FeedRows = Result<Vec<FeedRow>, String>;
 
 fn feed_rows(base: &str, id: &str) -> FeedRows {
     if base.is_empty() {
-        let (rows, _) = direct_fields::<FEED_ROWS, serde::de::IgnoredAny>(agent(), "channel", "browse", id)?;
+        let (rows, _) =
+            direct_fields::<FEED_ROWS, serde::de::IgnoredAny>(agent(), "channel", "browse", id)?;
         return Ok(rows
             .into_iter()
             .map(|stream| FeedRow {
@@ -1349,7 +1354,10 @@ fn merge(channels: Vec<Vec<FeedRow>>) -> Vec<FeedRow> {
     let published = |v: &FeedRow| v.published.as_ref().and_then(V::as_u64);
     if items.iter().all(|v| published(v).is_some()) {
         items.sort_by_cached_key(|v| std::cmp::Reverse(published(v)));
-    } else if items.iter().all(|v| matches!(&v.published, Some(t) if !t.is_null())) {
+    } else if items
+        .iter()
+        .all(|v| matches!(&v.published, Some(t) if !t.is_null()))
+    {
         items.sort_by_cached_key(|v| {
             std::cmp::Reverse(
                 published(v)
@@ -1406,7 +1414,11 @@ impl Pool {
     }
 
     pub fn feed_streams(&self, ids: &str) -> Result<Vec<StreamInfo>, String> {
-        Ok(self.merged_feed(ids)?.into_iter().map(|row| row.stream).collect())
+        Ok(self
+            .merged_feed(ids)?
+            .into_iter()
+            .map(|row| row.stream)
+            .collect())
     }
 
     fn merged_feed(&self, ids: &str) -> FeedRows {
