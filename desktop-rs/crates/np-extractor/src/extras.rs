@@ -1,6 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{V, title};
+use super::V;
 use np_core::{Caption, StreamInfo};
+
+// Keep labels bounded even when a response contains a long rich-text field.
+fn title(v: &V, limit: usize) -> String {
+    if let Some(text) = v["simpleText"].as_str() {
+        return prefix(text, limit).to_owned();
+    }
+    v["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["text"].as_str())
+        .flat_map(str::chars)
+        .take(limit)
+        .collect()
+}
+
+fn prefix(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    text.char_indices().nth(limit).map_or(text, |(end, _)| &text[..end])
+}
 
 pub(super) fn read(v: &V, item: &mut StreamInfo) {
     let captions = &v["captions"];
@@ -19,20 +41,19 @@ pub(super) fn read(v: &V, item: &mut StreamInfo) {
         else {
             continue;
         };
-        let name = title(&t["name"]);
-        let name = t["label"].as_str().unwrap_or(&name);
+        let mut label = t["label"].as_str().map_or_else(
+            || title(&t["name"], 80),
+            |name| prefix(name, 80).to_owned(),
+        );
+        if label.is_empty() {
+            let code = t["languageCode"]
+                .as_str()
+                .or_else(|| t["language_code"].as_str())
+                .unwrap_or("Subtítulos");
+            label.push_str(prefix(code, 80));
+        }
         item.captions.push(Caption {
-            label: if name.is_empty() {
-                t["languageCode"]
-                    .as_str()
-                    .or_else(|| t["language_code"].as_str())
-                    .unwrap_or("Subtítulos")
-            } else {
-                name
-            }
-            .chars()
-            .take(80)
-            .collect(),
+            label,
             url: url.into(),
             translatable: t["isTranslatable"].as_bool() == Some(true),
         });
@@ -48,13 +69,13 @@ pub(super) fn read(v: &V, item: &mut StreamInfo) {
                 && s.len() < 24
                 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
         }) {
-            let label = title(&t["languageName"]);
+            let label = title(&t["languageName"], 80);
             item.translations.push((
                 code.into(),
                 if label.is_empty() {
                     code.into()
                 } else {
-                    label.chars().take(80).collect()
+                    label
                 },
             ));
         }
@@ -67,12 +88,13 @@ pub(super) fn read(v: &V, item: &mut StreamInfo) {
     {
         let r = &t["cardRenderer"];
         let teaser = &r["teaser"]["simpleCardTeaserRenderer"];
-        let text = title(&teaser["message"]);
         let start = &r["cueRanges"][0]["startCardActiveMs"];
         if let Some(ms) = start.as_u64().or_else(|| start.as_str()?.parse().ok())
-            && !text.trim().is_empty()
         {
-            item.cards.push((ms, text.chars().take(140).collect()));
+            let text = title(&teaser["message"], 140);
+            if !text.trim().is_empty() {
+                item.cards.push((ms, text));
+            }
         }
     }
 }

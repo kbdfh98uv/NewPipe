@@ -21,17 +21,6 @@ fn owned_string(v: V) -> String {
         _ => String::new(),
     }
 }
-fn title(v: &V) -> String {
-    if let Some(s) = v["simpleText"].as_str() {
-        return s.into();
-    }
-    v["runs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r["text"].as_str())
-        .collect()
-}
 fn thumbnail_index(images: &[V]) -> Option<usize> {
     images
         .iter()
@@ -1114,12 +1103,14 @@ fn normalize_video(base: &str, normalized: &mut V) -> Result<(), String> {
     }
 
     for key in ["hlsUrl", "dashUrl"] {
-        absolute(&mut normalized[key], base)
+        if let Some(url) = normalized.get_mut(key) {
+            absolute(url, base);
+        }
     }
     for key in ["adaptiveFormats", "formatStreams", "captions"] {
-        if let Some(formats) = normalized[key].as_array_mut() {
-            for t in formats.iter_mut().filter(|t| t.is_object()) {
-                absolute(&mut t["url"], base)
+        if let Some(formats) = normalized.get_mut(key).and_then(V::as_array_mut) {
+            for url in formats.iter_mut().filter_map(|t| t.get_mut("url")) {
+                absolute(url, base);
             }
         }
     }
@@ -1279,7 +1270,10 @@ fn merge(channels: Vec<Vec<FeedRow>>) -> Vec<FeedRow> {
     }
     // Borrow IDs while marking duplicates. Move each unique row at most once.
     let mut seen = std::collections::HashSet::with_capacity(items.len());
-    let keep: Vec<_> = items.iter().map(|v| seen.insert(v.stream.id.as_str())).collect();
+    let keep: Vec<_> = items
+        .iter()
+        .map(|v| seen.insert(v.stream.id.as_str()))
+        .collect();
     drop(seen);
     let mut keep = keep.into_iter();
     items.retain(|_| keep.next().unwrap_or(false));
