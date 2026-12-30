@@ -34,7 +34,69 @@ struct LoadJob {
     automatic: bool,
     nano: bool,
     alternate: bool,
-    reply: mpsc::Sender<Reply>,
+    reply: mpsc::SyncSender<Reply>,
+}
+
+impl LoadJob {
+    // App permits one request at a time. A rendezvous transfers ownership
+    // only to a waiting worker. If it is retiring, start with the same job
+    // on a new thread without blocking the UI or losing the request.
+    fn dispatch(
+        self,
+        ctx: &Context,
+        worker: &mut Option<mpsc::SyncSender<Self>>,
+    ) -> std::io::Result<()> {
+        let first = match worker {
+            Some(tx) => match tx.try_send(self) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job)) => job,
+            },
+            None => self,
+        };
+        let (tx, jobs) = mpsc::sync_channel::<Self>(0);
+        let wake = ctx.clone();
+        std::thread::Builder::new()
+            .name("volt-loader".into())
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                let mut job = first;
+                loop {
+                    let idle = std::time::Duration::from_secs(if job.nano { 5 } else { 30 });
+                    job.run(&wake);
+                    match jobs.recv_timeout(idle) {
+                        Ok(next) => job = next,
+                        Err(_) => break,
+                    }
+                }
+            })?;
+        *worker = Some(tx);
+        Ok(())
+    }
+
+    fn run(self, ctx: &Context) {
+        let Self {
+            instance,
+            request,
+            automatic,
+            nano,
+            alternate,
+            reply,
+        } = self;
+        let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            load_content(instance, &request.0, &request.1, automatic, nano)
+        }))
+        .unwrap_or_else(|_| Err("Error interno al cargar el contenido".to_owned()));
+        let result = loaded.map_err(|error| {
+            if alternate && !automatic {
+                format!("Invidious · {error}")
+            } else {
+                error
+            }
+        });
+        if reply.send(result).is_ok() {
+            notify_ready(ctx);
+        }
+    }
 }
 
 fn load_content(instance: String, cmd: &str, arg: &str, automatic: bool, nano: bool) -> Reply {
@@ -184,7 +246,7 @@ struct App {
     status: String,
     items: Vec<StreamInfo>,
     pending: Option<mpsc::Receiver<Reply>>,
-    loader: mpsc::Sender<LoadJob>,
+    loader: Option<mpsc::SyncSender<LoadJob>>,
     full: bool,
     controls: controls::Controls,
 }
@@ -238,37 +300,6 @@ impl App {
         db: Db,
         start: Option<std::time::Instant>,
     ) -> std::io::Result<Self> {
-        let (loader, jobs) = mpsc::channel::<LoadJob>();
-        let wake = ctx.clone();
-        drop(
-            std::thread::Builder::new()
-                .name("volt-loader".into())
-                .stack_size(1024 * 1024)
-                .spawn(move || {
-                    while let Ok(job) = jobs.recv() {
-                        let LoadJob {
-                            instance,
-                            request,
-                            automatic,
-                            nano,
-                            alternate,
-                            reply,
-                        } = job;
-                        let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            load_content(instance, &request.0, &request.1, automatic, nano)
-                        }))
-                        .unwrap_or_else(|_| Err("Error interno al cargar el contenido".to_owned()));
-                        let _ = reply.send(loaded.map_err(|error| {
-                            if alternate && !automatic {
-                                format!("Invidious · {error}")
-                            } else {
-                                error
-                            }
-                        }));
-                        notify_ready(&wake);
-                    }
-                })?,
-        );
         Ok(Self {
             diagnostics: Default::default(),
             sized: false,
@@ -345,7 +376,7 @@ impl App {
             status: String::new(),
             items: vec![],
             pending: None,
-            loader,
+            loader: None,
             full: false,
             controls: Default::default(),
         })
@@ -353,7 +384,7 @@ impl App {
 
     #[cfg(feature = "mpv")]
     fn probe_hardware(&mut self, ctx: &Context, quiet: bool) {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(1);
         let ctx = ctx.clone();
         if std::thread::Builder::new()
             .name("volt-hardware".into())
@@ -629,7 +660,7 @@ impl App {
         let base = np_extractor::route(&self.s, cmd, &self.preferred);
         self.request_from(ctx, cmd, arg, base)
     }
-    fn request_from(&mut self, _ctx: &Context, cmd: &str, arg: String, instance: String) {
+    fn request_from(&mut self, ctx: &Context, cmd: &str, arg: String, instance: String) {
         if self.pending.is_some() {
             return;
         }
@@ -639,7 +670,7 @@ impl App {
             self.candidate = None;
             self.next_servers = None;
         }
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(1);
         // The worker, pagination and retry UI share the same query, even
         // for a feed containing all subscribed channel IDs.
         let request = Arc::new((cmd.to_owned(), arg));
@@ -662,7 +693,7 @@ impl App {
             alternate,
             reply: tx,
         };
-        if let Err(error) = self.loader.send(job) {
+        if let Err(error) = job.dispatch(ctx, &mut self.loader) {
             self.pending = None;
             self.failed = true;
             self.status = error.to_string();

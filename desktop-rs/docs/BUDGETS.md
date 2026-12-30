@@ -20,7 +20,7 @@ El límite de resolución afecta a las pistas explícitas. Un manifiesto adaptat
 
 Al entrar al reproductor, todos los perfiles liberan las texturas de miniaturas. Si la portada ya estaba cargada, Potato y Normal guardan solo un color para el borde del video. La caché en disco sigue disponible. Mientras el reproductor está en primer plano se suspenden las descargas de portadas y las consultas de presión de memoria de esta caché. Volver a la búsqueda permite cargar las miniaturas visibles incluso con la reproducción en segundo plano.
 
-Nano además reduce tamaño de miniaturas, concurrencia y actividad de caché. El feed consulta como máximo 8 canales y conserva hasta 10 videos por canal (80 elementos); Potato y Normal mantienen un máximo de 32 canales (320 elementos). Las cargas de navegación se ejecutan en un único worker persistente con pila de 1 MiB, sin bloquear el hilo de interfaz ni crear un hilo nuevo por solicitud.
+Nano además reduce tamaño de miniaturas, concurrencia y actividad de caché. El feed consulta como máximo 8 canales y conserva hasta 10 videos por canal (80 elementos); Potato y Normal mantienen un máximo de 32 canales (320 elementos). El primer pedido de navegación inicia un hilo con pila de 1 MiB. Se reutiliza entre solicitudes y termina tras 5 s de inactividad en Nano o 30 s en los demás perfiles.
 
 La cola de trabajos del extractor también se reduce de 8 a 2 entradas en Nano. El cliente HTTP de miniaturas conserva como máximo una conexión inactiva en Nano y dos en los demás perfiles. El extractor mantiene hasta cuatro conexiones HTTP inactivas, con un máximo de dos por servidor, para reutilizar ambas conexiones del feed en paralelo. El feed se mezcla como modelos `StreamInfo` tipados y conserva solo una clave compacta de fecha por video; no se crea un árbol `serde_json::Value` intermedio. La vista del reproductor almacena sus acciones por cuadro en una matriz fija en la pila, sin asignar un `Vec` temporal al dibujar los controles. La caché se serializa directamente desde esos modelos.
 
@@ -32,7 +32,7 @@ La reproducción espera hasta 3 segundos de datos al recuperarse de un underrun 
 | Solicitudes en espera como máximo | 4 | 12 |
 | Imágenes decodificadas en cola | 1 | 2 |
 | Búfer comprimido reutilizable por hilo | 16 KiB | 64 KiB |
-| Inactividad para finalizar cada hilo de miniaturas | 5 s | 30 s |
+| Inactividad para finalizar los hilos de navegación y miniaturas | 5 s | 30 s |
 | Plazo para soltar texturas cuando se oculta toda la grilla | 5 s | 30 s |
 
 ## Evidencia disponible

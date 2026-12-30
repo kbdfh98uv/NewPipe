@@ -181,15 +181,16 @@ impl App {
         let id = id.clone();
         let base = np_extractor::route(&self.s, "comments", &self.preferred);
         let ctx = ctx.clone();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(1);
         self.comments.error = None;
         match std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(move || {
                 let result = np_extractor::discussion(&base, &id)
                     .map(|(page, base)| (entries(page.comments), base));
-                let _ = tx.send(result);
-                super::notify_ready(&ctx);
+                if tx.send(result).is_ok() {
+                    super::notify_ready(&ctx);
+                }
             }) {
             Ok(_) => self.comments.pending = Some(rx),
             Err(e) => self.comments.error = Some(e.to_string()),
@@ -341,15 +342,16 @@ impl App {
         {
             let base = self.comments.base.clone();
             let ctx = ui.ctx().clone();
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = mpsc::sync_channel(1);
             thread.error = None;
             match std::thread::Builder::new()
                 .stack_size(1024 * 1024)
                 .spawn(move || {
                     let result = np_extractor::discussion_replies(&base, &id, &token_value)
                         .map(|page| (entries(page.comments), token(page.continuation)));
-                    let _ = tx.send(result);
-                    super::notify_ready(&ctx);
+                    if tx.send(result).is_ok() {
+                        super::notify_ready(&ctx);
+                    }
                 }) {
                 Ok(_) => thread.pending = Some(rx),
                 Err(e) => thread.error = Some(e.to_string()),

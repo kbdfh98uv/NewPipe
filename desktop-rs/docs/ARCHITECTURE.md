@@ -32,7 +32,7 @@ El extractor utiliza solicitudes bloqueantes fuera del hilo de dibujo. El trabaj
 
 El cliente está orientado a YouTube. El modo híbrido usa datos públicos de YouTube para búsqueda y navegación y puede utilizar Invidious para resolver pistas o consultar funciones auxiliares, como comentarios y listas remotas. La lógica de selección y fallback está en el código del extractor.
 
-El archivo `extractors/youtube.js` aporta las funciones `payload` y `mapResponse`. Debe declarar `globalThis.apiVersion = 1`. El extractor lo puede cargar desde el directorio `extractors/` junto al ejecutable; si no existe una copia externa, se usa la versión embebida. El extractor comprueba si cambió el archivo al usarlo.
+El archivo `extractors/youtube.js` aporta las funciones `payload` y `mapResponse`. Debe declarar `globalThis.apiVersion = 1`. El extractor lo puede cargar desde el directorio `extractors/` junto al ejecutable; si no existe una copia externa, se usa la versión embebida. Cada operación que lo necesita lee el archivo externo para aplicar los cambios sin reiniciar.
 
 El motor QuickJS aplica límites de memoria según el tamaño de entrada y un límite de ejecución de 200 ms. Las entradas tienen límites de tamaño y el resultado se valida como JSON antes de convertirse en modelos Rust. Un script externo es código ejecutable: solo debe usarse uno cuya procedencia y contenido se hayan revisado.
 
