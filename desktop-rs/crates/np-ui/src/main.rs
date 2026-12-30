@@ -898,17 +898,19 @@ impl App {
         };
         if subs {
             let feed_limit = np_extractor::feed_limit_for_profile(self.s.nano());
-            if ui.button("Actualizar feed").clicked()
-                && let Ok(rows) = self.db.page(List::Subscriptions, 0, feed_limit + 1)
+            if ui
+                .add_enabled(self.pending.is_none(), egui::Button::new("Actualizar feed"))
+                .clicked()
             {
-                self.feed_cut = rows.len() > feed_limit;
-                let ids = rows
-                    .iter()
-                    .take(feed_limit)
-                    .filter_map(|(_, s)| s.rsplit('/').next())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.request(ui.ctx(), "feed", ids)
+                match self.db.feed_ids(feed_limit) {
+                    Ok((ids, cut)) => {
+                        self.feed_cut = cut;
+                        self.request(ui.ctx(), "feed", ids);
+                    }
+                    Err(error) => {
+                        self.status = format!("No se pudieron leer las suscripciones · {error}")
+                    }
+                }
             }
             if ui.button("Último feed").clicked() {
                 self.request(ui.ctx(), "cached-feed", String::new());
