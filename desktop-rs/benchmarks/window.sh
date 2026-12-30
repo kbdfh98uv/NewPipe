@@ -6,6 +6,8 @@ cycles=${NP_CYCLES:-30}
 [[ $cycles =~ ^[1-9][0-9]{0,3}$ ]] || exit 2
 rest=${NP_REST_EVERY:-0}
 [[ $rest =~ ^(0|[1-9][0-9]{0,3})$ ]] || exit 2
+idle=${NP_IDLE_SECONDS:-0}
+[[ $idle =~ ^(0|[1-9][0-9]{0,3})$ ]] || exit 2
 src=$(dirname "$(realpath "$0")")
 bin=$(realpath "${1:?Supply full path to a non-portable np-ui executable}")
 if [[ -e "$(dirname "$bin")/portable" ]]; then
@@ -27,19 +29,32 @@ ulimit -c 0
 args=(prlimit --data=$((640*1024*1024)))
 if [[ -n "${CORES:-}" ]]; then args+=(taskset -c "$CORES");fi
 "${args[@]}" "$bin" & p=$!
-sleep 2
-W=$(xdotool search --name VoltTube|head -1)
+W=$(timeout 20 xdotool search --sync --onlyvisible --limit 1 --name VoltTube)
 xdotool windowfocus "$W" windowsize "$W" 960 540
 sleep .5
 xdotool mousemove 773 180 click 1
 sleep 2
-test "$(ls thumbnails|wc -l)" -gt 0
+for attempt in {1..50}; do
+    if compgen -G 'thumbnails/*.npthumb' >/dev/null; then break; fi
+    sleep .1
+done
+compgen -G 'thumbnails/*.npthumb' >/dev/null || { echo 'No se cargaron las miniaturas' >&2; exit 1; }
 echo 'cycle,state,rss_kib,peak_kib,private_dirty_kib,threads,data_kib'
 sample(){
   awk -v i="$1" -v step="$2" '/^(VmRSS|VmHWM|Private_Dirty|Threads|VmData):/{v[$1]=$2}END{OFS=",";print i,step,v["VmRSS:"],v["VmHWM:"],v["Private_Dirty:"],v["Threads:"],v["VmData:"]}' /proc/$p/status /proc/$p/smaps_rollup
 }
 sample 0 search
-idle_threads=$(awk '/^Threads:/{print $2}' /proc/$p/status)
+if ((idle)); then
+    sleep 6
+    bash "$src/memory.sh" "$p" "$idle" >idle.csv
+fi
+# The navigation and thumbnail workers retire on independent idle timers.
+# Don't mistake a worker kept warm between two videos for an mpv thread.
+# The CSV still reports all threads, including both types of worker.
+non_worker_threads(){
+    ps -T -p "$p" -o comm= | awk '$1!="volt-loader" && $1!="np-thumbnail"{n++} END{print n+0}'
+}
+idle_threads=$(non_worker_threads)
 for i in $(seq 1 "$cycles"); do
     if (( i==1 ));then xdotool mousemove 222 188 click 1;else xdotool mousemove 433 230 click 1;fi
     sleep 1.5
@@ -51,13 +66,13 @@ for i in $(seq 1 "$cycles"); do
     grep -q 'libmpv.so' /proc/$p/maps
     sleep 1.5
     for j in {1..20}; do
-        if (( $(awk '/^Threads:/{print $2}' /proc/$p/status) <= idle_threads ));then break;fi
+        if (( $(non_worker_threads) <= idle_threads ));then break;fi
         sleep .35
     done
     sleep .3
     sample "$i" closed
     awk -v i="$i" '/^[[:xdigit:]]+-/{region=$6; if(region=="") region="anonymous"} /^Private_Dirty:/{dirty[region]+=$2} END {for(k in dirty) if(dirty[k]>2048) print i,k,dirty[k]}' /proc/$p/smaps >>regions.txt
-    if (( $(awk '/^Threads:/{print $2}' /proc/$p/status) > idle_threads )); then echo "Hilos activos en ciclo $i" >&2;exit 1;fi
+    if (( $(non_worker_threads) > idle_threads )); then echo "Hilos activos en ciclo $i" >&2;exit 1;fi
     if ((rest && i%rest==0)); then
         sleep 17
         sample "$i" rested >>rest.csv
