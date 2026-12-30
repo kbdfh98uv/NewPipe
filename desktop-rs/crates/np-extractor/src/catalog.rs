@@ -1,19 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Compact Invidious lists. Avoid keeping descriptions, HTML and extra
 //! thumbnails for every search result while the network response is parsed.
-use super::{ApiRequest, ChannelInfo, Page, Reply, StreamInfo, V, duration, read_body};
+use super::{ApiRequest, ChannelInfo, Page, Reply, StreamInfo, V, duration, owned_string, read_body};
 use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, SeqAccess, Visitor},
 };
 use std::fmt;
-
-fn text(v: V) -> String {
-    match v {
-        V::String(s) => s,
-        _ => String::new(),
-    }
-}
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -25,25 +18,31 @@ struct Video {
     length_seconds: V,
     published_text: V,
     published: V,
-    video_thumbnails: V,
+    #[serde(deserialize_with = "thumbnail")]
+    video_thumbnails: String,
+}
+
+// Keep the URL in the same slot as before, but drop the other sizes before
+// loading the next video instead of holding all of them for the entire page.
+fn thumbnail<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let mut sizes = V::deserialize(d)?;
+    Ok(sizes
+        .get_mut(1)
+        .and_then(|thumb| thumb.get_mut("url"))
+        .map(|url| owned_string(url.take()))
+        .unwrap_or_default())
 }
 
 impl Video {
-    fn into_stream(mut self) -> StreamInfo {
-        let thumbnail = self
-            .video_thumbnails
-            .get_mut(1)
-            .and_then(|thumb| thumb.get_mut("url"))
-            .map(|url| text(url.take()))
-            .unwrap_or_default();
+    fn into_stream(self) -> StreamInfo {
         StreamInfo {
-            id: text(self.video_id),
-            title: text(self.title),
-            author: text(self.author),
-            channel_id: text(self.author_id),
+            id: owned_string(self.video_id),
+            title: owned_string(self.title),
+            author: owned_string(self.author),
+            channel_id: owned_string(self.author_id),
             duration: duration(&self.length_seconds),
-            detail: text(self.published_text),
-            thumbnail,
+            detail: owned_string(self.published_text),
+            thumbnail: self.video_thumbnails,
             ..Default::default()
         }
     }
@@ -130,8 +129,8 @@ pub(super) fn page(req: ApiRequest, cmd: &str, arg: &str) -> Result<Page, String
             let channel: Channel<60> = read_body(req, 4 << 20)?;
             Ok(Page::Channel(ChannelInfo {
                 id: arg.into(),
-                name: text(channel.author),
-                description: text(channel.description),
+                name: owned_string(channel.author),
+                description: owned_string(channel.description),
                 videos: streams(rows(channel.error, channel.videos)?),
             }))
         }
@@ -142,8 +141,9 @@ pub(super) fn page(req: ApiRequest, cmd: &str, arg: &str) -> Result<Page, String
 // Published timestamps are needed only by the cross-channel feed merger.
 pub(super) fn feed(req: ApiRequest) -> Reply {
     let channel: Channel<{ super::FEED_ROWS }> = read_body(req, 4 << 20)?;
-    let mut items = Vec::new();
-    for mut row in rows(channel.error, channel.videos)? {
+    let videos = rows(channel.error, channel.videos)?;
+    let mut items = Vec::with_capacity(videos.len());
+    for mut row in videos {
         let published = row.published.take();
         let mut item = serde_json::to_value(row.into_stream()).map_err(|e| e.to_string())?;
         item["published"] = published;

@@ -14,6 +14,12 @@ use std::{
 fn string(v: &V) -> String {
     v.as_str().unwrap_or_default().into()
 }
+fn owned_string(v: V) -> String {
+    match v {
+        V::String(s) => s,
+        _ => String::new(),
+    }
+}
 fn title(v: &V) -> String {
     if let Some(s) = v["simpleText"].as_str() {
         return s.into();
@@ -25,15 +31,23 @@ fn title(v: &V) -> String {
         .filter_map(|r| r["text"].as_str())
         .collect()
 }
+fn thumbnail_index(images: &[V]) -> Option<usize> {
+    images
+        .iter()
+        .enumerate()
+        .filter_map(|(i, image)| {
+            let width = image["width"].as_u64()?;
+            (width >= 320).then_some((width, i))
+        })
+        .min()
+        .map(|(_, i)| i)
+        .or_else(|| images.len().checked_sub(1))
+}
+
 fn thumb(v: &V) -> String {
     v["thumbnail"]["thumbnails"]
         .as_array()
-        .and_then(|a| {
-            a.iter()
-                .filter(|t| t["width"].as_u64().is_some_and(|w| w >= 320))
-                .min_by_key(|t| t["width"].as_u64())
-                .or_else(|| a.last())
-        })
+        .and_then(|images| images.get(thumbnail_index(images)?))
         .map(|t| string(&t["url"]))
         .unwrap_or_default()
 }

@@ -2,7 +2,7 @@
 //! Walk the changing YouTube container hierarchy without retaining every node.
 //! At most one renderer is decoded at a time. The remaining input is still
 //! consumed and checked for JSON syntax after the page fills up.
-use super::{V, thumb, title};
+use super::{V, owned_string, thumbnail_index};
 use np_core::StreamInfo;
 use serde::{
     Deserialize, Deserializer,
@@ -49,7 +49,7 @@ impl<'de, const LIMIT: usize> Visitor<'de> for &mut Rows<LIMIT> {
         while self.0.len() < LIMIT {
             match map.next_key::<Key>()? {
                 Some(Key::Video) => {
-                    if let Some(row) = video(map.next_value()?) {
+                    if let Some(row) = map.next_value::<Option<Renderer>>()?.and_then(video) {
                         self.0.push(row);
                     }
                 }
@@ -84,13 +84,58 @@ impl<'de, const LIMIT: usize> Visitor<'de> for &mut Rows<LIMIT> {
     }
 }
 
-fn video(mut r: V) -> Option<StreamInfo> {
-    let V::String(id) = r.get_mut("videoId")?.take() else {
+// Let serde skip menus, overlays, tracking data and navigation actions at the
+// source. The visible text fields vary between simpleText and multiple runs.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Renderer {
+    video_id: V,
+    title: V,
+    thumbnail: V,
+    owner_text: V,
+    long_byline_text: V,
+    short_byline_text: V,
+    short_view_count_text: V,
+    published_time_text: V,
+    length_text: V,
+}
+
+fn text(mut field: V) -> String {
+    if let Some(V::String(s)) = field.get_mut("simpleText").map(V::take) {
+        return s;
+    }
+    let mut result = String::new();
+    if let Some(runs) = field.get_mut("runs").and_then(V::as_array_mut) {
+        for run in runs {
+            if let Some(V::String(part)) = run.get_mut("text").map(V::take) {
+                if result.is_empty() {
+                    result = part;
+                } else {
+                    result.push_str(&part);
+                }
+            }
+        }
+    }
+    result
+}
+
+fn video(mut r: Renderer) -> Option<StreamInfo> {
+    let V::String(id) = r.video_id else {
         return None;
     };
-    let bylines = [&r["ownerText"], &r["longBylineText"], &r["shortBylineText"]];
-    let mut detail = title(&r["shortViewCountText"]);
-    let date = title(&r["publishedTimeText"]);
+    let thumbnail = r
+        .thumbnail
+        .get_mut("thumbnails")
+        .and_then(V::as_array_mut)
+        .and_then(|images| {
+            let index = thumbnail_index(images)?;
+            images.get_mut(index)?.get_mut("url")
+        })
+        .map(|url| owned_string(url.take()))
+        .unwrap_or_default();
+    let bylines = [r.owner_text, r.long_byline_text, r.short_byline_text];
+    let mut detail = text(r.short_view_count_text);
+    let date = text(r.published_time_text);
     if detail.is_empty() {
         detail = date;
     } else if !date.is_empty() {
@@ -100,8 +145,8 @@ fn video(mut r: V) -> Option<StreamInfo> {
     }
     Some(StreamInfo {
         id,
-        title: title(&r["title"]),
-        thumbnail: thumb(&r),
+        title: text(r.title),
+        thumbnail,
         channel_id: bylines
             .iter()
             .find_map(|k| k["runs"][0]["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())
@@ -109,10 +154,10 @@ fn video(mut r: V) -> Option<StreamInfo> {
             .into(),
         author: bylines
             .into_iter()
-            .map(title)
+            .map(text)
             .find(|s| !s.is_empty())
             .unwrap_or_default(),
-        duration: title(&r["lengthText"]),
+        duration: text(r.length_text),
         detail,
         ..Default::default()
     })
