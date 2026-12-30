@@ -23,7 +23,7 @@ fn field<'a>(bytes: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
 }
 // Borrow both tags from one bounded decode. Avoid allocating a Vec per
 // format, including for video-only streams with unrelated metadata.
-fn tags(input: &str, raw: &mut [u8; 3072]) -> Option<(Option<AudioRole>, Option<String>)> {
+fn tags<'a>(input: &str, raw: &'a mut [u8; 3072]) -> Option<(Option<AudioRole>, Option<&'a str>)> {
     if input.len() > 4096 {
         return None;
     }
@@ -56,7 +56,7 @@ fn tags(input: &str, raw: &mut [u8; 3072]) -> Option<(Option<AudioRole>, Option<
                     _ => None,
                 }
             }
-            "lang" if language.is_none() => language = Some(value.chars().take(70).collect()),
+            "lang" if language.is_none() => language = Some(value),
             _ => (),
         }
         if role.is_some() && language.is_some() {
@@ -68,16 +68,19 @@ fn tags(input: &str, raw: &mut [u8; 3072]) -> Option<(Option<AudioRole>, Option<
 
 pub fn metadata(format: &Value) -> (String, AudioRole) {
     let meta = &format["audioTrack"];
-    let (tag_role, lang) = format["xtags"]
-        .as_str()
-        .and_then(|input| tags(input, &mut [0; 3072]))
-        .unwrap_or_default();
+    let mut raw;
+    let (tag_role, lang) = if let Some(input) = format["xtags"].as_str() {
+        raw = [0; 3072];
+        tags(input, &mut raw).unwrap_or_default()
+    } else {
+        (None, None)
+    };
     let label = meta["displayName"]
         .as_str()
         .or_else(|| meta["id"].as_str())
         .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(70).collect())
         .or(lang)
+        .map(|s| s.chars().take(70).collect())
         .unwrap_or_default();
     (label, tag_role.unwrap_or_else(|| fallback_role(meta)))
 }

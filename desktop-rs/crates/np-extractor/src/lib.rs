@@ -905,22 +905,22 @@ fn api_request(
     arg: &str,
     page: u32,
 ) -> Result<ApiRequest, String> {
-    let root = format!("{}/api/v1", base.trim_end_matches('/'));
+    let root = base.trim_end_matches('/');
     let id = arg
         .bytes()
         .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c));
     let req = match cmd {
         "search" => a
-            .get(format!("{root}/search"))
+            .get(format!("{root}/api/v1/search"))
             .query("type", "video")
             .query("q", arg)
             .query("page", page.to_string()),
         "playlist" if id => a
-            .get(format!("{root}/playlists/{arg}"))
+            .get(format!("{root}/api/v1/playlists/{arg}"))
             .query("page", page.to_string()),
-        "comments" if id => a.get(format!("{root}/comments/{arg}")),
-        "channel" if id => a.get(format!("{root}/channels/{arg}")),
-        "info" if id => a.get(format!("{root}/videos/{arg}")),
+        "comments" if id => a.get(format!("{root}/api/v1/comments/{arg}")),
+        "channel" if id => a.get(format!("{root}/api/v1/channels/{arg}")),
+        "info" if id => a.get(format!("{root}/api/v1/videos/{arg}")),
         _ => return Err("Comando o ID no válido".into()),
     };
     Ok(req)
@@ -1206,7 +1206,7 @@ fn try_servers<T>(
     bases: &str,
     mut request: impl FnMut(&str) -> Result<T, String>,
 ) -> Result<T, String> {
-    let mut errors = Vec::with_capacity(3);
+    let mut errors = Vec::new();
     for url in bases.split(',').map(str::trim).take(3) {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err("URL de instancia no válida".into());
@@ -1273,17 +1273,11 @@ fn feed_order() {
 impl Pool {
     pub fn feed(&self, ids: &str) -> Reply {
         let mut channels: Vec<Vec<V>> = Vec::new();
-        let ids: Vec<_> = ids
-            .lines()
-            .filter(|s| !s.is_empty())
-            .take(FEED_LIMIT)
-            .collect();
-        for pair in ids.chunks(2) {
-            let jobs: Vec<_> = pair
-                .iter()
-                .filter_map(|s| self.submit("feed-channel".into(), s.to_string()).ok())
-                .collect();
-            for job in jobs {
+        let mut ids = ids.lines().filter(|s| !s.is_empty()).take(FEED_LIMIT);
+        let submit = |id: &str| self.submit("feed-channel".into(), id.to_owned()).ok();
+        while let Some(first) = ids.next() {
+            let jobs = [submit(first), ids.next().and_then(submit)];
+            for job in jobs.into_iter().flatten() {
                 if let Ok(Ok(V::Array(rows))) = job.recv() {
                     channels.push(rows);
                 }
