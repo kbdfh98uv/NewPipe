@@ -377,8 +377,9 @@ impl App {
                     }
                     let thumb = Rect::from_min_size(r.min, vec2(144., 81.));
                     let p = ui.painter();
-                    p.rect_filled(thumb, 10, Color32::from_gray(38));
-                    self.cache.show(ui, &item.thumbnail, thumb);
+                    if ui.is_rect_visible(thumb) && !self.cache.show(ui, &item.thumbnail, thumb) {
+                        p.rect_filled(thumb, 10, Color32::from_gray(38));
+                    }
                     if !item.duration.is_empty() {
                         let g = p.layout_no_wrap(item.duration.clone(), bold(11.), Color32::WHITE);
                         let pos = thumb.max - g.size() - vec2(8., 6.);
@@ -403,6 +404,9 @@ impl App {
                         2,
                     );
                     for (y, text) in [(42., &item.author), (60., &item.detail)] {
+                        if text.is_empty() {
+                            continue;
+                        }
                         label(
                             p,
                             title.translate(vec2(0., y)),

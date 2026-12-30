@@ -496,7 +496,9 @@ impl App {
                         for i in row * cols..((row + 1) * cols).min(TOPICS.len()) {
                             let (rect, res) = ui
                                 .allocate_exact_size(vec2(w, (w * 0.48).min(176.)), Sense::click());
-                            poster(ui.painter(), rect, i, res.hovered() || res.has_focus());
+                            if ui.is_rect_visible(rect) {
+                                poster(ui.painter(), rect, i, res.hovered() || res.has_focus());
+                            }
                             if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 self.topic(ui.ctx(), i)
                             }
@@ -579,10 +581,11 @@ impl App {
                             .interact(r, id, Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand);
                         let p = ui.painter();
-                        p.rect_filled(r, 11, TILE);
-                        play(p, r.center(), 13., MUTED);
-                        self.cache.show(ui, &item.thumbnail, r);
-                        if !item.duration.is_empty() {
+                        if ui.is_rect_visible(r) && !self.cache.show(ui, &item.thumbnail, r) {
+                            p.rect_filled(r, 11, TILE);
+                            play(p, r.center(), 13., MUTED);
+                        }
+                        if !item.duration.is_empty() && r.bottom() >= ui.clip_rect().top() {
                             let g =
                                 p.layout_no_wrap(item.duration.clone(), bold(12.), Color32::WHITE);
                             let pos = r.max - g.size() - vec2(13., 10.);

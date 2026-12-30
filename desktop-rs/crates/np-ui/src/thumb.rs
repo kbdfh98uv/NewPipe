@@ -575,7 +575,9 @@ impl Cache {
                 }
             }
         }
-        self.drain(ctx);
+        if !self.pending.is_empty() {
+            self.drain(ctx);
+        }
     }
     pub fn disk_bytes(&self) -> Option<u64> {
         self.disk.get()?.try_lock().ok().map(|v| *v)
@@ -602,10 +604,12 @@ impl Cache {
                 ticket.store(true, Ordering::Relaxed);
             }
         }
-        self.textures
-            .entries
-            .retain(|url, _| Some(url.as_ref()) == cover);
-        self.bytes = self.textures.entries.values().map(|t| t.bytes).sum();
+        if let Some(cover) = cover {
+            self.textures.entries.retain(|url, _| url.as_ref() == cover);
+            self.bytes = self.textures.entries.values().map(|t| t.bytes).sum();
+        } else {
+            self.trim_to(0);
+        }
     }
     pub fn finish_frame(&mut self) {
         // Do not pin TLS state in sleeping workers when leaving the grid.
@@ -677,9 +681,9 @@ impl Cache {
     pub fn accent(&self, url: &str) -> Option<Color32> {
         self.textures.entries.get(url).map(|item| item.accent)
     }
-    pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) {
-        if !ui.is_rect_visible(rect) || self.cap == 0 || !supported_thumbnail_url(url) {
-            return;
+    pub fn show(&mut self, ui: &Ui, url: &str, rect: eframe::egui::Rect) -> bool {
+        if self.cap == 0 || !supported_thumbnail_url(url) {
+            return false;
         }
         // Reserve visible tiles in display order. When a page is larger
         // than the pressure budget, loading every hit would evict its peers
@@ -687,7 +691,7 @@ impl Cache {
         if self.pressure.limit.is_some()
             && self.pressure.requested + self.pressure.tile_bytes > self.budget()
         {
-            return;
+            return false;
         }
         self.pressure.requested += self.pressure.tile_bytes;
         if let Some(item) = self.textures.get(url) {
@@ -696,11 +700,13 @@ impl Cache {
                 eframe::egui::pos2(0.5, 0.5),
                 eframe::egui::vec2((1. / ratio).min(1.), ratio.min(1.)),
             );
-            eframe::egui::Image::new((item.texture.id(), rect.size()))
-                .uv(uv)
-                .corner_radius(11)
-                .paint_at(ui, rect);
-        } else if let Some((_, visible)) = self.pending.get_mut(url) {
+            ui.painter().add(
+                eframe::egui::epaint::RectShape::filled(rect, 11, Color32::WHITE)
+                    .with_texture(item.texture.id(), uv),
+            );
+            return true;
+        }
+        if let Some((_, visible)) = self.pending.get_mut(url) {
             *visible = true;
         } else if !self.saturated && !self.is_failed(url) {
             let ticket = Arc::new(AtomicBool::new(false));
@@ -718,22 +724,23 @@ impl Cache {
                 self.saturated = true;
             }
         }
+        false
     }
 
     fn remember_failure(&mut self, url: Arc<str>) {
         let now = Instant::now();
-        self.failed.retain(|_, expires| *expires > now);
-        self.failed_order
-            .retain(|key| self.failed.contains_key(key));
-
+        // Equal TTLs keep the queue ordered by expiration, including refreshes.
         if self.failed.remove(&url).is_some() {
             self.failed_order.retain(|key| key != &url);
-        } else if self.failed.len() >= MAX_FAILED_URLS {
-            while let Some(oldest) = self.failed_order.pop_front() {
-                if self.failed.remove(&oldest).is_some() {
-                    break;
-                }
+        }
+        while let Some(key) = self.failed_order.front() {
+            if self.failed.len() < MAX_FAILED_URLS
+                && self.failed.get(key).is_some_and(|expires| *expires > now)
+            {
+                break;
             }
+            self.failed.remove(key);
+            self.failed_order.pop_front();
         }
 
         self.failed.insert(url.clone(), now + FAILURE_TTL);
