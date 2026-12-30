@@ -12,6 +12,9 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
+mod workers;
+use workers::Workers;
+
 type Item = (Arc<str>, Option<ColorImage>);
 struct Thumbnail {
     texture: TextureHandle,
@@ -61,7 +64,6 @@ type Session = Arc<LazyLock<ureq::Agent>>;
 struct Request {
     url: Arc<str>,
     cancel: Arc<AtomicBool>,
-    session: Session,
 }
 
 // A visible batch shares connections. Disk hits never initialize the client.
@@ -77,8 +79,8 @@ fn session() -> Session {
 }
 
 pub struct Cache {
-    tx: mpsc::SyncSender<Request>,
-    session: Option<Session>,
+    tx: mpsc::SyncSender<Item>,
+    workers: Arc<Workers>,
     rx: mpsc::Receiver<Item>,
     saturated: bool,
     pending: HashMap<Arc<str>, (Arc<AtomicBool>, bool)>,
@@ -448,11 +450,18 @@ fn download(
     }
     Some(())
 }
+impl Drop for Cache {
+    fn drop(&mut self) {
+        for (ticket, _) in self.pending.values() {
+            ticket.store(true, Ordering::Relaxed);
+        }
+        self.workers.close();
+    }
+}
+
 impl Cache {
     pub fn new(ctx: Context, s: &np_core::Settings) -> std::io::Result<Self> {
-        let (tx, q) = mpsc::sync_channel::<Request>(if s.nano() { 4 } else { 12 });
-        let (out, rx) = mpsc::sync_channel(if s.nano() { 1 } else { 2 });
-        let q = Arc::new(Mutex::new(q));
+        let (tx, rx) = mpsc::sync_channel(if s.nano() { 1 } else { 2 });
         let size = if s.nano() {
             dimensions(s.textures_mib).min((160, 90))
         } else {
@@ -460,81 +469,13 @@ impl Cache {
         };
         let disk = u64::from(s.disk_mib.min(100)) << 20;
         let lock = Arc::new(OnceLock::new());
-        let workers = if s.nano() { 1 } else { 2 };
-        for _ in 0..workers {
-            let (ctx, q, out, lock) = (ctx.clone(), q.clone(), out.clone(), lock.clone());
-            let worker = std::thread::Builder::new()
-                .name("np-thumbnail".into())
-                .stack_size(768 * 1024)
-                .spawn(move || {
-                    // Both workers share the initial scan. Never block the first UI frame.
-                    let usage = lock.get_or_init(|| {
-                        if disk > 0 {
-                            let _ = fs::create_dir_all(DIR);
-                        }
-                        Mutex::new(initial_usage(disk))
-                    });
-                    let mut scratch = Vec::new();
-                    let reuse_limit = if workers == 1 { 16 * 1024 } else { 64 * 1024 };
-                    loop {
-                        let msg = match q.lock() {
-                            Ok(r) => r.recv(),
-                            Err(_) => return,
-                        };
-                        let Ok(Request {
-                            url,
-                            cancel,
-                            session: a,
-                        }) = msg
-                        else {
-                            return;
-                        };
-                        let (image, save) =
-                            match load(&a, &url, usage, disk, size, &cancel, &mut scratch) {
-                                Some((image, path)) if !cancel.load(Ordering::Relaxed) => {
-                                    (Some(image), path)
-                                }
-                                _ => (None, None),
-                            };
-                        // Display a verified thumbnail before a slow write or eviction scan.
-                        // If the UI queue is full, use that time to persist it instead.
-                        let deferred = match out.try_send((url, image)) {
-                            Ok(()) => {
-                                ctx.request_repaint();
-                                None
-                            }
-                            Err(mpsc::TrySendError::Full(item)) => Some(item),
-                            Err(mpsc::TrySendError::Disconnected(_)) => return,
-                        };
-                        if let Some(path) = save
-                            && !cancel.load(Ordering::Relaxed)
-                        {
-                            store(Path::new(&path), &scratch, usage, disk);
-                        }
-                        // Release large responses before a potentially blocking send.
-                        if scratch.capacity() > reuse_limit {
-                            scratch = Vec::new();
-                        } else {
-                            scratch.clear();
-                        }
-                        if let Some(item) = deferred {
-                            if out.send(item).is_err() {
-                                return;
-                            }
-                            ctx.request_repaint();
-                        }
-                    }
-                });
-
-            if let Err(error) = worker {
-                drop(tx);
-                drop(rx);
-                return Err(error);
-            }
+        let workers = Workers::new(size, disk, s.nano());
+        if Path::new(DIR).is_dir() {
+            workers.submit(&ctx, &tx, &lock, None)?;
         }
         Ok(Self {
             tx,
-            session: None,
+            workers,
             rx,
             bytes: 0,
             saturated: false,
@@ -613,11 +554,6 @@ impl Cache {
         }
     }
     pub fn finish_frame(&mut self) {
-        // Do not pin TLS state in sleeping workers when leaving the grid.
-        // In-flight requests hold their own reference until they finish.
-        if self.pressure.requested == 0 {
-            self.session = None;
-        }
         for (cancel, visible) in self.pending.values_mut() {
             if !*visible {
                 cancel.store(true, Ordering::Relaxed);
@@ -734,14 +670,14 @@ impl Cache {
             let request = Request {
                 url: url.clone(),
                 cancel: ticket.clone(),
-                session: self.session.get_or_insert_with(session).clone(),
             };
-            if self.tx.try_send(request).is_ok() {
-                self.pending.insert(url, (ticket, true));
-            } else {
-                // A worker completion wakes egui, including for cancelled jobs.
-                // Until then there is no room to enqueue another visible tile.
-                self.saturated = true;
+            match self.workers.submit(ui.ctx(), &self.tx, &self.disk, Some(request)) {
+                Ok(true) => {
+                    self.pending.insert(url, (ticket, true));
+                }
+                // Worker completions wake egui, including for cancelled jobs.
+                Ok(false) => self.saturated = true,
+                Err(_) => self.remember_failure(url),
             }
         }
         false
@@ -786,7 +722,7 @@ fn texture_eviction() {
     let (out, rx) = mpsc::sync_channel(2);
     let mut c = Cache {
         tx,
-        session: None,
+        workers: Default::default(),
         rx,
         saturated: false,
         bytes: 0,
@@ -833,7 +769,7 @@ fn failed_urls_expire_and_can_be_retried() {
     let (_, rx) = mpsc::sync_channel(1);
     let mut cache = Cache {
         tx,
-        session: None,
+        workers: Default::default(),
         rx,
         saturated: false,
         pending: Default::default(),
@@ -859,7 +795,7 @@ fn failed_url_cooldown_is_active() {
     let (_, rx) = mpsc::sync_channel(1);
     let mut cache = Cache {
         tx,
-        session: None,
+        workers: Default::default(),
         rx,
         saturated: false,
         pending: Default::default(),
@@ -884,7 +820,7 @@ fn failed_thumbnail_cache_evicts_the_oldest_entry() {
     let (_, rx) = mpsc::sync_channel(1);
     let mut cache = Cache {
         tx,
-        session: None,
+        workers: Default::default(),
         rx,
         saturated: false,
         pending: Default::default(),
@@ -913,7 +849,7 @@ fn repeated_thumbnail_failure_refreshes_without_duplicates() {
     let (_, rx) = mpsc::sync_channel(1);
     let mut cache = Cache {
         tx,
-        session: None,
+        workers: Default::default(),
         rx,
         saturated: false,
         pending: Default::default(),
