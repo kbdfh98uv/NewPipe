@@ -55,6 +55,19 @@ fn queue_action(actions: &mut [Option<Action>; ACTION_CAPACITY], len: &mut usize
     }
 }
 
+#[test]
+fn simultaneous_inputs_stay_within_the_action_buffer() {
+    let mut actions = [None; ACTION_CAPACITY];
+    let mut used = 0;
+    queue_action(&mut actions, &mut used, Action::Pause);
+    for _ in 0..ACTION_CAPACITY {
+        queue_action(&mut actions, &mut used, Action::VolumeBy(5));
+    }
+    assert_eq!(used, actions.len());
+    assert!(matches!(actions[0], Some(Action::Pause)));
+    assert!(matches!(actions[used - 1], Some(Action::VolumeBy(5))));
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct State {
     /// `None` until mpv reports it for the current file.
