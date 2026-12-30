@@ -107,6 +107,22 @@ awk -f benchmarks/budget.awk window.csv
 
 La segunda orden devuelve 0 bajo el objetivo, 1 al alcanzarlo o superarlo y 2 ante una serie incompleta o incorrecta. Para medir en Windows, benchmarks/memory.ps1 incluye PeakWorkingSet64 acumulado desde el arranque. No comparar el total con la memoria privada de Task Manager. El ensayo de componentes sin ventana tampoco mide el reproductor.
 
-En Linux, la interfaz Nano da 15 segundos de margen tras cerrar el cliente. Si no arrancó otro vídeo, suelta la referencia al módulo dinámico y pide a glibc que devuelva páginas libres. La caché de EGL se conserva. Solo se programa una reactivación al vencer el plazo, sin mantener un temporizador periódico. No se intenta descargar bibliotecas requeridas por un cliente activo.
+En Linux, la interfaz da 5 segundos de margen en Nano y 30 segundos en los demás perfiles tras cerrar el cliente. Si no arrancó otro vídeo, suelta la referencia al módulo dinámico y pide a glibc que devuelva páginas libres. La caché de EGL se conserva. Solo se programa una reactivación al vencer el plazo, sin mantener un temporizador periódico. No se intenta descargar bibliotecas requeridas por un cliente activo.
 
-Para probar también la liberación y la reapertura en Linux, añadir NP_REST_EVERY=3 a la orden de window.sh. Después de cada tercer cierre el ensayo deja pasar 17 segundos, añade una muestra a rest.csv en el directorio temporal y verifica que libmpv ya no figure en los mapas del proceso. Las demás muestras siguen en el CSV principal, con la misma comprobación de colores al reproducir.
+Para probar también la liberación y la reapertura en Linux con Nano, añadir NP_REST_EVERY=3 a la orden de window.sh. Después de cada tercer cierre el ensayo deja pasar 17 segundos, añade una muestra a rest.csv en el directorio temporal y verifica que libmpv ya no figure en los mapas del proceso. Las demás muestras siguen en el CSV principal, con la misma comprobación de colores al reproducir.
+
+
+## Límites de la revisión posterior a bd519ec
+
+| Recurso | Nano | Potato y Normal |
+|---|---:|---:|
+| Hilos de miniaturas activos como máximo | 1 | 2 |
+| Solicitudes en espera como máximo | 4 | 12 |
+| Imágenes decodificadas en cola | 1 | 2 |
+| Búfer comprimido reutilizable por hilo | 16 KiB | 64 KiB |
+| Inactividad para finalizar cada hilo de miniaturas | 5 s | 30 s |
+| Plazo para soltar texturas cuando se oculta toda la grilla | 5 s | 30 s |
+
+Al abrir el reproductor, Nano puede descartar de inmediato las portadas cargadas y conservar solo el color de la iluminación ambiental. Las operaciones de red o disco que siguen en curso pueden retrasar la salida de los hilos.
+
+Estos valores configuran límites internos. Las mediciones anteriores corresponden a otras revisiones. Queda pendiente medir el consumo total de esta versión en Linux y Windows.
