@@ -5,7 +5,7 @@ use super::{
 };
 use eframe::egui::*;
 use serde_json::Value;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 const DIM: Color32 = Color32::from_gray(170);
 
 #[derive(Default)]
@@ -18,7 +18,7 @@ pub(super) struct Related {
 
 struct Entry {
     channel: String,
-    token: String,
+    token: Continuation,
     author: String,
     text: String,
     preview_end: Option<usize>,
@@ -36,27 +36,45 @@ pub(super) struct Discussion {
     pub open: bool,
     entries: Vec<Entry>,
     error: Option<String>,
-    pending: Option<PageRx>,
+    pending: Option<DiscussionRx>,
     base: String,
     thread: Thread,
     loaded: bool,
 }
-type PageRx = mpsc::Receiver<Result<(Vec<Entry>, String), String>>;
+type DiscussionRx = mpsc::Receiver<Result<(Vec<Entry>, String), String>>;
+type Continuation = Option<Arc<str>>;
+type PageRx = mpsc::Receiver<Result<(Vec<Entry>, Continuation), String>>;
 #[derive(Default)]
 struct Thread {
     index: Option<usize>,
     rows: Vec<Entry>,
     pending: Option<PageRx>,
-    next: String,
+    next: Continuation,
     error: Option<String>,
     visible: bool,
 }
-fn token(v: &mut Value) -> String {
-    match v.get_mut("continuation").map(Value::take) {
-        Some(Value::String(t)) if t.len() <= 16384 => t,
-        _ => String::new(),
+fn token(value: Value) -> Continuation {
+    match value {
+        Value::String(t) if !t.is_empty() && t.len() <= 16384 => Some(t.into()),
+        _ => None,
     }
 }
+
+// Keep the deserializer's allocation for short fields. Drop oversized tails
+// without ever cutting UTF-8 in the middle of a character.
+fn short_text(value: Value, limit: usize, fallback: &str) -> String {
+    let Value::String(mut text) = value else {
+        return fallback.into();
+    };
+    if text.len() > limit
+        && let Some((end, _)) = text.char_indices().nth(limit)
+    {
+        text.truncate(end);
+        text.shrink_to_fit();
+    }
+    text
+}
+
 fn parse(v: &Value) -> Result<Vec<Entry>, String> {
     let page = serde_json::from_value::<np_extractor::DiscussionPage>(v.clone())
         .map_err(|e| e.to_string())?;
@@ -95,21 +113,9 @@ fn entries(items: Vec<np_extractor::CommentFields>) -> Vec<Entry> {
                     Value::String(id) => id,
                     _ => String::new(),
                 },
-                token: token(&mut x.replies),
-                author: x
-                    .author
-                    .as_str()
-                    .unwrap_or("Usuario")
-                    .chars()
-                    .take(80)
-                    .collect(),
-                date: x
-                    .published_text
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(64)
-                    .collect(),
+                token: x.replies.get_mut("continuation").and_then(|v| token(v.take())),
+                author: short_text(x.author, 80, "Usuario"),
+                date: short_text(x.published_text, 64, ""),
                 preview_end: text.char_indices().nth(240).map(|v| v.0),
                 links: timestamps(&text),
                 layout: None,
@@ -200,11 +206,7 @@ impl App {
         if let Some(rx) = &thread.pending {
             match rx.try_recv() {
                 Ok(Ok((rows, next))) => {
-                    thread.next = if next == thread.next {
-                        String::new()
-                    } else {
-                        next
-                    };
+                    thread.next = if next == thread.next { None } else { next };
                     thread.rows = rows;
                     thread.pending = None;
                 }
@@ -239,9 +241,9 @@ impl App {
                     }
                     let block = ui.push_id(i, |ui| {
                         comment(ui, entry, &mut action);
-                        if entry.replies > 0 || !entry.token.is_empty() {
+                        if entry.replies > 0 || entry.token.is_some() {
                             ui.indent("thread", |ui| {
-                                if entry.token.is_empty() {
+                                if entry.token.is_none() {
                                     ui.small(format!(
                                         "{} respuestas · el servidor no envió el hilo",
                                         entry.replies
@@ -266,7 +268,7 @@ impl App {
                                             next: entry.token.clone(),
                                             ..Default::default()
                                         };
-                                        load = Some(entry.token.clone());
+                                        load = thread.next.clone();
                                     }
                                 }
                                 if open {
@@ -278,11 +280,11 @@ impl App {
                                     } else if let Some(e) = &thread.error {
                                         ui.weak(e);
                                         if ui.button("Reintentar").clicked() {
-                                            load = Some(thread.next.clone());
+                                            load = thread.next.clone();
                                         }
-                                    } else if !thread.next.is_empty() {
+                                    } else if thread.next.is_some() {
                                         if ui.link("Página siguiente").clicked() {
-                                            load = Some(thread.next.clone());
+                                            load = thread.next.clone();
                                         }
                                     } else if thread.rows.is_empty() {
                                         ui.weak("Sin respuestas disponibles");
@@ -308,11 +310,7 @@ impl App {
                 .spawn(move || {
                     let result =
                         np_extractor::discussion_replies(&base, &id, &token_value).map(|page| {
-                            let next = match page.continuation {
-                                Value::String(t) if t.len() <= 16384 => t,
-                                _ => String::new(),
-                            };
-                            (entries(page.comments), next)
+                            (entries(page.comments), token(page.continuation))
                         });
                     let _ = tx.send(result);
                     ctx.request_repaint();
