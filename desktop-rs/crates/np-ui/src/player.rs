@@ -560,7 +560,7 @@ impl App {
                         (Key::ArrowUp, Action::VolumeBy(5)),
                     ] {
                         if i.key_pressed(key) {
-                            actions.push(action);
+                            queue_action(&mut actions, &mut action_count, action);
                         }
                     }
                 }
