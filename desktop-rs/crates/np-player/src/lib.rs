@@ -607,17 +607,24 @@ fn nano_limits_survive_player_options() {
     s.preset("nano");
     let opts = options(&s);
     for (key, value) in [
-        ("demuxer-max-bytes", "4MiB"),
+        ("demuxer-max-bytes", "8MiB"),
         ("demuxer-max-back-bytes", "1MiB"),
+        ("cache-pause-wait", "3"),
+        ("stream-buffer-size", "128KiB"),
         ("hwdec-extra-frames", "2"),
         ("vd-lavc-threads", "1"),
     ] {
-        assert!(opts.contains(&(key, value.into())));
+        assert_eq!(
+            opts.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.as_str()),
+            Some(value),
+            "{key}"
+        );
     }
-    assert!(
-        opts.iter()
-            .any(|(k, v)| *k == "vd-lavc-threads" && matches!(v.as_str(), "1" | "2"))
-    );
+    // Older saved profiles used a smaller read-ahead limit.
+    s.ahead_mib = 4;
+    assert!(options(&s).contains(&("demuxer-max-bytes", "8MiB".into())));
 }
 
 #[test]
