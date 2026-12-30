@@ -323,10 +323,8 @@ impl App {
     }
     #[cfg(feature = "mpv")]
     fn end_session(&mut self) {
-        // Terminate mpv before destroying its native parent. Keep the queue,
-        // visible discussion and session-wide preferences available for replay.
-        self.player = None;
-        self.surface = None;
+        // Free the per-video allocations before the player's final heap trim.
+        // Preserve the queue and any discussion that is still visible.
         self.player_snapshot = None;
         self.player_poll_at = None;
         self.buffering_since = None;
@@ -339,6 +337,9 @@ impl App {
         if !self.comments.open {
             self.comments = Default::default();
         }
+        // Destroy the mpv client before releasing its native parent.
+        self.player = None;
+        self.surface = None;
     }
     #[cfg(feature = "mpv")]
     fn events(&mut self, ctx: &Context) {
