@@ -229,7 +229,12 @@ fn reduced_jpeg_keeps_colors_and_aspect() {
         [320, 180]
     );
 }
+#[cfg(test)]
 fn decode(bytes: &[u8], size: (u32, u32)) -> Option<ColorImage> {
+    decode_visible(bytes, size, &AtomicBool::new(false))
+}
+
+fn decode_visible(bytes: &[u8], size: (u32, u32), cancel: &AtomicBool) -> Option<ColorImage> {
     let reduced = bytes
         .starts_with(&[0xff, 0xd8])
         .then(|| reduced_jpeg(bytes, size))
@@ -248,15 +253,20 @@ fn decode(bytes: &[u8], size: (u32, u32)) -> Option<ColorImage> {
 
         reader.decode().ok()?
     };
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     // Leave small images at native resolution. glow already scales them
     // when painting. Do not materialize a second RGBA buffer for opaque RGB.
     let fitted = if image.width() > size.0 || image.height() > size.1 {
-        image.thumbnail(size.0, size.1)
+        let small = image.thumbnail(size.0, size.1);
+        drop(image);
+        small
     } else {
         image
     };
     let dims = [fitted.width() as usize, fitted.height() as usize];
-    if dims.contains(&0) {
+    if dims.contains(&0) || cancel.load(Ordering::Relaxed) {
         return None;
     }
     Some(match fitted {
@@ -285,7 +295,8 @@ fn cached(
     bytes: &mut Vec<u8>,
 ) -> Option<ColorImage> {
     let file = fs::File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
+    let meta = file.metadata().ok()?;
+    let length = meta.len();
     if length > MAX_THUMB_BYTES as u64 {
         drop(file);
         discard_cache(path, lock);
@@ -308,13 +319,23 @@ fn cached(
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    if let Some(image) = decode(bytes, size) {
-        let _ = file.set_modified(SystemTime::now());
+    if let Some(image) = decode_visible(bytes, size, cancel) {
+        // Keep disk recency without writing metadata each time the user scrolls back.
+        if meta
+            .modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_none_or(|age| age >= Duration::from_secs(60))
+        {
+            let _ = file.set_modified(SystemTime::now());
+        }
         return Some(image);
     }
 
-    // A corrupt or unsupported cache entry must not poison this URL forever.
-    discard_cache(path, lock);
+    // A cancelled conversion says nothing about the integrity of the file.
+    if !cancel.load(Ordering::Relaxed) {
+        discard_cache(path, lock);
+    }
     None
 }
 
@@ -365,6 +386,18 @@ fn load(
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
+    download(a, url, cancel, bytes)?;
+    let image = decode_visible(bytes, size, cancel)?;
+    Some((image, path))
+}
+
+// Return the HTTP connection and release the body before decoding pixels.
+fn download(
+    a: &ureq::Agent,
+    url: &str,
+    cancel: &AtomicBool,
+    bytes: &mut Vec<u8>,
+) -> Option<()> {
     let mut response = a.get(url).call().ok()?;
     bytes.clear();
     if let Some(len) = response.body().content_length() {
@@ -392,15 +425,13 @@ fn load(
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let image = decode(bytes, size)?;
-
-    Some((image, path))
+    Some(())
 }
 impl Cache {
     pub fn new(ctx: Context, s: &np_core::Settings) -> std::io::Result<Self> {
         let (tx, q) =
             mpsc::sync_channel::<(Arc<str>, Arc<AtomicBool>)>(if s.nano() { 4 } else { 12 });
-        let (out, rx) = mpsc::sync_channel(2);
+        let (out, rx) = mpsc::sync_channel(if s.nano() { 1 } else { 2 });
         let q = Arc::new(Mutex::new(q));
         let size = if s.nano() {
             dimensions(s.textures_mib).min((160, 90))
@@ -434,6 +465,7 @@ impl Cache {
                         Mutex::new(initial_usage(disk))
                     });
                     let mut scratch = Vec::new();
+                    let reuse_limit = if workers == 1 { 16 * 1024 } else { 64 * 1024 };
                     loop {
                         let msg = match q.lock() {
                             Ok(r) => r.recv(),
@@ -463,7 +495,7 @@ impl Cache {
                             store(Path::new(&path), &scratch, usage, disk);
                         }
                         // Release large responses before a potentially blocking send.
-                        if scratch.capacity() > 64 * 1024 {
+                        if scratch.capacity() > reuse_limit {
                             scratch = Vec::new();
                         } else {
                             scratch.clear();
