@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Compact Invidious lists. Avoid keeping descriptions, HTML and extra
 //! thumbnails for every search result while the network response is parsed.
-use super::{ApiRequest, ChannelInfo, Page, Reply, StreamInfo, V, duration, owned_string, read_body};
+use super::{ApiRequest, ChannelInfo, FeedRow, FeedRows, Page, StreamInfo, V, duration, owned_string, read_body};
 use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, SeqAccess, Visitor},
@@ -139,15 +139,24 @@ pub(super) fn page(req: ApiRequest, cmd: &str, arg: &str) -> Result<Page, String
 }
 
 // Published timestamps are needed only by the cross-channel feed merger.
-pub(super) fn feed(req: ApiRequest) -> Reply {
-    let channel: Channel<{ super::FEED_ROWS }> = read_body(req, 4 << 20)?;
-    let videos = rows(channel.error, channel.videos)?;
-    let mut items = Vec::with_capacity(videos.len());
-    for mut row in videos {
-        let published = row.published.take();
-        let mut item = serde_json::to_value(row.into_stream()).map_err(|e| e.to_string())?;
-        item["published"] = published;
-        items.push(item);
+pub(super) fn feed(req: ApiRequest) -> FeedRows {
+    // The feed never displays the full channel description or profile.
+    #[derive(Deserialize)]
+    struct Latest {
+        #[serde(default)]
+        error: V,
+        #[serde(rename = "latestVideos")]
+        videos: Option<Videos<{ super::FEED_ROWS }>>,
     }
-    Ok(V::Array(items))
+    let channel: Latest = read_body(req, 4 << 20)?;
+    Ok(rows(channel.error, channel.videos)?
+        .into_iter()
+        .map(|mut row| {
+            let published = Some(row.published.take());
+            FeedRow {
+                stream: row.into_stream(),
+                published,
+            }
+        })
+        .collect())
 }
