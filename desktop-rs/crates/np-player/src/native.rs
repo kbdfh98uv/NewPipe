@@ -53,14 +53,14 @@ struct Event {
 type Observe = unsafe extern "C" fn(Handle, u64, *const c_char, i32) -> i32;
 type WaitEvent = unsafe extern "C" fn(Handle, f64) -> *const Event;
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Output {
     window: Option<u64>,
     audio_only: bool,
     nano: bool,
     ahead: u8,
     back: u8,
-    compact_video: bool,
+    decoder_limit: Option<u8>,
 }
 
 impl Output {
@@ -74,9 +74,24 @@ impl Output {
             nano,
             ahead,
             back,
-            compact_video: nano && !s.audio_only && s.height <= 360,
+            decoder_limit: decoder_limit(s),
         }
     }
+}
+
+#[test]
+fn reuse_respects_decoder_policy_across_quality_changes() {
+    let mut s = Settings::default();
+    let low = Output::new(None, &s);
+    s.height = 720;
+    let high = Output::new(None, &s);
+    assert_ne!(low, high);
+    s.height = 1080;
+    assert_eq!(Output::new(None, &s), high);
+    s.preset("nano");
+    let compact = Output::new(None, &s);
+    s.height = 480;
+    assert_ne!(Output::new(None, &s), compact);
 }
 
 pub struct Player {
@@ -98,6 +113,7 @@ pub struct Player {
     tracks_changed: std::cell::Cell<bool>,
     decoder_changed: std::cell::Cell<bool>,
     audio_role: std::cell::Cell<AudioRole>,
+    manual_audio: bool,
     output: Output,
     url: Arc<str>,
     wake: Option<Box<Box<dyn Fn() + Send + Sync>>>,
@@ -174,6 +190,17 @@ fn c_string<'a>(s: &str, buf: &'a mut [u8]) -> Result<Cow<'a, CStr>, String> {
         .map(Cow::Borrowed)
         .map_err(err)
 }
+
+#[test]
+fn option_buffers_reuse_storage_and_reject_embedded_nuls() {
+    let mut buf = [0; 5];
+    assert_eq!(c_string("long", &mut buf).unwrap().as_ref(), c"long");
+    assert_eq!(c_string("v", &mut buf).unwrap().as_ref(), c"v");
+    assert_eq!(c_string("extra", &mut buf).unwrap().as_ref(), c"extra");
+    assert!(c_string("a\0b", &mut buf).is_err());
+    assert!(c_string("long\0url", &mut buf).is_err());
+}
+
 impl Player {
     /// Release the loader cache only. Active clients always hold their own Arc.
     /// Never unload the EGL dispatcher or run library destructors under the lock.
@@ -259,6 +286,7 @@ impl Player {
                 tracks_changed: std::cell::Cell::new(true),
                 decoder_changed: std::cell::Cell::new(true),
                 audio_role: std::cell::Cell::new(pair.role),
+                manual_audio: pair.manual_audio,
                 output: Output::new(wid, s),
                 url: pair.primary.url.clone(),
                 wake: None,
@@ -342,6 +370,11 @@ impl Player {
             CStr::from_bytes_with_nul(path.as_bytes()).map_err(err)
         }
 
+        // Explicit provider choices take precedence over automatic title
+        // detection, including across reconnects and resolution changes.
+        if self.manual_audio {
+            return Ok(());
+        }
         let count = self
             .read_text(c"track-list/count", |s| {
                 s.to_str().ok()?.parse::<usize>().ok()
@@ -588,6 +621,7 @@ impl Player {
         self.loaded.set(false);
         self.subtitle_result.set(None);
         self.audio_role.set(pair.role);
+        self.manual_audio = pair.manual_audio;
         Ok(())
     }
     fn set_start(&self, pos: f64) -> Result<(), String> {

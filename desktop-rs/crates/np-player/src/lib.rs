@@ -10,6 +10,8 @@ pub struct Selection<'a> {
     primary: &'a Track,
     audio: Option<&'a Track>,
     role: AudioRole,
+    #[cfg(feature = "mpv")]
+    manual_audio: bool,
 }
 impl<'a> Selection<'a> {
     pub fn urls(self) -> (&'a str, Option<&'a str>) {
@@ -77,12 +79,7 @@ fn choose<'a>(
         |v: &Track| v.mime.contains("mp4a") || v.mime.contains("opus") || v.mime.contains("vorbis");
     let visible = |v: &Track| height.is_none_or(|h| v.height == h);
     let (role, audio) = if let Some(a) = chosen {
-        let role = if a.role == AudioRole::Original {
-            AudioRole::Original
-        } else {
-            AudioRole::Unknown
-        };
-        (role, Some(a))
+        (a.role, Some(a))
     } else {
         // Determine eligibility and bitrate in one pass. A visible original
         // video also rules out an untagged audio track seen earlier.
@@ -115,6 +112,8 @@ fn choose<'a>(
             primary: a,
             audio: None,
             role,
+            #[cfg(feature = "mpv")]
+            manual_audio: chosen.is_some(),
         });
     }
     let has = |c: &str| s.hardware.iter().any(|x| x == c);
@@ -142,6 +141,9 @@ fn choose<'a>(
             let h = m.contains("avc") || m.contains("h264");
             let vp = m.contains("vp9") || m.contains("vp09");
             (
+                // If separate audio is missing, prefer a playable combined
+                // stream over a higher-ranked but silent adaptive video.
+                audio.is_some() || muxed(x),
                 !nano || x.fps <= 30,
                 av,
                 h && h264_hw || vp && vp9_hw,
@@ -156,6 +158,8 @@ fn choose<'a>(
             primary: v,
             role,
             audio: if muxed(v) { None } else { audio },
+            #[cfg(feature = "mpv")]
+            manual_audio: chosen.is_some(),
         });
     }
     if !original
@@ -166,6 +170,8 @@ fn choose<'a>(
             primary: x,
             audio: None,
             role: x.role,
+            #[cfg(feature = "mpv")]
+            manual_audio: false,
         });
     }
     Err(format!(
@@ -258,6 +264,20 @@ fn demux_limits(s: &Settings) -> (u8, u8) {
     }
 }
 
+// Player reuse must preserve the software decoder policy. Crossing 480p in
+// the standard profile switches between a thread limit and mpv auto mode.
+fn decoder_limit(s: &Settings) -> Option<u8> {
+    if s.audio_only {
+        None
+    } else if s.nano() && s.height <= 360 {
+        Some(1)
+    } else if s.nano() || s.height <= 480 {
+        Some(2)
+    } else {
+        None
+    }
+}
+
 // The native path borrows literals and audio URLs through mpv_initialize.
 fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
     let nano = s.nano();
@@ -309,15 +329,9 @@ fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
         opts.push(("hwdec-extra-frames", "2".into()));
         opts.push(("swapchain-depth", "1".into()));
     }
-    if nano && !s.audio_only && s.height <= 360 {
-        opts.push(("vd-lavc-threads", "1".into()));
-    } else if !s.audio_only && (nano || s.height <= 480) {
-        opts.push((
-            "vd-lavc-threads",
-            std::thread::available_parallelism()
-                .map_or("1", |n| if n.get() > 1 { "2" } else { "1" })
-                .into(),
-        ));
+    if let Some(limit) = decoder_limit(s) {
+        let dual = limit > 1 && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+        opts.push(("vd-lavc-threads", if dual { "2" } else { "1" }.into()));
     }
     opts
 }
@@ -549,9 +563,42 @@ fn original_beats_dub_and_combined_video() {
     ];
     let mut s = Settings::default();
     assert_eq!(select(&t, &s).unwrap(), ("video", Some("original")));
+    let manual = select_manual(&t, &s, None, Some(0)).unwrap();
+    assert_eq!(manual.urls(), ("video", Some("dub")));
+    assert_eq!(manual.role, AudioRole::Alternate);
+    #[cfg(feature = "mpv")]
+    assert!(manual.manual_audio);
+    assert_eq!(select(&t, &s).unwrap(), ("video", Some("original")));
     s.audio_only = true;
+    assert_eq!(
+        select_manual(&t, &s, None, Some(0)).unwrap().urls(),
+        ("dub", None)
+    );
     assert_eq!(select(&t, &s).unwrap(), ("original", None));
     assert!(select(&t[..1], &s).is_err());
+}
+#[test]
+fn combined_video_wins_when_no_separate_audio_is_available() {
+    let track = |url: &str, mime: &str, height| Track {
+        url: url.into(),
+        mime: mime.into(),
+        height,
+        bitrate: 1,
+        fps: 30,
+        label: String::new(),
+        role: AudioRole::Unknown,
+    };
+    let tracks = [
+        track("silent", "video/mp4; codecs=avc1", 480),
+        track("combined", "video/mp4; codecs=avc1,mp4a", 360),
+        track("audio", "audio/webm; codecs=opus", 0),
+    ];
+    let settings = Settings::default();
+    assert_eq!(select(&tracks[..2], &settings).unwrap(), ("combined", None));
+    assert_eq!(
+        select(&tracks, &settings).unwrap(),
+        ("silent", Some("audio"))
+    );
 }
 #[cfg(feature = "mpv")]
 #[test]
