@@ -65,13 +65,16 @@ struct Output {
 
 impl Output {
     fn new(window: Option<u64>, s: &Settings) -> Self {
+        // Different saved limits may yield the same effective mpv buffers.
+        let (ahead, back) = demux_limits(s);
+        let nano = s.nano();
         Self {
             window,
             audio_only: s.audio_only,
-            nano: s.nano(),
-            ahead: s.ahead_mib,
-            back: s.back_mib,
-            compact_video: s.nano() && !s.audio_only && s.height <= 360,
+            nano,
+            ahead,
+            back,
+            compact_video: nano && !s.audio_only && s.height <= 360,
         }
     }
 }
@@ -322,10 +325,27 @@ impl Player {
     fn select_original(&self) -> Result<(), String> {
         use std::fmt::Write;
 
+        fn field<'a>(path: &'a mut String, prefix: usize, key: &str) -> Result<&'a CStr, String> {
+            path.truncate(prefix);
+            path.push_str(key);
+            path.push('\0');
+            CStr::from_bytes_with_nul(path.as_bytes()).map_err(err)
+        }
+
         let count = self
-            .property_cstr(c"track-list/count")
-            .and_then(|s| s.parse::<usize>().ok())
+            .read_text(c"track-list/count", |s| {
+                s.to_str().ok()?.parse::<usize>().ok()
+            })
+            .flatten()
             .unwrap_or(0);
+        // With one confirmed original track there is no alternative to select.
+        if count == 0
+            || (count == 1
+                && self.audio_role.get() == AudioRole::Original
+                && self.flag(c"track-list/0/selected") == Some(true))
+        {
+            return Ok(());
+        }
         let mut total = 0;
         let mut dubbed = false;
         let mut path = String::with_capacity(32);
@@ -333,28 +353,42 @@ impl Player {
             path.clear();
             write!(path, "track-list/{i}/").map_err(err)?;
             let prefix = path.len();
-            let mut get = |key: &str| {
-                path.truncate(prefix);
-                path.push_str(key);
-                self.property(&path)
-            };
-            if get("type").as_deref() != Some("audio") {
+            let kind = field(&mut path, prefix, "type")?;
+            if self.read_text(kind, |t| t == c"audio") != Some(true) {
                 continue;
             }
             total += 1;
-            let mut title = get("title").unwrap_or_default();
-            title.make_ascii_lowercase();
-            if title.contains("dubbed") || title.contains("doblado") {
+            let title = field(&mut path, prefix, "title")?;
+            let role = self.read_text(title, |title| {
+                let title = title.to_string_lossy();
+                let contains = |word: &[u8]| {
+                    title
+                        .as_bytes()
+                        .windows(word.len())
+                        .any(|part| part.eq_ignore_ascii_case(word))
+                };
+                if contains(b"dubbed") || contains(b"doblado") {
+                    AudioRole::Alternate
+                } else if title
+                    .split(|c: char| !c.is_alphabetic())
+                    .any(|s| s.eq_ignore_ascii_case("original"))
+                {
+                    AudioRole::Original
+                } else {
+                    AudioRole::Unknown
+                }
+            });
+            if role == Some(AudioRole::Alternate) {
                 dubbed = true;
                 continue;
             }
-            if (get("original").as_deref() == Some("yes")
-                || title
-                    .split(|c: char| !c.is_alphabetic())
-                    .any(|s| s == "original"))
-                && let Some(id) = get("id")
+            if role == Some(AudioRole::Original)
+                || self.flag(field(&mut path, prefix, "original")?) == Some(true)
             {
-                if get("selected").as_deref() != Some("yes") {
+                if self.flag(field(&mut path, prefix, "selected")?) != Some(true) {
+                    let Some(id) = self.property_cstr(field(&mut path, prefix, "id")?) else {
+                        continue;
+                    };
                     self.command(&["set", "aid", &id])?;
                 }
                 self.audio_role.set(AudioRole::Original);
@@ -450,12 +484,17 @@ impl Player {
         self.property_cstr(&c_string(name, &mut buf).ok()?)
     }
     pub fn property_cstr(&self, name: &CStr) -> Option<String> {
+        self.read_text(name, |s| s.to_string_lossy().into_owned())
+    }
+    // A borrowed mpv value can be compared or parsed before mpv_free. The
+    // callback cannot return a reference into the temporary allocation.
+    fn read_text<T>(&self, name: &CStr, read: impl FnOnce(&CStr) -> T) -> Option<T> {
         unsafe {
             let value = (self.get_property_string)(self.h, name.as_ptr());
             if value.is_null() {
                 return None;
             }
-            let result = CStr::from_ptr(value).to_string_lossy().into_owned();
+            let result = read(CStr::from_ptr(value));
             (self.free)(value.cast());
             Some(result)
         }
@@ -477,15 +516,9 @@ impl Player {
     }
     pub fn position(&self) -> Option<f64> {
         // A stale time-pos must never be saved against a newly requested URL.
-        let path = unsafe { (self.get_property_string)(self.h, c"path".as_ptr()) };
-        if path.is_null() {
-            self.path_matches.set(false);
-            return None;
-        }
-        // SAFETY: libmpv owns the returned NUL-terminated string until mpv_free.
-        let current = unsafe { CStr::from_ptr(path) }.to_bytes();
-        let matches = current == self.url.as_bytes();
-        unsafe { (self.free)(path.cast()) };
+        let matches = self
+            .read_text(c"path", |path| path.to_bytes() == self.url.as_bytes())
+            .unwrap_or(false);
         self.path_matches.set(matches);
         if matches { self.time_position() } else { None }
     }
@@ -525,7 +558,8 @@ impl Player {
     ) -> Result<(), String> {
         let url = pair.primary.url.as_ref();
         let audio = pair.audio.map(|a| a.url.as_ref());
-        if self.output != Output::new(wid, s) || !self.can_reuse(url) {
+        let same_primary = Arc::ptr_eq(&self.url, &pair.primary.url);
+        if self.output != Output::new(wid, s) || (!same_primary && !self.can_reuse(url)) {
             return Err("Cambió la configuración de salida".into());
         }
         self.command(&[
@@ -533,19 +567,28 @@ impl Player {
             "audio-files",
             &audio.map(audio_path).unwrap_or_default(),
         ])?;
-        self.command(&["set", "start", &seconds.to_string()])?;
+        self.set_start(seconds)?;
         self.command(&["set", "pause", if paused { "yes" } else { "no" }])?;
         self.command(&["set", "aid", "auto"])?;
         self.command(&["set", "vid", if s.audio_only { "no" } else { "auto" }])?;
         self.command(&["loadfile", url, "replace"])?;
-        self.url = pair.primary.url.clone();
+        if !same_primary {
+            self.url = pair.primary.url.clone();
+        }
         self.loaded.set(false);
         self.subtitle_result.set(None);
         self.audio_role.set(pair.role);
         Ok(())
     }
+    fn set_start(&self, pos: f64) -> Result<(), String> {
+        if pos == 0. {
+            self.command(&["set", "start", "0"])
+        } else {
+            self.command(&["set", "start", &pos.to_string()])
+        }
+    }
     pub fn resume(&self, pos: f64) -> Result<(), String> {
-        self.command(&["set", "start", &pos.to_string()])?;
+        self.set_start(pos)?;
         self.command(&["loadfile", &self.url, "replace"])
     }
     pub fn has_wakeup(&self) -> bool {
@@ -648,19 +691,29 @@ impl Player {
         }
     }
     pub fn wait(&self) -> Result<(), String> {
+        use std::time::{Duration, Instant};
+
         let mut retry = Retry::default();
+        let mut next_sample = Instant::now() + Duration::from_secs(1);
         loop {
-            if let Some(pos) = self.position() {
-                retry.position = pos
-            }
-            match self.event(1.)? {
+            // CLI only needs a checkpoint for reconnecting. Event bursts from
+            // the decoder should not trigger a synchronous path read each time.
+            let timeout = next_sample.saturating_duration_since(Instant::now());
+            match self.event(timeout.as_secs_f64())? {
                 Some(Outcome::Ended | Outcome::Closed) => return Ok(()),
                 Some(Outcome::Failed(code)) => {
                     let Some(delay) = retry.delay(code) else {
                         return check(code);
                     };
                     std::thread::sleep(delay);
-                    self.resume(retry.position)?
+                    self.resume(retry.position)?;
+                    next_sample = Instant::now() + Duration::from_secs(1);
+                }
+                None if Instant::now() >= next_sample => {
+                    if let Some(pos) = self.tick_position() {
+                        retry.position = pos;
+                    }
+                    next_sample = Instant::now() + Duration::from_secs(1);
                 }
                 None => (),
             }

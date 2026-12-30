@@ -231,12 +231,20 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-// The native path borrows literals and audio URLs through mpv_initialize.
-fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
+fn demux_limits(s: &Settings) -> (u8, u8) {
     // Audio playback in Nano keeps over a minute of typical 128 kbit/s
     // audio available within a 2 MiB ceiling. Leave other profiles unchanged.
+    if s.nano() && s.audio_only {
+        (2, s.back_mib.min(1))
+    } else {
+        (s.ahead_mib.clamp(s.min_ahead(), 24), s.back_mib.min(8))
+    }
+}
+
+// The native path borrows literals and audio URLs through mpv_initialize.
+fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
     let nano = s.nano();
-    let lean_audio = nano && s.audio_only;
+    let (ahead, back) = demux_limits(s);
     let mut opts: Vec<(&'static str, Cow<'a, str>)> = Vec::with_capacity(32);
     opts.extend([
         ("hwdec", Cow::Borrowed("auto-safe")),
@@ -251,22 +259,8 @@ fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
             "force-window",
             if s.audio_only { "no" } else { "yes" }.into(),
         ),
-        (
-            "demuxer-max-bytes",
-            format!(
-                "{}MiB",
-                if lean_audio {
-                    2
-                } else {
-                    s.ahead_mib.clamp(s.min_ahead(), 24)
-                }
-            )
-            .into(),
-        ),
-        (
-            "demuxer-max-back-bytes",
-            format!("{}MiB", s.back_mib.min(if lean_audio { 1 } else { 8 })).into(),
-        ),
+        ("demuxer-max-bytes", format!("{ahead}MiB").into()),
+        ("demuxer-max-back-bytes", format!("{back}MiB").into()),
         ("vid", if s.audio_only { "no" } else { "auto" }.into()),
         ("ytdl", "no".into()),
         ("load-scripts", "no".into()),
