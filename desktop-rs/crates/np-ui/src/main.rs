@@ -1225,7 +1225,9 @@ impl eframe::App for App {
         if !matches!(self.tab, 1 | 2) {
             self.visible_pages = [None, None];
         }
-        self.cache.finish_frame();
+        if self.cache.finish_frame() {
+            ctx.request_repaint();
+        }
         self.cache.reclaim_hidden(&ctx, self.s.nano());
         #[cfg(all(feature = "mpv", target_os = "linux"))]
         {

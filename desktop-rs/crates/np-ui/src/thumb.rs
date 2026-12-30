@@ -511,10 +511,11 @@ impl Cache {
             self.pressure.limit = np_core::Settings::pressure_budget();
             let budget = self.budget();
             self.trim_to(budget);
-            if budget == 0 {
+            if budget == 0 && !self.pending.is_empty() {
                 for (ticket, _) in self.pending.values() {
                     ticket.store(true, Ordering::Relaxed);
                 }
+                self.discard_cancelled();
             }
         }
         if !self.pending.is_empty() {
@@ -546,6 +547,8 @@ impl Cache {
                 ticket.store(true, Ordering::Relaxed);
             }
         }
+        // A successful transition changes views in this same frame.
+        self.discard_cancelled();
         if let Some(cover) = cover {
             self.textures.entries.retain(|url, _| url.as_ref() == cover);
             self.bytes = self.textures.entries.values().map(|t| t.bytes).sum();
@@ -553,14 +556,30 @@ impl Cache {
             self.trim_to(0);
         }
     }
-    pub fn finish_frame(&mut self) {
+    /// True if visible tiles could not be scheduled but capacity just opened.
+    pub fn finish_frame(&mut self) -> bool {
+        let mut cancelled = false;
         for (cancel, visible) in self.pending.values_mut() {
-            if !*visible {
+            if !*visible && !cancel.load(Ordering::Relaxed) {
                 cancel.store(true, Ordering::Relaxed);
+                cancelled = true;
             }
             *visible = false;
         }
+        if cancelled {
+            return self.discard_cancelled();
+        }
+        false
     }
+
+    fn discard_cancelled(&mut self) -> bool {
+        let before = self.pending.len();
+        self.workers.discard_cancelled(|url| {
+            self.pending.remove(url);
+        });
+        self.pending.len() < before && std::mem::take(&mut self.saturated)
+    }
+
     // Give brief tab changes a grace period. Only schedule a wakeup while
     // there is something to free, never a repeating cleanup task.
     pub fn reclaim_hidden(&mut self, ctx: &Context, nano: bool) {

@@ -91,6 +91,21 @@ impl Workers {
         None
     }
 
+    // The UI discards only jobs that have not been claimed by a worker.
+    // Claimed jobs still use their cancellation ticket and send completion.
+    pub(super) fn discard_cancelled(&self, mut discarded: impl FnMut(&str)) {
+        if let Ok(mut state) = self.state.lock() {
+            state.jobs.retain(|job| {
+                if job.cancel.load(Ordering::Relaxed) {
+                    discarded(&job.url);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
     pub(super) fn close(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.closed = true;
