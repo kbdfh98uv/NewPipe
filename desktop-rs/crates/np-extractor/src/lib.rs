@@ -916,8 +916,8 @@ fn feed_rows(base: &str, id: &str) -> FeedRows {
 }
 type Reply = Result<V, String>;
 enum Job {
-    Query(String, String, mpsc::Sender<Reply>),
-    Feed(String, mpsc::Sender<FeedRows>),
+    Query(String, String, mpsc::SyncSender<Reply>),
+    Feed(String, mpsc::SyncSender<FeedRows>),
 }
 pub struct Pool {
     tx: mpsc::SyncSender<Job>,
@@ -968,7 +968,7 @@ impl Pool {
         Ok(Self { tx, feed_limit })
     }
     pub fn submit(&self, cmd: String, arg: String) -> Result<mpsc::Receiver<Reply>, String> {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(1);
         self.tx
             .try_send(Job::Query(cmd, arg, tx))
             .map_err(|e| e.to_string())?;
@@ -1481,7 +1481,7 @@ impl Pool {
         let mut channels = Vec::with_capacity(self.feed_limit);
         let mut ids = ids.lines().filter(|s| !s.is_empty()).take(self.feed_limit);
         let submit = |id: &str| {
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = mpsc::sync_channel(1);
             self.tx.try_send(Job::Feed(id.to_owned(), tx)).ok()?;
             Some(rx)
         };
