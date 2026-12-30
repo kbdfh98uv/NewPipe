@@ -385,22 +385,31 @@ fn migrate(c: &mut Connection) -> Result<()> {
     Ok(())
 }
 pub fn save_feed(value: &str) -> Result<()> {
-    let c = Connection::open("feed-cache.sqlite")?;
-    c.execute_batch("PRAGMA cache_size=-256;CREATE TABLE IF NOT EXISTS cached(id INTEGER PRIMARY KEY,data TEXT)")?;
-    c.execute(
+    let mut c = Connection::open("feed-cache.sqlite")?;
+    c.execute_batch("PRAGMA cache_size=-256;PRAGMA trusted_schema=OFF")?;
+    let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    t.execute_batch("CREATE TABLE IF NOT EXISTS cached(id INTEGER PRIMARY KEY,data TEXT)")?;
+    t.execute(
         "INSERT INTO cached VALUES(1,?1) ON CONFLICT(id) DO UPDATE
          SET data=excluded.data WHERE cached.data IS NOT excluded.data",
         [value],
     )?;
+    t.commit()?;
     Ok(())
 }
-pub fn load_feed() -> Result<String> {
-    let c = Connection::open_with_flags(
-        "feed-cache.sqlite",
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+
+/// Parse the cached feed directly from SQLite's text buffer. The read lock
+/// lasts for the callback, so defer network and UI work until it returns.
+pub fn with_feed<T>(read: impl FnOnce(&str) -> Result<T>) -> Result<T> {
+    let c = Connection::open_with_flags("feed-cache.sqlite", OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     c.execute_batch("PRAGMA cache_size=-256;PRAGMA trusted_schema=OFF")?;
-    Ok(c.query_row("SELECT data FROM cached WHERE id=1", [], |r| r.get(0))?)
+    c.query_row_and_then("SELECT data FROM cached WHERE id=1", [], |row| {
+        read(row.get_ref(0)?.as_str()?)
+    })
+}
+
+pub fn load_feed() -> Result<String> {
+    with_feed(|data| Ok(data.to_owned()))
 }
 impl Db {
     pub fn progress(&self, url: &str, ms: Option<i64>) -> Result<i64> {
