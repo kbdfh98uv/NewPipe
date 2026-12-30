@@ -294,10 +294,14 @@ pub fn import(zip: &Path, path: &Path) -> Result<()> {
     let mut src = Connection::open(tmp.path()).map_err(|_| BackupError::Corrupt)?;
     backup_connection(&src).map_err(|_| BackupError::Corrupt)?;
     migrate(&mut src)?;
+    // Build the desktop indexes on the disposable database. A schema
+    // conflict must fail before the destination is opened or replaced.
+    let t = src.transaction()?;
+    ensure_desktop_indexes(&t)?;
+    t.commit()?;
     let mut dst = Connection::open(path)?;
     backup_connection(&dst)?;
-    copy_snapshot(&src, &mut dst)?;
-    ensure_desktop_indexes(&dst)
+    copy_snapshot(&src, &mut dst)
 }
 pub fn export(path: &Path, out: &Path) -> Result<()> {
     // Avoid copying and compressing an entire database for an existing path.
@@ -342,6 +346,25 @@ fn export_never_overwrites_an_existing_backup() -> Result<()> {
 
     assert!(export(&database, &backup).is_err());
     assert_eq!(std::fs::read(&backup)?, b"keep this file");
+    Ok(())
+}
+
+#[test]
+fn failed_index_setup_preserves_the_live_library() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.db");
+    let backup = dir.path().join("backup.zip");
+    let target = dir.path().join("target.db");
+    {
+        let c = Connection::open(&source)?;
+        c.execute_batch(include_str!("v9.sql"))?;
+        c.execute_batch("CREATE TABLE np_desktop_history_order(id INTEGER PRIMARY KEY)")?;
+    }
+    export(&source, &backup)?;
+    let mut db = Db::open(&target)?;
+    db.subscribe("Keep", "keep", "")?;
+    assert!(import(&backup, &target).is_err());
+    assert!(db.subscribed("keep")?);
     Ok(())
 }
 
@@ -433,8 +456,14 @@ fn migrate(c: &mut Connection) -> Result<()> {
     t.commit()?;
     Ok(())
 }
+const FEED_CACHE: &str = "feed-cache.sqlite";
+
 pub fn save_feed(value: &str) -> Result<()> {
-    let mut c = Connection::open("feed-cache.sqlite")?;
+    save_feed_at(Path::new(FEED_CACHE), value)
+}
+
+fn save_feed_at(path: &Path, value: &str) -> Result<()> {
+    let mut c = Connection::open(path)?;
     c.execute_batch("PRAGMA cache_size=-256;PRAGMA trusted_schema=OFF")?;
     let t = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     t.execute_batch("CREATE TABLE IF NOT EXISTS cached(id INTEGER PRIMARY KEY,data TEXT)")?;
@@ -450,7 +479,11 @@ pub fn save_feed(value: &str) -> Result<()> {
 /// Parse the cached feed directly from SQLite's text buffer. The read lock
 /// lasts for the callback, so defer network and UI work until it returns.
 pub fn with_feed<T>(read: impl FnOnce(&str) -> Result<T>) -> Result<T> {
-    let c = Connection::open_with_flags("feed-cache.sqlite", OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    with_feed_at(Path::new(FEED_CACHE), read)
+}
+
+fn with_feed_at<T>(path: &Path, read: impl FnOnce(&str) -> Result<T>) -> Result<T> {
+    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     c.execute_batch("PRAGMA cache_size=-256;PRAGMA trusted_schema=OFF")?;
     c.query_row_and_then("SELECT data FROM cached WHERE id=1", [], |row| {
         read(row.get_ref(0)?.as_str()?)
@@ -488,6 +521,77 @@ fn bounded_subscription_pages() -> Result<()> {
     let last = db.page(List::Subscriptions, 32, 32)?;
     assert_eq!((first.len(), last.len()), (32, 8));
     assert_eq!([first, last].concat(), db.list(List::Subscriptions)?);
+    Ok(())
+}
+
+#[test]
+fn feed_ids_keep_page_order_null_urls_and_exact_limits() -> Result<()> {
+    let db = Db::open(Path::new(":memory:"))?;
+    assert_eq!(db.feed_ids(0)?, (String::new(), false));
+    db.connection.execute_batch(
+        "INSERT INTO subscriptions(service_id,url,name,notification_mode) VALUES
+         (0,'https://www.youtube.com/channel/z','B',0),
+         (1,'skip','A',0),
+         (0,NULL,'A',0),
+         (0,'https://www.youtube.com/channel/a','B',0),
+         (0,'bare','C',0),
+         (0,'trailing/','D',0)",
+    )?;
+    assert_eq!(db.feed_ids(0)?, (String::new(), true));
+    assert_eq!(db.feed_ids(3)?, ("\nz\na".into(), true));
+    assert_eq!(db.feed_ids(5)?, ("\nz\na\nbare\n".into(), false));
+    assert_eq!(db.feed_ids(8)?, db.feed_ids(5)?);
+    Ok(())
+}
+
+#[test]
+fn duplicate_subscriptions_and_replays_keep_existing_ids() -> Result<()> {
+    let mut db = Db::open(Path::new(":memory:"))?;
+    db.subscribe("Rust", "channel", "Group")?;
+    db.record("One", "watch", None)?;
+    let revision = db.list_revision();
+    db.progress("watch", Some(123))?;
+    let changes = db.connection.total_changes();
+    db.subscribe("Changed", "channel", "Group")?;
+    assert_eq!(db.connection.total_changes(), changes);
+    assert_eq!(db.list_revision(), revision);
+    db.subscribe("Changed", "channel", "Other")?;
+    assert_eq!(db.list(List::Groups)?.len(), 2);
+    assert_ne!(db.list_revision(), revision);
+    db.record("Other title", "watch", None)?;
+    assert_eq!(db.progress("watch", None)?, 123);
+    let plays: i64 =
+        db.connection
+            .query_row("SELECT sum(repeat_count) FROM stream_history", [], |r| {
+                r.get(0)
+            })?;
+    assert_eq!(plays, 2);
+    for table in ["streams", "subscriptions"] {
+        let sequence: i64 = db.connection.query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name=?1",
+            [table],
+            |r| r.get(0),
+        )?;
+        assert_eq!(sequence, 1, "{table}");
+    }
+    Ok(())
+}
+
+#[test]
+fn feed_cache_skips_unchanged_data_and_releases_the_reader_on_error() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cache.db");
+    save_feed_at(&path, "[1]")?;
+    let observer = Connection::open(&path)?;
+    let version = || observer.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0));
+    let before = version()?;
+    save_feed_at(&path, "[1]")?;
+    assert_eq!(version()?, before);
+    assert!(with_feed_at(&path, |_| Err::<(), _>("stop".into())).is_err());
+    save_feed_at(&path, "[2]")?;
+    assert_ne!(version()?, before);
+    let parsed = with_feed_at(&path, |s| Ok(serde_json::from_str::<[i64; 1]>(s)?))?;
+    assert_eq!(parsed, [2]);
     Ok(())
 }
 
