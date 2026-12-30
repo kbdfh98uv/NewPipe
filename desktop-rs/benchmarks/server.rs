@@ -2,6 +2,7 @@
 // Local-only offline fixtures for the Linux interactive benchmark.
 use std::{
     fs,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{Read, Write},
     net::TcpListener,
     sync::Arc,
@@ -10,7 +11,30 @@ use std::{
 fn main() -> std::io::Result<()> {
     let server = TcpListener::bind("127.0.0.1:0")?;
     let base = format!("http://{}", server.local_addr()?);
-    let cards:Vec<_>=(0..8).map(|i|format!(r#"{{"title":"Prueba {i}","author":"Banco local","videoId":"id{i}","lengthSeconds":3,"videoThumbnails":[{{}},{{"url":"{base}/card.jpg?img={i}"}}]}}"#)).collect();
+    let count = match std::env::var("NP_CARDS").as_deref() {
+        Ok("1") => 1,
+        Ok("20") => 20,
+        Ok("8") | Err(std::env::VarError::NotPresent) => 8,
+        _ => return Err(std::io::Error::other("NP_CARDS debe ser 1, 8 o 20")),
+    };
+    let mut cards = Vec::with_capacity(count);
+    let mut expected = String::new();
+    for i in 0..count {
+        let url = format!("{base}/card.jpg?img={i}");
+        cards.push(format!(
+            r#"{{"title":"Prueba {i}","author":"Banco local","videoId":"id{i}","lengthSeconds":3,"videoThumbnails":[{{}},{{"url":"{url}"}}]}}"#
+        ));
+        // Match the UI's disk-cache key. gallery.sh verifies each URL
+        // individually, even though all responses use the same JPEG.
+        if count != 8 {
+            let mut hash = DefaultHasher::new();
+            url.hash(&mut hash);
+            expected.push_str(&format!("thumbnails/{:016x}.npthumb\n", hash.finish()));
+        }
+    }
+    if !expected.is_empty() {
+        fs::write("expected.txt", expected)?;
+    }
     let search = format!("[{}]", cards.join(","));
     let info = format!(
         r#"{{"title":"Prueba 0","videoId":"id0","adaptiveFormats":[{{"url":"{base}/clip.mp4","resolution":"360p","type":"video/mp4; codecs=avc1"}},{{"url":"{base}/silent.m4a","type":"audio/mp4","audioTrack":{{"id":"es.or"}}}}]}}"#
