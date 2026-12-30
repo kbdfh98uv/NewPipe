@@ -56,8 +56,28 @@ struct Pressure {
     requested: usize,
 }
 
+type Session = Arc<LazyLock<ureq::Agent>>;
+struct Request {
+    url: Arc<str>,
+    cancel: Arc<AtomicBool>,
+    session: Session,
+}
+
+// A visible batch shares connections. Disk hits never initialize the client.
+fn session() -> Session {
+    Arc::new(LazyLock::new(|| {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .max_idle_connections(2)
+            .max_idle_connections_per_host(2)
+            .build()
+            .into()
+    }))
+}
+
 pub struct Cache {
-    tx: mpsc::SyncSender<(Arc<str>, Arc<AtomicBool>)>,
+    tx: mpsc::SyncSender<Request>,
+    session: Option<Session>,
     rx: mpsc::Receiver<Item>,
     saturated: bool,
     pending: HashMap<Arc<str>, (Arc<AtomicBool>, bool)>,
@@ -429,8 +449,7 @@ fn download(
 }
 impl Cache {
     pub fn new(ctx: Context, s: &np_core::Settings) -> std::io::Result<Self> {
-        let (tx, q) =
-            mpsc::sync_channel::<(Arc<str>, Arc<AtomicBool>)>(if s.nano() { 4 } else { 12 });
+        let (tx, q) = mpsc::sync_channel::<Request>(if s.nano() { 4 } else { 12 });
         let (out, rx) = mpsc::sync_channel(if s.nano() { 1 } else { 2 });
         let q = Arc::new(Mutex::new(q));
         let size = if s.nano() {
@@ -441,17 +460,7 @@ impl Cache {
         let disk = u64::from(s.disk_mib.min(100)) << 20;
         let lock = Arc::new(OnceLock::new());
         let workers = if s.nano() { 1 } else { 2 };
-        // Both workers can reuse TLS sessions. Disk hits never create the client.
-        let http: Arc<LazyLock<ureq::Agent>> = Arc::new(LazyLock::new(|| {
-            ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(5)))
-                .max_idle_connections(2)
-                .max_idle_connections_per_host(2)
-                .build()
-                .into()
-        }));
         for _ in 0..workers {
-            let a = http.clone();
             let (ctx, q, out, lock) = (ctx.clone(), q.clone(), out.clone(), lock.clone());
             let worker = std::thread::Builder::new()
                 .name("np-thumbnail".into())
@@ -471,7 +480,14 @@ impl Cache {
                             Ok(r) => r.recv(),
                             Err(_) => return,
                         };
-                        let Ok((url, cancel)) = msg else { return };
+                        let Ok(Request {
+                            url,
+                            cancel,
+                            session: a,
+                        }) = msg
+                        else {
+                            return;
+                        };
                         let (image, save) =
                             match load(&a, &url, usage, disk, size, &cancel, &mut scratch) {
                                 Some((image, path)) if !cancel.load(Ordering::Relaxed) => {
@@ -517,6 +533,7 @@ impl Cache {
         }
         Ok(Self {
             tx,
+            session: None,
             rx,
             bytes: 0,
             saturated: false,
@@ -591,6 +608,11 @@ impl Cache {
         self.bytes = self.textures.entries.values().map(|t| t.bytes).sum();
     }
     pub fn finish_frame(&mut self) {
+        // Do not pin TLS state in sleeping workers when leaving the grid.
+        // In-flight requests hold their own reference until they finish.
+        if self.pressure.requested == 0 {
+            self.session = None;
+        }
         for (cancel, visible) in self.pending.values_mut() {
             if !*visible {
                 cancel.store(true, Ordering::Relaxed);
@@ -662,12 +684,12 @@ impl Cache {
         // Reserve visible tiles in display order. When a page is larger
         // than the pressure budget, loading every hit would evict its peers
         // and start another repaint/download cycle.
-        if self.pressure.limit.is_some() {
-            if self.pressure.requested + self.pressure.tile_bytes > self.budget() {
-                return;
-            }
-            self.pressure.requested += self.pressure.tile_bytes;
+        if self.pressure.limit.is_some()
+            && self.pressure.requested + self.pressure.tile_bytes > self.budget()
+        {
+            return;
         }
+        self.pressure.requested += self.pressure.tile_bytes;
         if let Some(item) = self.textures.get(url) {
             let ratio = item.aspect / rect.aspect_ratio();
             let uv = eframe::egui::Rect::from_center_size(
@@ -683,7 +705,12 @@ impl Cache {
         } else if !self.saturated && !self.is_failed(url) {
             let ticket = Arc::new(AtomicBool::new(false));
             let url: Arc<str> = url.into();
-            if self.tx.try_send((url.clone(), ticket.clone())).is_ok() {
+            let request = Request {
+                url: url.clone(),
+                cancel: ticket.clone(),
+                session: self.session.get_or_insert_with(session).clone(),
+            };
+            if self.tx.try_send(request).is_ok() {
                 self.pending.insert(url, (ticket, true));
             } else {
                 // A worker completion wakes egui, including for cancelled jobs.
@@ -732,6 +759,7 @@ fn texture_eviction() {
     let (out, rx) = mpsc::sync_channel(2);
     let mut c = Cache {
         tx,
+        session: None,
         rx,
         saturated: false,
         bytes: 0,
@@ -778,6 +806,7 @@ fn failed_urls_expire_and_can_be_retried() {
     let (_, rx) = mpsc::sync_channel(1);
     let mut cache = Cache {
         tx,
+        session: None,
         rx,
         saturated: false,
         pending: Default::default(),
@@ -803,6 +832,7 @@ fn failed_url_cooldown_is_active() {
     let (_, rx) = mpsc::sync_channel(1);
     let mut cache = Cache {
         tx,
+        session: None,
         rx,
         saturated: false,
         pending: Default::default(),
@@ -827,6 +857,7 @@ fn failed_thumbnail_cache_evicts_the_oldest_entry() {
     let (_, rx) = mpsc::sync_channel(1);
     let mut cache = Cache {
         tx,
+        session: None,
         rx,
         saturated: false,
         pending: Default::default(),
@@ -855,6 +886,7 @@ fn repeated_thumbnail_failure_refreshes_without_duplicates() {
     let (_, rx) = mpsc::sync_channel(1);
     let mut cache = Cache {
         tx,
+        session: None,
         rx,
         saturated: false,
         pending: Default::default(),
