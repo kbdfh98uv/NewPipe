@@ -13,6 +13,7 @@ static _Thread_local sqlite3 *db;
 static _Thread_local sqlite3_stmt *stmt;
 static _Thread_local sqlite3 *staging;
 static _Thread_local unsigned char *snapshot;
+static _Thread_local size_t snapshot_size;
 
 void vt_finish(void) {
     sqlite3_finalize(stmt);
@@ -48,7 +49,8 @@ int vt_open(const char *path) {
 }
 
 int vt_script(const char *sql) {
-    return db && sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
+    sqlite3 *target = staging ? staging : db;
+    return target && sqlite3_exec(target, sql, NULL, NULL, NULL) == SQLITE_OK;
 }
 
 int vt_prepare(const char *sql) {
@@ -86,14 +88,19 @@ static int transfer(sqlite3 *dest, sqlite3 *src) {
 }
 
 int vt_stage(const unsigned char *bytes, size_t n) {
-    if (!db || !n || n > (64u << 20) || staging) return 0;
+    if (!db || n < 100 || memcmp(bytes, "SQLite format 3", 16) || n > (64u << 20) || staging) return 0;
     if (sqlite3_open(":memory:", &staging) != SQLITE_OK) return 0;
     configure(staging);
     unsigned char *copy = sqlite3_malloc64(n);
     if (!copy) return 0;
     memcpy(copy, bytes, n);
-    return sqlite3_deserialize(staging, "main", copy, n, n,
-        SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_READONLY) == SQLITE_OK;
+    // A backup entry contains a complete SQLite image, without a WAL sidecar.
+    copy[18] = copy[19] = 1;
+    if (sqlite3_deserialize(staging, "main", copy, n, n,
+            SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_RESIZEABLE) != SQLITE_OK)
+        return 0;
+    sqlite3_int64 limit = 64 << 20;
+    return sqlite3_file_control(staging, "main", SQLITE_FCNTL_SIZE_LIMIT, &limit) == SQLITE_OK;
 }
 
 void vt_unstage(void) {
@@ -108,6 +115,9 @@ int vt_restore(void) {
 size_t vt_snapshot(void) {
     sqlite3_int64 size = 0;
     sqlite3 *tmp = NULL;
+    sqlite3_free(snapshot);
+    snapshot = NULL;
+    snapshot_size = 0;
     if (db && sqlite3_open(":memory:", &tmp) == SQLITE_OK && transfer(tmp, db)) {
         snapshot = sqlite3_serialize(tmp, "main", &size, 0);
     }
@@ -115,11 +125,12 @@ size_t vt_snapshot(void) {
     if (!snapshot || size < 100 || size > (64 << 20)) return 0;
     // The copy is a standalone database with no journal sidecars.
     snapshot[18] = snapshot[19] = 1;
+    snapshot_size = size;
     return size;
 }
 
 void vt_copy_snapshot(unsigned char *buf, size_t n) {
-    memcpy(buf, snapshot, n);
+    if (snapshot && n == snapshot_size) memcpy(buf, snapshot, n);
     sqlite3_free(snapshot);
     snapshot = NULL;
 }

@@ -47,3 +47,31 @@ test "history and playlist are separate, ZIP backup restores progress" {
         assert library("list", "Después")?.videos[0].id == "one"
     }
 }
+
+priv fn snapshot_zip() -> Vec<u8> needs { Sql } fails { StorageError } {
+    let size = Sql.snapshot()
+    if size == 0 { fail StorageError {} }
+    let buf = Vec.filled<u8>(size, 0)
+    Sql.copy_snapshot(mut buf.items.slice_mut(0, size))
+    let out = zip.Archive.new()
+    if (try out.put("newpipe.db", buf, .Deflated)) is .Err(_) { fail StorageError {} }
+    zip.Archive.to_bytes(out)
+}
+
+test "upgrade Room 8 in memory and reject a future version without replacing data" {
+    provide { Sql } {
+        open_db(":memory:")?
+        defer Sql.close()
+        subscribe("UCdemo", "Canal", "")?
+        script("PRAGMA user_version=10")?
+        let future = snapshot_zip()?
+        script("ALTER TABLE playlists DROP COLUMN display_index; ALTER TABLE remote_playlists DROP COLUMN display_index; PRAGMA user_version=8")?
+        let prior = snapshot_zip()?
+        open_db(":memory:")?
+        assert (try import_data(future)) is .Err(_)
+        assert library("subscriptions")?.videos.is_empty()
+        import_data(prior)?
+        validate_db(true)?
+        assert library("subscriptions")?.videos[0].channel_id == "UCdemo"
+    }
+}

@@ -5,6 +5,8 @@ priv const DB_LIMIT: u64 = 67108864
 
 priv fn export_data() -> Vec<u8> needs { Sql } fails { StorageError } {
     validate_db(true)?
+    let bytes = single("SELECT page_count*page_size FROM pragma_page_count(),pragma_page_size()")?
+    if (std.num.parse_u64(bytes) ?? (DB_LIMIT + 1)) > DB_LIMIT { fail StorageError {} }
     let size = Sql.snapshot()
     if size == 0 || size > DB_LIMIT { fail StorageError {} }
     let buf = Vec.filled<u8>(size, 0)
@@ -29,6 +31,19 @@ priv fn import_data(data: [u8]) needs { Sql } fails { StorageError } {
     let .Ok(bytes) = try archive.bytes("newpipe.db", opts) else { fail StorageError {} }
     defer Sql.unstage()
     if Sql.stage(bytes) == 0 { fail StorageError {} }
+    let version = std.num.parse_u64(single("PRAGMA user_version")?) ?? 0
+    if version < 2 || version > 9 { fail StorageError {} }
+    if version < 9 {
+        if single("PRAGMA quick_check(1)")? != "ok" ||
+           single("SELECT name FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1")? != "" {
+            fail StorageError {}
+        }
+        let steps = UPGRADES.split("-- STEP")
+        script("PRAGMA foreign_keys=OFF; BEGIN")?
+        for i in (version - 1)..steps.len() { script(steps[i])? }
+        script(SCHEMA)?
+        script("COMMIT")?
+    }
     validate_db(true)?
     if Sql.restore() == 0 { fail StorageError {} }
 }
