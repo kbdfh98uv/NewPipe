@@ -33,6 +33,8 @@ entry { padding: 9px 16px; background: #1a1e21; border-color: #31363b; }
 .side { background: #16191c; padding: 18px 14px; min-width: 174px; }
 .brand { color: #c3fa6b; font-size: 23px; font-weight: 800; padding: 4px 10px 20px; }
 .nav { background: transparent; color: #c3c7cd; padding: 9px 13px; }
+.side button { min-height: 18px; padding: 6px 11px; }
+.controls button { min-height: 20px; padding: 6px 10px; }
 .active { background: #323e27; color: #ccff82; font-weight: bold; }
 .section { font-size: 11px; color: #90979f; font-weight: bold; letter-spacing: 1.5px; padding: 18px 12px 4px; }
 .body { padding: 22px 26px 18px; }
@@ -80,9 +82,17 @@ priv fn show(id: i32, visible: bool) needs { Gtk } {
     Gtk.visible(id, if visible { 1 } else { 0 })
 }
 
-priv fn card(index: u64, title: str, sub: str, time: str, detail: str, video: bool) needs { Gtk } {
+priv struct Card {
+    title: str
+    sub: str = ""
+    time: str = ""
+    detail: str = ""
+    video: bool = false
+}
+
+priv fn card(index: u64, c: Card) needs { Gtk } {
     provide { std.mem.Arena } {
-        Gtk.card(41, index.to_i32(), cs(title), cs(sub), cs(time), cs(detail), if video { 1 } else { 0 })
+        Gtk.card(41, index.to_i32(), cs(c.title), cs(c.sub), cs(c.time), cs(c.detail), if c.video { 1 } else { 0 })
     }
 }
 
@@ -108,6 +118,7 @@ priv fn create_window(s: Settings) -> bool needs { Gtk } {
     widget(61, 4, "label", "BIBLIOTECA", "section")
     widget(14, 4, "button", "Historial", "nav")
     widget(15, 4, "button", "Mis listas", "nav")
+    widget(66, 4, "button", "Cola", "nav")
     widget(16, 4, "button", "Reproductor", "nav")
     widget(62, 4, "label", "", "", true)
     widget(63, 4, "label", "PREFERENCIAS", "section")
@@ -119,7 +130,7 @@ priv fn create_window(s: Settings) -> bool needs { Gtk } {
     widget(5, 1, "col", "", "body", true)
     widget(6, 5, "row")
     widget(7, 6, "button", "←")
-    widget(2, 6, "input", "Buscar vídeos o pegar un enlace  ·  Ctrl+L", "", true)
+    widget(2, 6, "input", "Buscar vídeos o pegar un enlace  ·  Ctrl+K", "", true)
     widget(3, 6, "button", "Buscar", "primary")
     widget(44, 5, "row")
     widget(45, 44, "input", "URL de Invidious o vacío para YouTube", "", true)
@@ -142,6 +153,8 @@ priv fn create_window(s: Settings) -> bool needs { Gtk } {
     widget(37, 30, "input", "Lista o grupo", "", true)
     widget(32, 30, "button", "Suscribirme")
     widget(33, 30, "button", "Guardar")
+    widget(67, 30, "button", "+ Cola")
+    widget(68, 30, "button", "Vaciar cola")
     widget(36, 30, "button", "Quitar")
     widget(9, 5, "label", "", "status")
     widget(50, 5, "col", "", "", true)
@@ -154,12 +167,14 @@ priv fn create_window(s: Settings) -> bool needs { Gtk } {
     widget(39, 42, "button", "Siguiente")
     widget(52, 5, "row", "", "controls")
     widget(80, 52, "button", "Pausa")
-    widget(81, 52, "button", "−10 s")
-    widget(82, 52, "button", "+10 s")
+    widget(81, 52, "button", "−5 s")
+    widget(82, 52, "button", "+5 s")
     widget(83, 52, "label", "0:00", "time")
     widget(84, 52, "progress", "", "", true)
     widget(85, 52, "button", "Vol −")
     widget(86, 52, "button", "Vol +")
+    widget(89, 52, "button", "1×")
+    widget(92, 52, "button", "CC")
     widget(91, 52, "button", "F11")
     widget(87, 52, "button", "Detener")
     let hidden: Vec<i32> = [44, 50, 52, 30, 42, 43]

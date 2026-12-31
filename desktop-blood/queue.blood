@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv fn enqueue(mut queue: Vec<Video>, v: Video) -> bool {
+    if queue.len() >= 256 || v.id.is_empty() { return false }
+    // Resolve fresh tracks when a queued item starts, not when adding it.
+    queue.push(Video { id: v.id.clone(), title: v.title.clone(), author: v.author.clone(),
+        channel_id: v.channel_id.clone(), thumbnail: v.thumbnail.clone(), duration: v.duration.clone() })
+    true
+}
+
+priv fn queue_page(queue: Vec<Video>, page: u64) -> Page {
+    if page == 0 || page > 5 { return Page {} }
+    let first = (page - 1) * MAX_ROWS
+    if first >= queue.len() { return Page {} }
+    let end = if first + MAX_ROWS < queue.len() { first + MAX_ROWS } else { queue.len() }
+    Page { videos: queue.slice(first, end) }
+}
+
+priv fn start_queued(mut s: Desktop, i: u64) needs { Gtk, Sql } {
+    if (try s.queue.remove(i)) is .Ok(video) {
+        navigate(mut s, Route { kind: "auto", arg: video.id.clone() }, false)
+    }
+}

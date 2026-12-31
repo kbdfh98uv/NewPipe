@@ -82,6 +82,7 @@ priv fn info_page(node: std.json.Cursor, base: str, id: str) -> Page {
         return Page { error: "El vídeo recibido no coincide con el solicitado" }
     }
     let v = api_video(details, base, id)
+    v.captions = captions(node, base)
     v.detail = string_field(details, if base.is_empty() { "shortDescription" } else { "description" }, 4096)
     if base.is_empty() {
         let channel = string_field(details, "channelId", 129)

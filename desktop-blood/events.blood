@@ -52,6 +52,16 @@ priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv, std.sys.Fs } fail
         7 | 90 => {
             if s.full { fullscreen(mut s, false) } else { go_back(mut s) }
         }
+        66 => navigate(mut s, Route { kind: "queue" })
+        67 => {
+            let v = selected(s)
+            let ok = enqueue(mut s.queue, v)
+            set_text(9, if ok { "En cola: ${s.queue.len()}" } else { "La cola está llena." })
+        }
+        68 => {
+            s.queue.clear()
+            navigate(mut s, Route { kind: "queue" }, false)
+        }
         64 => {
             s.config.profile = match s.config.profile {
                 "nano" => "potato"
@@ -126,7 +136,12 @@ priv fn event_loop(mut s: Desktop, jobs: std.sync.Channel<Job>, replies: std.syn
                 Gtk.cover(reply.index.to_i32(), reply.cover)
             } else {
                 s.page = reply.page
-                render(s)
+                if s.route.kind == "auto" && !s.page.videos.is_empty() {
+                    let v = s.page.videos[0].clone()
+                    if (try begin_playback(mut s, v)) is .Err(_) { set_text(9, "No se pudo iniciar el vídeo en cola.") }
+                } else {
+                    render(s)
+                }
             }
         }
         if timer.elapsed_ms() >= 150 {

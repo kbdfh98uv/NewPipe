@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+@derive(std.Json)
+pub struct Caption {
+    pub label: str
+    pub url: str
+}
+
+priv fn captions(node: std.json.Cursor, base: str) -> Vec<Caption> {
+    let out: Vec<Caption> = []
+    let .Ok(container) = try node.field("captions") else { return out }
+    let tracks = container
+    if base.is_empty() {
+        let .Ok(renderer) = try container.field("playerCaptionsTracklistRenderer") else { return out }
+        let .Ok(list) = try renderer.field("captionTracks") else { return out }
+        tracks = list
+    }
+    while out.len() < 64 {
+        let .Some(item) = tracks.next_elem() ?? .None else { break }
+        let raw = string_field(item, if base.is_empty() { "baseUrl" } else { "url" }, 8193)
+        if raw.len() > 8192 { continue }
+        let url = media_url(base, raw)
+        if url.is_empty() { continue }
+        let label = string_field(item, "label", 80)
+        if label.is_empty() { label = field_text(item, "name", 80) ?? "" }
+        if label.is_empty() { label = string_field(item, "languageCode", 24) }
+        if label.is_empty() { label = "Pista ${out.len() + 1}" }
+        if base.is_empty() && !url.contains("fmt=") {
+            url.push(if url.contains("?") { "&fmt=vtt" } else { "?fmt=vtt" })
+        }
+        out.push(Caption { label: label, url: url })
+    }
+    out
+}
+
+priv fn cycle_caption(mut p: Playback) needs { Mpv, Gtk } {
+    if p.video.captions.is_empty() {
+        Mpv.control(c"cycle", c"sub", c"")
+        set_text(9, "Alternando subtítulos del reproductor")
+        return
+    }
+    if p.caption >= p.video.captions.len() {
+        Mpv.control(c"set", c"sid", c"no")
+        p.caption = 0
+        set_text(9, "Subtítulos desactivados")
+        return
+    }
+    let track = p.video.captions[p.caption]
+    provide { std.mem.Arena } {
+        Mpv.control(c"sub-add", cs(track.url), c"select")
+    }
+    set_text(9, "Subtítulos: ${track.label}")
+    p.caption += 1
+}

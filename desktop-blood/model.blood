@@ -21,6 +21,7 @@ pub struct Video {
     pub thumbnail: str = ""
     pub detail: str = ""
     pub tracks: Vec<Track> = []
+    pub captions: Vec<Caption> = []
     pub progress_ms: u64 = 0
 }
 

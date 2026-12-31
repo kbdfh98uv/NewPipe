@@ -104,6 +104,9 @@ pub fn fetch(base: str, cmd: str, arg: str, page: u64 = 1, token: str = "") -> P
     if base.is_empty() && (cmd == "comments" || page > 1) {
         return Page { error: "Configurá NP_INSTANCE con una instancia de Invidious para ver comentarios o más páginas" }
     }
+    if base.is_empty() && cmd == "info" {
+        if watch(arg) is .Some(public_page) { return public_page }
+    }
     let req = if base.is_empty() {
         let .Ok(direct) = try direct_request(cmd, arg) else { return Page { error: "Cabeceras no válidas" } }
         direct
@@ -126,4 +129,31 @@ pub fn thumbnail(base: str, url: str) -> Vec<u8> needs { http.Client } {
     let .Ok(response) = try http.Client.execute(req) else { return [] }
     if response.status != 200 { return [] }
     response.body
+}
+
+// Read only the public JSON object, never execute page scripts.
+priv fn watch_metadata(html: str, id: str) -> Page {
+    let marker = "ytInitialPlayerResponse"
+    let start: u64 = 0
+    while start < html.len() {
+        let .Ok(at) = try html.find_from(marker, start) else { break }
+        start = at + marker.len()
+        let i = start
+        while i < html.len() && html.byte(i) <= 32 { i += 1 }
+        if i >= html.len() || html.byte(i) != '=' { continue }
+        let bytes = std.bytes.of_str(html[i + 1..html.len()])
+        let .Ok(raw) = try std.json.Cursor.new(bytes).raw() else { break }
+        return parse_page(raw, "info", "", id) ?? Page { error: "Datos de reproducción no válidos" }
+    }
+    Page { error: "No hay metadatos públicos en esta página" }
+}
+
+priv fn watch(id: str) -> Option<Page> needs { http.Client } {
+    let .Ok(req) = try http.ClientRequest.get(canonical_url(id)).with_header("User-Agent", USER_AGENT) else { return .None }
+    let .Ok(response) = try http.Client.execute(request_limits(move req, 8388608)) else { return .None }
+    if response.status != 200 { return .None }
+    let .Ok(html) = try std.bytes.to_str(response.bytes()) else { return .None }
+    let page = watch_metadata(html, id)
+    if !page.videos.is_empty() || page.error.contains("no coincide") { return .Some(page) }
+    .None
 }

@@ -62,3 +62,37 @@ test "Invidious pages, comments and failures" {
         assert http.ClientStubCtrl.request_count() == 4
     }
 }
+
+test "public watch JSON is bounded and never accepts another video" {
+    let html = r#"<script>var ytInitialPlayerResponse = {"videoDetails":{"videoId":"v","title":"Braces } and ; {"},"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":"https://www.youtube.com/api/timedtext?v=v","languageCode":"es"},{"baseUrl":"file:///tmp/x"}]}}}; doNotExecute();</script>"#
+    let page = watch_metadata(html, "v")
+    assert page.videos.len() == 1
+    assert page.videos[0].title == "Braces } and ; {"
+    assert page.videos[0].captions.len() == 1
+    assert page.videos[0].captions[0].url.ends_with("&fmt=vtt")
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/watch", 200, html)
+        assert !fetch("", "info", "wrong").error.is_empty()
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "queue drops ephemeral tracks and paginates up to 256" {
+    let rows: Vec<Video> = []
+    let v = Video { id: "a", tracks: [Track { url: "https://r.googlevideo.com/v" }] }
+    for i in 0..256 { assert enqueue(mut rows, v) }
+    assert !enqueue(mut rows, v)
+    assert rows[0].tracks.is_empty()
+    assert queue_page(rows, 1).videos.len() == MAX_ROWS
+    assert queue_page(rows, 5).videos.len() == 16
+    assert queue_page(rows, 6).videos.is_empty()
+}
+
+test "routes distinguish queries from channel playlist and watch links" {
+    assert search_route("hola").kind == "search"
+    assert search_route("https://www.youtube.com/playlist?list=PLx").arg == "PLx"
+    assert search_route("https://www.youtube.com/channel/UCa").kind == "channel"
+    assert search_route("https://youtu.be/test").kind == "info"
+    assert instance("http://remote.test") == "invalid"
+    assert instance("http://localhost:9000") == "http://localhost:9000"
+}

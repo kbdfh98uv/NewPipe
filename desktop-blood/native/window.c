@@ -24,13 +24,21 @@ static gboolean close_request(GtkWidget *widget, GdkEvent *event, gpointer data)
 
 static gboolean hotkey(GtkWidget *widget, GdkEventKey *e, gpointer data) {
     (void)data;
-    if ((e->state & GDK_CONTROL_MASK) && e->keyval == GDK_KEY_l) {
+    if ((e->state & GDK_CONTROL_MASK) && (e->keyval == GDK_KEY_l || e->keyval == GDK_KEY_k)) {
         gtk_widget_grab_focus(w[2]);
         gtk_editable_select_region(GTK_EDITABLE(w[2]), 0, -1);
-    } else if (e->keyval == GDK_KEY_Escape) action = 90;
+    } else if ((e->state & GDK_CONTROL_MASK) && e->keyval == GDK_KEY_q) closing = TRUE;
+    else if (e->keyval == GDK_KEY_Escape) action = 90;
     else if (e->keyval == GDK_KEY_F11) action = 91;
     else if (GTK_IS_ENTRY(gtk_window_get_focus(GTK_WINDOW(widget)))) return FALSE;
     else if (e->keyval == GDK_KEY_space) action = 80;
+    else if (e->keyval == GDK_KEY_Up) action = 86;
+    else if (e->keyval == GDK_KEY_Down) action = 85;
+    else if (e->keyval == GDK_KEY_m) action = 88;
+    else if (e->keyval == GDK_KEY_s) action = 89;
+    else if (e->keyval == GDK_KEY_f) action = 91;
+    else if (e->keyval == GDK_KEY_c) action = 92;
+    else if (e->keyval == GDK_KEY_a) action = 93;
     else if (e->keyval == GDK_KEY_Left) action = 81;
     else if (e->keyval == GDK_KEY_Right) action = 82;
     else return FALSE;

@@ -11,6 +11,7 @@ priv struct Desktop {
     player: Playback = Playback {}
     full: bool = false
     removing: bool = false
+    queue: Vec<Video> = []
 }
 
 priv fn heading(route: Route) -> str {
@@ -18,6 +19,7 @@ priv fn heading(route: Route) -> str {
         "home" => "Vistos recientemente"
         "subscriptions" => "Suscripciones"
         "feed" => "Novedades"
+        "queue" => "Cola de reproducción"
         "groups" => "Grupos"
         "group" | "list" => route.arg.clone()
         "lists" => "Mis listas"
@@ -45,7 +47,9 @@ priv fn actions(s: Desktop) needs { Gtk, Sql } {
     let channel = valid_id(v.channel_id)
     let detail = !v.id.is_empty()
     let list = s.route.kind == "list"
-    show(30, detail || channel || list)
+    show(30, detail || channel || list || (s.route.kind == "queue" && !s.queue.is_empty()))
+    show(67, detail && s.route.kind == "info")
+    show(68, s.route.kind == "queue")
     show(31, channel && detail)
     show(32, channel)
     show(33, detail)
@@ -74,6 +78,7 @@ priv fn clear_view(s: Desktop) needs { Gtk } {
     let screen = s.route.kind == "player" && !s.player.video.id.is_empty()
     show(50, screen)
     show(40, !screen)
+    Gtk.highlight(66, if s.route.kind == "queue" { 1 } else { 0 })
     let tabs = ["home", "feed", "subscriptions", "groups", "history", "lists", "player"]
     for i in 0..tabs.len() {
         Gtk.highlight(10 + i.to_i32(), if tabs[i] == s.route.kind { 1 } else { 0 })
@@ -104,8 +109,8 @@ priv fn render(s: Desktop) needs { Gtk, Sql } {
         set_text(9, if v.duration.is_empty() { v.author.clone() } else { "${v.author}    ·    ${v.duration}" })
         let pos = progress(v.id)
         set_text(35, if pos >= 1000 { "Continuar ${duration(pos / 1000)}" } else { "Reproducir" })
-        card(0, v.title, v.author, v.duration, "", true)
-        if !v.detail.is_empty() { card(1, "Descripción", v.detail, "", "", false) }
+        card(0, Card { title: v.title.clone(), sub: v.author.clone(), time: v.duration.clone(), video: true })
+        if !v.detail.is_empty() { card(1, Card { title: "Descripción", sub: v.detail.clone() }) }
         return
     }
     let count = page.videos.len() + page.comments.len()
@@ -119,20 +124,20 @@ priv fn render(s: Desktop) needs { Gtk, Sql } {
         }
         set_text(9, message)
     } else {
-        set_text(9, "$count elementos")
+        set_text(9, if count == 1 { "1 elemento" } else { "$count elementos" })
     }
     for i in 0..page.videos.len() {
         let v = page.videos[i]
         let title = if v.title.is_empty() { v.id.clone() } else { v.title.clone() }
-        card(i, title, v.author, if v.id.is_empty() { "Abrir  →" } else { v.duration.clone() }, v.detail, !v.id.is_empty())
+        card(i, Card { title: title, sub: v.author.clone(), time: if v.id.is_empty() { "Abrir  →" } else { v.duration.clone() }, detail: v.detail.clone(), video: !v.id.is_empty() })
     }
     for i in 0..page.comments.len() {
         let comment = page.comments[i]
-        card(i, comment.author, comment.content, "♥ ${comment.likes}", if comment.replies.is_empty() { "" } else { "Ver respuestas  →" }, false)
+        card(i, Card { title: comment.author.clone(), sub: comment.content.clone(), time: "♥ ${comment.likes}", detail: if comment.replies.is_empty() { "" } else { "Ver respuestas  →" } })
     }
     let remote = !s.config.base.is_empty() && (r.kind == "search" || r.kind == "playlist")
     let local = r.kind == "list" || r.kind == "lists" || r.kind == "groups" || r.kind == "group" || r.kind == "subscriptions" || r.kind == "history"
-    let more = (remote && count > 0) || (local && count == MAX_ROWS) || !page.continuation.is_empty()
+    let more = (r.kind == "queue" && r.page * MAX_ROWS < s.queue.len()) || (remote && count > 0) || (local && count == MAX_ROWS) || !page.continuation.is_empty()
     show(42, more || r.page > 1)
     show(38, r.page > 1)
     show(39, more)
@@ -153,8 +158,9 @@ priv fn navigate(mut s: Desktop, route: Route, remember: bool = true) needs { Gt
     let r = route
     let local = if r.kind == "home" { "history" } else { r.kind.clone() }
     match local {
-        "subscriptions" | "groups" | "group" | "lists" | "list" | "history" => {
-            s.page = library(local, r.arg, r.page) ?? Page { error: "No se pudo leer la biblioteca" }
+        "subscriptions" | "groups" | "group" | "lists" | "list" | "history" | "queue" => {
+            s.page = if local == "queue" { queue_page(s.queue, r.page) }
+                else { library(local, r.arg, r.page) ?? Page { error: "No se pudo leer la biblioteca" } }
             render(s)
             if !s.page.videos.is_empty() {
                 s.pending = .Some(Job { serial: s.serial, route: Route { kind: "covers" }, settings: s.config.clone(), rows: s.page.videos.clone() })
@@ -195,6 +201,10 @@ priv fn choose(mut s: Desktop, i: u64) needs { Gtk, Sql, Mpv } fails { StorageEr
         "groups" => navigate(mut s, Route { kind: "group", arg: v.title.clone() })
         "lists" => navigate(mut s, Route { kind: "list", arg: v.title.clone() })
         "subscriptions" | "group" => navigate(mut s, Route { kind: "channel", arg: v.channel_id.clone() })
+        "queue" => {
+            let offset = (s.route.page - 1) * MAX_ROWS
+            start_queued(mut s, offset + i)
+        }
         "info" => begin_playback(mut s, v)?
         _ => navigate(mut s, Route { kind: "info", arg: v.id.clone() })
     }

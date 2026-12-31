@@ -34,7 +34,7 @@ priv fn worker(jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, cu
         let base = job.settings.base
         let page = match r.kind {
             "feed" => feed(base, job.rows)
-            "info" => playable(job.settings, r.arg)
+            "info" | "auto" => playable(job.settings, r.arg)
             "covers" => Page { videos: job.rows.clone() }
             _ => fetch(base, r.kind, r.arg, r.page, r.token)
         }

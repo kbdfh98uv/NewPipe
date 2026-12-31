@@ -5,6 +5,8 @@ priv struct Playback {
     video: Video = Video {}
     loaded: bool = false
     paused: bool = false
+    caption: u64 = 0
+    fast: bool = false
     fallback: bool = false
     last: u64 = 0
     saved: u64 = 0
@@ -42,7 +44,9 @@ priv fn begin_playback(mut s: Desktop, v: Video) needs { Gtk, Sql, Mpv } fails {
         video: v.clone(), last: resume, saved: resume,
         fallback: select_tracks(v.tracks, s.config.height, s.config.audio).url.is_empty(),
     }
-    navigate(mut s, Route { kind: "player" })
+    let remember = s.route.kind != "auto"
+    navigate(mut s, Route { kind: "player" }, remember)
+    set_text(89, "1×")
     set_text(80, "Pausa")
     set_text(83, "0:00")
     Gtk.progress(84, 0, 0)
@@ -69,6 +73,7 @@ priv fn tick(mut s: Desktop) needs { Gtk, Sql, Mpv } fails { StorageError } {
             if start_player(s.config, s.player.video, Gtk.wid(51), s.player.last, true) { return }
         }
         end_playback(mut s, code == 2)?
+        if code == 2 && !s.queue.is_empty() { start_queued(mut s, 0) }
         if code < 0 { set_text(9, "Error de reproducción. Para YouTube directo, comprobá yt-dlp y la conexión.") }
         return
     }
@@ -94,11 +99,20 @@ priv fn controls(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails { Stora
             Mpv.control(c"cycle", c"pause", c"")
             set_text(80, if s.player.paused { "Seguir" } else { "Pausa" })
         }
-        81 => Mpv.control(c"seek", c"-10", c"relative")
-        82 => Mpv.control(c"seek", c"10", c"relative")
+        81 => Mpv.control(c"seek", c"-5", c"relative")
+        82 => Mpv.control(c"seek", c"5", c"relative")
         85 => Mpv.control(c"add", c"volume", c"-5")
         86 => Mpv.control(c"add", c"volume", c"5")
         87 => end_playback(mut s, false)?
+        88 => Mpv.control(c"cycle", c"mute", c"")
+        89 => {
+            s.player.fast = !s.player.fast
+            if s.player.fast { Mpv.control(c"set", c"speed", c"1.5") }
+            else { Mpv.control(c"set", c"speed", c"1") }
+            set_text(89, if s.player.fast { "1,5×" } else { "1×" })
+        }
+        92 => cycle_caption(mut s.player)
+        93 => Mpv.control(c"cycle", c"audio", c"")
         91 => {
             if s.route.kind != "player" { navigate(mut s, Route { kind: "player" }) }
             let full = !s.full
