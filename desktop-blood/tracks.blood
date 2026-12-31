@@ -9,11 +9,15 @@ pub struct Selection {
 
 // Prefer a muxed stream at equal resolution. Never send a silent adaptive
 // stream to the player without a companion audio track.
-pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool) -> Selection {
+pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool, failed: str = "") -> Selection {
     let sound: str = ""
     let rate: u64 = 0
+    let original = false
     for t in tracks {
-        if t.audio_only && (sound.is_empty() || t.bitrate > rate) {
+        if !t.audio_only || t.url == failed || t.role == "alternate" { continue }
+        let source = t.role == "original"
+        if sound.is_empty() || (source && !original) || (source == original && t.bitrate > rate) {
+            original = source
             sound = t.url.clone()
             rate = t.bitrate
         }
@@ -22,7 +26,7 @@ pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool) -> Sele
     let best = Selection {}
     let fallback: str = ""
     for t in tracks {
-        if t.audio_only || (t.video_only && (sound.is_empty() || audio_only)) { continue }
+        if t.url == failed || t.role == "alternate" || t.audio_only || (t.video_only && (sound.is_empty() || audio_only)) { continue }
         if t.mime == "manifest" {
             if fallback.is_empty() { fallback = t.url.clone() }
             continue

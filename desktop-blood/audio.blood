@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+// XTags is a protobuf list of key/value pairs (NewPipeExtractor's xtags.proto).
+priv fn audio_tags(data: [u8]) -> (str, str) fails { proto.Error } {
+    let reader = proto.Reader.new(data, proto.Options { max_message_bytes: 3072, max_depth: 2, max_fields: 128 })?
+    let role: str = ""
+    let lang: str = ""
+    while reader.next(data)? is .Some(field) {
+        if field.number() != 1 { continue }
+        let pair = reader.child(data, field)?
+        let key: str = ""
+        let value: str = ""
+        while pair.next(data)? is .Some(part) {
+            if part.number() == 1 { key = pair.string(data, part)? }
+            if part.number() == 2 { value = pair.string(data, part)? }
+        }
+        if key == "lang" { lang = prefix(value, 64) }
+        if key == "acont" && role.is_empty() {
+            role = match value {
+                "original" => "original"
+                "dubbed" | "dubbed-auto" | "descriptive" | "secondary" => "alternate"
+                _ => ""
+            }
+        }
+    }
+    (role, lang)
+}
+
+priv fn audio_metadata(item: std.json.Cursor) -> (str, str) {
+    let raw = string_field(item, "xtags", 4097)
+    let role: str = ""
+    let label = nested_text(item, ["audioTrack", "displayName"], 80)
+    let id = nested_text(item, ["audioTrack", "id"], 80)
+    if label.is_empty() { label = id.clone() }
+    if !raw.is_empty() && raw.len() <= 4096 {
+        let codec = if raw.ends_with("=") { std.enc.Base64.Url } else { std.enc.Base64.UrlNoPad }
+        if (try std.enc.base64_decode_vec(std.bytes.of_str(raw), codec)) is .Ok(bytes) {
+            let (tag, lang) = audio_tags(bytes) ?? ("", "")
+            role = tag
+            if label.is_empty() { label = lang }
+        }
+    }
+    if role.is_empty() {
+        let lower = std.text.ascii_lower_str(label)
+        if id.ends_with(".dub") || id.ends_with(".dub-auto") || id.ends_with(".des") ||
+           id.ends_with(".sec") || lower.contains("dubbed") || lower.contains("doblado") {
+            role = "alternate"
+        } else if id.ends_with(".or") || lower.contains("original") {
+            role = "original"
+        }
+    }
+    (role, label)
+}

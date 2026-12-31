@@ -96,3 +96,22 @@ test "routes distinguish queries from channel playlist and watch links" {
     assert instance("http://remote.test") == "invalid"
     assert instance("http://localhost:9000") == "http://localhost:9000"
 }
+
+test "audio tags outrank dub defaults and playback retry avoids the failed URL" {
+    let pair = proto.Writer.new()
+    pair.string(1, "acont")
+    pair.string(2, "original")
+    let data = proto.Writer.new()
+    data.message(1, pair.view_of())
+    assert audio_tags(data.view_of())? == ("original", "")
+    let tracks: Vec<Track> = [
+        Track { url: "dub", audio_only: true, role: "alternate", bitrate: 300 },
+        Track { url: "source", audio_only: true, role: "original", bitrate: 100 },
+        Track { url: "other", audio_only: true, bitrate: 200 },
+        Track { url: "primary", video_only: true, height: 480 },
+        Track { url: "backup", height: 360 },
+    ]
+    assert select_tracks(tracks, 480, false).audio == "source"
+    assert select_tracks(tracks, 480, true).url == "source"
+    assert select_tracks(tracks, 480, false, "primary").url == "backup"
+}

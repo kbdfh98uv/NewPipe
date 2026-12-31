@@ -7,6 +7,8 @@ pub struct Track {
     pub mime: str = ""
     pub height: u64 = 0
     pub bitrate: u64 = 0
+    pub role: str = ""
+    pub label: str = ""
     pub audio_only: bool = false
     pub video_only: bool = false
 }

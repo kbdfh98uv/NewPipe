@@ -57,11 +57,13 @@ priv fn add_formats(mut v: Video, row: std.json.Cursor, key: str, base: str) {
         let height = number(item, "height")
         if height == 0 {
             let label = string_field(item, "qualityLabel", 32)
+            if label.is_empty() { label = string_field(item, "resolution", 32) }
             let end = label.find("p") ?? 0
             height = std.num.parse_u64(label[0..end]) ?? 0
         }
+        let (role, label) = audio_metadata(item)
         v.tracks.push(Track {
-            url: url, mime: mime, height: height, bitrate: number(item, "bitrate"),
+            url: url, mime: mime, role: role, label: label, height: height, bitrate: number(item, "bitrate"),
             audio_only: audio, video_only: !audio && key == "adaptiveFormats",
         })
     }

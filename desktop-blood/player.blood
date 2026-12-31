@@ -34,7 +34,12 @@ priv fn playable(s: Settings, arg: str) -> Page needs { http.Client } {
 priv fn start_player(s: Settings, v: Video, wid: u64, resume: u64, fallback: bool = false) -> bool needs { Mpv } {
     let tracks = select_tracks(v.tracks, s.height, s.audio)
     let format: str = ""
-    if tracks.url.is_empty() || fallback {
+    if fallback {
+        if tracks.url.is_empty() { return false }
+        let failed = tracks.url.clone()
+        tracks = select_tracks(v.tracks, s.height, s.audio, failed)
+    }
+    if tracks.url.is_empty() {
         if !s.base.is_empty() || !valid_id(v.id) { return false }
         tracks.url = canonical_url(v.id)
         tracks.audio = ""
