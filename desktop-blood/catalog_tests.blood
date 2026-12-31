@@ -1,0 +1,64 @@
+namespace npb
+
+test "YouTube channel metadata, runs and duplicate renderers" {
+    let data = r#"{"metadata":{"channelMetadataRenderer":{"title":"Volt","description":"Hola"}},"contents":[{"videoRenderer":{"videoId":"v","ownerText":{"runs":[{"text":"Volt","navigationEndpoint":{"browseEndpoint":{"browseId":"UCowner"}}}]}}},{"gridVideoRenderer":{"videoId":"v"}},{"videoRenderer":{"videoId":"../oops"}}]}"#
+    let p = parse_page(std.bytes.of_str(data), "channel", "", "UCfallback")?
+    assert p.name == "Volt"
+    assert p.videos.len() == 1
+    assert p.videos[0].channel_id == "UCowner"
+    assert p.videos[0].author == "Volt"
+}
+
+test "tracks respect resolution and pair adaptive streams" {
+    let body = r#"{"videoId":"v","title":"Una prueba","lengthSeconds":3701,"formatStreams":[{"url":"/a","type":"video/mp4","qualityLabel":"360p"}],"adaptiveFormats":[{"url":"/b","type":"video/mp4","height":480},{"url":"/c","type":"video/mp4","height":720},{"url":"/d","type":"audio/mp4","bitrate":"123"},{"url":"https://evil.invalid/a","type":"video/mp4","height":480}]}"#
+    let p = parse_page(std.bytes.of_str(body), "info", "https://inv.test", "v")?
+    let v = p.videos[0]
+    assert v.duration == "1:01:41"
+    assert v.tracks.len() == 4
+    let choice = select_tracks(v.tracks, 480, false)
+    assert choice.url == "https://inv.test/b"
+    assert choice.audio == "https://inv.test/d"
+    assert select_tracks(v.tracks, 360, false).url == "https://inv.test/a"
+    assert select_tracks(v.tracks, 360, true).url == "https://inv.test/d"
+    assert !parse_page(std.bytes.of_str(body), "info", "https://inv.test", "other")?.error.is_empty()
+}
+
+test "direct player requires the requested ID and does not accept credentials" {
+    let body = r#"{"videoDetails":{"videoId":"abc","lengthSeconds":"64","title":"V","channelId":"UCx"},"streamingData":{"formats":[{"url":"https://r.googlevideo.com/a","mimeType":"video/mp4","height":360}]}}"#
+    let p = parse_page(std.bytes.of_str(body), "info", "", "abc")?
+    assert p.videos[0].duration == "1:04"
+    assert p.videos[0].tracks.len() == 1
+    assert !parse_page(std.bytes.of_str(body), "info", "", "xyz")?.error.is_empty()
+    for url in ["https://ytimg.com.evil.test/x", "file:///tmp/x", "https://evil@i.ytimg.com/a", "https://i.ytimg.com:81/z", "//other.invalid/x", "https://i.ytimg.com/ a"] {
+        assert media_url("", url).is_empty()
+    }
+}
+
+test "video links and ID validation" {
+    assert video_id("https://youtu.be/ab-c?t=1") == "ab-c"
+    assert video_id("https://www.youtube.com/watch?v=video123&list=pl") == "video123"
+    assert video_id("https://m.youtube.com/shorts/a") == "a"
+    assert video_id("https://notyoutube.com/watch?v=x").is_empty()
+    assert video_id("https://youtube.com/watch?v=..%2Ffile").is_empty()
+    assert instance("http://127.0.0.1:3000/") == "http://127.0.0.1:3000"
+}
+
+test "Invidious pages, comments and failures" {
+    provide { http.Client.Stub(.empty()) } {
+        let base = "https://inv.test"
+        http.ClientStubCtrl.on_get("/api/v1/search", 200, r#"[{"videoId":"abc","title":"Hola","authorId":"UCx"}]"#)
+        http.ClientStubCtrl.on_get("/api/v1/comments/abc", 200, r#"{"comments":[{"author":"Ana","content":"Hola","likeCount":2,"replies":{"continuation":"abc+"}}],"continuation":"next"}"#)
+        http.ClientStubCtrl.on_get("/api/v1/playlists/pl", 200, r#"{"title":"Lista","videos":[{"videoId":"a"}]}"#)
+        http.ClientStubCtrl.on_get("/api/v1/channels/UCx", 503, "")
+        assert fetch(base, "search", "a & b", 2).videos[0].channel_id == "UCx"
+        assert http.ClientStubCtrl.requests()[0].url.ends_with("page=2&q=a%20%26%20b")
+        let p = fetch(base, "comments", "abc")
+        assert p.continuation == "next"
+        assert p.comments[0].replies == "abc+"
+        assert fetch(base, "playlist", "pl").videos[0].id == "a"
+        assert fetch(base, "channel", "UCx").error.contains("503")
+        assert !fetch(base, "channel", "a/..").error.is_empty()
+        assert !fetch("", "comments", "abc").error.is_empty()
+        assert http.ClientStubCtrl.request_count() == 4
+    }
+}

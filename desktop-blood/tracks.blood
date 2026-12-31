@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+pub struct Selection {
+    pub url: str = ""
+    pub audio: str = ""
+    pub height: u64 = 0
+}
+
+// Prefer a muxed stream at equal resolution. Never send a silent adaptive
+// stream to the player without a companion audio track.
+pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool) -> Selection {
+    let sound: str = ""
+    let rate: u64 = 0
+    for t in tracks {
+        if t.audio_only && (sound.is_empty() || t.bitrate > rate) {
+            sound = t.url.clone()
+            rate = t.bitrate
+        }
+    }
+    if audio_only && !sound.is_empty() { return Selection { url: sound } }
+    let best = Selection {}
+    let fallback: str = ""
+    for t in tracks {
+        if t.audio_only || (t.video_only && (sound.is_empty() || audio_only)) { continue }
+        if t.mime == "manifest" {
+            if fallback.is_empty() { fallback = t.url.clone() }
+            continue
+        }
+        if t.height > ceiling { continue }
+        if !best.url.is_empty() && (t.height < best.height ||
+            (t.height == best.height && (t.video_only || best.audio.is_empty()))) { continue }
+        best = Selection {
+            url: t.url.clone(), height: t.height,
+            audio: if t.video_only { sound.clone() } else { "" },
+        }
+    }
+    if best.url.is_empty() { best.url = fallback }
+    best
+}

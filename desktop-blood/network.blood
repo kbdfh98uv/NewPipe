@@ -1,0 +1,129 @@
+namespace npb
+
+priv const ROOT: str = "https://www.youtube.com/youtubei/v1"
+priv const CLIENT_VERSION: str = "2.20250620.01.00"
+priv const USER_AGENT: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+priv const MAX_BODY_BYTES: u64 = 4194304
+
+@derive(std.Json)
+priv struct ClientInfo {
+    clientName: str
+    clientVersion: str
+    hl: str
+}
+
+@derive(std.Json)
+priv struct Context {
+    client: ClientInfo
+}
+
+@derive(std.Json)
+priv struct SearchBody {
+    context: Context
+    query: str
+}
+
+pub fn search_payload(query: str) -> str {
+    std.json.encode(
+        SearchBody {
+            context: Context {
+                client: ClientInfo {
+                    clientName: "WEB",
+                    clientVersion: CLIENT_VERSION.clone(),
+                    hl: "es",
+                },
+            },
+            query: query.clone(),
+        },
+    )
+}
+
+priv fn context_json() -> str {
+    std.json.encode(Context { client: ClientInfo { clientName: "WEB", clientVersion: CLIENT_VERSION.clone(), hl: "es" } })
+}
+
+priv fn direct_request(cmd: str, arg: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    let endpoint = match cmd {
+        "channel" | "playlist" => "browse"
+        "info" => "player"
+        _ => "search"
+    }
+    let body = match cmd {
+        "channel" => "{\"context\":${context_json()},\"browseId\":${std.json.encode(arg)},\"params\":\"EgZ2aWRlb3PyBgQKAjoA\"}"
+        "playlist" => "{\"context\":${context_json()},\"browseId\":\"VL$arg\"}"
+        "info" => "{\"context\":${context_json()},\"videoId\":${std.json.encode(arg)}}"
+        _ => search_payload(arg)
+    }
+    http.ClientRequest.post("$ROOT/$endpoint?prettyPrint=false")
+        .with_header("User-Agent", USER_AGENT)?
+        .with_header("Origin", "https://www.youtube.com")?
+        .with_header("Accept", "application/json")?
+        .with_header("Content-Type", "application/json")?
+        .with_header("X-Youtube-Client-Name", "1")?
+        .with_header("X-Youtube-Client-Version", CLIENT_VERSION)?
+        .with_text_body(body)
+}
+
+priv fn api_url(base: str, cmd: str, arg: str, page: u64, token: str) -> str {
+    let path = "$base/api/v1"
+    match cmd {
+        "channel" => "$path/channels/$arg"
+        "info" => "$path/videos/$arg"
+        "comments" => {
+            let url = "$path/comments/$arg"
+            if !token.is_empty() {
+                url.push("?continuation=")
+                std.url.encode_component(mut url, token)
+            }
+            url
+        }
+        "playlist" => "$path/playlists/$arg?page=$page"
+        _ => {
+            let url = "$path/search?type=video&page=$page&q="
+            std.url.encode_component(mut url, arg)
+            url
+        }
+    }
+}
+
+priv fn request_limits(move req: http.ClientRequest, max_size: u64) -> http.ClientRequest {
+    req.with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 10000, total_ms: 15000, idle_ms: 6000 })
+        .with_max_response_bytes(max_size)
+}
+
+pub fn fetch(base: str, cmd: str, arg: str, page: u64 = 1, token: str = "") -> Page needs { http.Client } {
+    if instance(base) != base || base == "invalid" {
+        return Page { error: "NP_INSTANCE debe ser el origen HTTP o HTTPS de Invidious" }
+    }
+    if cmd != "search" && cmd != "info" && cmd != "channel" && cmd != "comments" && cmd != "playlist" {
+        return Page { error: "Comando desconocido" }
+    }
+    if arg.trim().is_empty() || arg.len() > 1024 || (cmd != "search" && !valid_id(arg)) || page < 1 || page > 1000 {
+        return Page { error: "Identificador, búsqueda o página no válidos" }
+    }
+    if base.is_empty() && (cmd == "comments" || page > 1) {
+        return Page { error: "Configurá NP_INSTANCE con una instancia de Invidious para ver comentarios o más páginas" }
+    }
+    let req = if base.is_empty() {
+        let .Ok(direct) = try direct_request(cmd, arg) else { return Page { error: "Cabeceras no válidas" } }
+        direct
+    } else {
+        http.ClientRequest.get(api_url(base, cmd, arg, page, token))
+    }
+    let limit = if cmd == "search" { MAX_BODY_BYTES } else { 8388608 }
+    let .Ok(response) = try http.Client.execute(request_limits(move req, limit)) else {
+        return Page { error: "No se pudo consultar el proveedor. Revisá la conexión y NP_INSTANCE." }
+    }
+    if response.status != 200 { return Page { error: "El proveedor respondió HTTP ${response.status}" } }
+    parse_page(response.bytes(), cmd, base, arg) ?? Page { error: "Respuesta JSON inválida o incompatible" }
+}
+
+pub fn thumbnail(base: str, url: str) -> Vec<u8> needs { http.Client } {
+    let safe = media_url(base, url)
+    if safe.is_empty() { return [] }
+    let req = http.ClientRequest.get(safe).with_max_response_bytes(524288)
+        .with_timeout(http.ClientTimeout { connect_ms: 2000, total_ms: 4000, headers_ms: 3000, idle_ms: 2000 })
+    let .Ok(response) = try http.Client.execute(req) else { return [] }
+    if response.status != 200 { return [] }
+    response.body
+}

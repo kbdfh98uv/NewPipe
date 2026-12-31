@@ -3,14 +3,6 @@ namespace npb
 pub const MAX_ROWS: u64 = 60
 pub const MAX_DEPTH: u64 = 64
 
-@derive(std.Json)
-pub struct Video {
-    pub id: str
-    pub title: str
-    pub author: str
-    pub duration: str
-}
-
 pub fn prefix(s: str, limit: u64) -> str {
     if s.len() <= limit {
         return s.clone()
@@ -19,7 +11,7 @@ pub fn prefix(s: str, limit: u64) -> str {
     s[0..end].clone()
 }
 
-fn text_of(node: std.json.Cursor, limit: u64) -> str fails { std.json.Bad } {
+priv fn text_of(node: std.json.Cursor, limit: u64) -> str fails { std.json.Bad } {
     if node.kind()? != .Object {
         return ""
     }
@@ -36,7 +28,8 @@ fn text_of(node: std.json.Cursor, limit: u64) -> str fails { std.json.Bad } {
                 if run.kind()? == .Object {
                     if run.get_field("text")? is .Some(part) {
                         if part.kind()? == .Str {
-                            out.push(part.as_str()?)
+                            out.push(prefix(part.as_str()?, limit - out.len()))
+                            if out.len() >= limit { break }
                         }
                     }
                 }
@@ -46,14 +39,14 @@ fn text_of(node: std.json.Cursor, limit: u64) -> str fails { std.json.Bad } {
     prefix(out, limit)
 }
 
-fn field_text(row: std.json.Cursor, key: str, limit: u64) -> str fails { std.json.Bad } {
+priv fn field_text(row: std.json.Cursor, key: str, limit: u64) -> str fails { std.json.Bad } {
     if row.get_field(key)? is .Some(node) {
         return text_of(node, limit)?
     }
     ""
 }
 
-fn add_video(row: std.json.Cursor, mut out: Vec<Video>) fails { std.json.Bad } {
+priv fn add_video(row: std.json.Cursor, mut out: Vec<Video>) fails { std.json.Bad } {
     if row.kind()? != .Object {
         return
     }
@@ -62,9 +55,10 @@ fn add_video(row: std.json.Cursor, mut out: Vec<Video>) fails { std.json.Bad } {
         return
     }
     let id = id_node.as_str()?
-    if id.is_empty() || id.len() > 128 {
+    if !valid_id(id) {
         return
     }
+    for v in out { if v.id == id { return } }
     let author = field_text(row, "ownerText", 128)?
     if author.is_empty() {
         author = field_text(row, "longBylineText", 128)?
@@ -72,9 +66,22 @@ fn add_video(row: std.json.Cursor, mut out: Vec<Video>) fails { std.json.Bad } {
     if author.is_empty() {
         author = field_text(row, "shortBylineText", 128)?
     }
+    let channel: str = ""
+    for key in ["ownerText", "longBylineText", "shortBylineText"] {
+        let .Ok(byline) = try row.field(key) else { continue }
+        let .Ok(parts) = try byline.field("runs") else { continue }
+        let runs = parts
+        if (runs.next_elem() ?? .None) is .Some(run) {
+            channel = nested_text(run, ["navigationEndpoint", "browseEndpoint", "browseId"], 128)
+            if valid_id(channel) { break }
+            channel = ""
+        }
+    }
     out.push(
         Video {
             id: id.clone(),
+            channel_id: channel,
+            thumbnail: "https://i.ytimg.com/vi/$id/mqdefault.jpg",
             title: field_text(row, "title", 300)?,
             author: author,
             duration: field_text(row, "lengthText", 24)?,
@@ -82,7 +89,7 @@ fn add_video(row: std.json.Cursor, mut out: Vec<Video>) fails { std.json.Bad } {
     )
 }
 
-fn walk(node: std.json.Cursor, depth: u64, mut out: Vec<Video>) fails { std.json.Bad } {
+priv fn walk(node: std.json.Cursor, depth: u64, mut out: Vec<Video>) fails { std.json.Bad } {
     if depth >= MAX_DEPTH || out.len() >= MAX_ROWS {
         return
     }
@@ -91,7 +98,7 @@ fn walk(node: std.json.Cursor, depth: u64, mut out: Vec<Video>) fails { std.json
         let fields = node
         while out.len() < MAX_ROWS {
             let .Some(field) = fields.next_field()? else { break }
-            if field.key_eq("videoRenderer") || field.key_eq("gridVideoRenderer") {
+            if field.key_eq("videoRenderer") || field.key_eq("gridVideoRenderer") || field.key_eq("compactVideoRenderer") || field.key_eq("playlistVideoRenderer") {
                 add_video(field.value, mut out)?
             } else {
                 walk(field.value, depth + 1, mut out)?

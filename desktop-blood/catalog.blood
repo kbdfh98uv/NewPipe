@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv fn nested_text(node: std.json.Cursor, path: Vec<str>, limit: u64, at: u64 = 0) -> str {
+    if at == path.len() { return prefix(node.as_str() ?? "", limit) }
+    let .Ok(child) = try node.field(path[at]) else { return "" }
+    nested_text(child, path, limit, at + 1)
+}
+
+priv fn string_field(node: std.json.Cursor, key: str, limit: u64) -> str {
+    prefix(node.str_or(key, "") ?? "", limit)
+}
+
+priv fn number(node: std.json.Cursor, key: str) -> u64 {
+    let .Ok(c) = try node.field(key) else { return 0 }
+    c.as_u64() ?? (std.num.parse_u64(c.as_str() ?? "") ?? 0)
+}
+
+priv fn thumb(node: std.json.Cursor, base: str, id: str) -> str {
+    if (try node.field("videoThumbnails")) is .Ok(images) {
+        let items = images
+        let choice: str = ""
+        while (items.next_elem() ?? .None) is .Some(image) {
+            let url = media_url(base, string_field(image, "url", 4096))
+            if !url.is_empty() {
+                choice = url
+                if number(image, "width") <= 320 { break }
+            }
+        }
+        if !choice.is_empty() { return choice }
+    }
+    if base.is_empty() { "https://i.ytimg.com/vi/$id/mqdefault.jpg" } else { "$base/vi/$id/mqdefault.jpg" }
+}
+
+priv fn api_video(row: std.json.Cursor, base: str, id: str) -> Video {
+    let channel = string_field(row, "authorId", 129)
+    Video {
+        id: id.clone(), title: string_field(row, "title", 300),
+        author: string_field(row, "author", 128),
+        duration: duration(number(row, "lengthSeconds")),
+        channel_id: if valid_id(channel) { channel } else { "" },
+        thumbnail: thumb(row, base, id), detail: string_field(row, "publishedText", 100),
+    }
+}
+
+priv fn add_formats(mut v: Video, row: std.json.Cursor, key: str, base: str) {
+    let .Ok(list) = try row.field(key) else { return }
+    let items = list
+    while v.tracks.len() < 128 {
+        let .Some(item) = items.next_elem() ?? .None else { break }
+        let raw = string_field(item, "url", 16385)
+        let url = media_url(base, raw)
+        if url.is_empty() { continue }
+        let mime = string_field(item, if base.is_empty() { "mimeType" } else { "type" }, 160)
+        let audio = mime.starts_with("audio/")
+        if !audio && !mime.starts_with("video/") { continue }
+        let height = number(item, "height")
+        if height == 0 {
+            let label = string_field(item, "qualityLabel", 32)
+            let end = label.find("p") ?? 0
+            height = std.num.parse_u64(label[0..end]) ?? 0
+        }
+        v.tracks.push(Track {
+            url: url, mime: mime, height: height, bitrate: number(item, "bitrate"),
+            audio_only: audio, video_only: !audio && key == "adaptiveFormats",
+        })
+    }
+}
+
+priv fn info_page(node: std.json.Cursor, base: str, id: str) -> Page {
+    let details = node
+    let media = node
+    if base.is_empty() {
+        let .Ok(d) = try node.field("videoDetails") else {
+            let reason = nested_text(node, ["playabilityStatus", "reason"], 256)
+            return Page { error: if reason.is_empty() { "Vídeo no disponible" } else { reason } }
+        }
+        details = d
+        media = node.field("streamingData") ?? node
+    }
+    if string_field(details, "videoId", 129) != id {
+        return Page { error: "El vídeo recibido no coincide con el solicitado" }
+    }
+    let v = api_video(details, base, id)
+    v.detail = string_field(details, if base.is_empty() { "shortDescription" } else { "description" }, 4096)
+    if base.is_empty() {
+        let channel = string_field(details, "channelId", 129)
+        if valid_id(channel) { v.channel_id = channel }
+    }
+    add_formats(mut v, media, if base.is_empty() { "formats" } else { "formatStreams" }, base)
+    add_formats(mut v, media, "adaptiveFormats", base)
+    for key in ["hlsManifestUrl", "hlsUrl", "dashManifestUrl", "dashUrl"] {
+        let url = media_url(base, string_field(media, key, 16385))
+        if !url.is_empty() { v.tracks.push(Track { url: url, mime: "manifest" }) }
+    }
+    Page { videos: [v] }
+}
+
+priv fn discussion(node: std.json.Cursor) -> Page fails { std.json.Bad } {
+    let page = Page { continuation: string_field(node, "continuation", 4096) }
+    let items = node.field("comments")?
+    while page.comments.len() < MAX_ROWS {
+        let .Some(row) = items.next_elem()? else { break }
+        let body = string_field(row, "content", 4096)
+        if body.is_empty() { continue }
+        page.comments.push(Comment {
+            author: string_field(row, "author", 128), content: body, likes: number(row, "likeCount"),
+            replies: nested_text(row, ["replies", "continuation"], 4096),
+        })
+    }
+    page
+}
+
+priv fn api_list(node: std.json.Cursor, cmd: str, base: str) -> Page fails { std.json.Bad } {
+    let items = node
+    let page = Page {}
+    if cmd != "search" {
+        page.name = string_field(node, if cmd == "channel" { "author" } else { "title" }, 128)
+        page.description = string_field(node, "description", 4096)
+        items = node.field(if cmd == "channel" { "latestVideos" } else { "videos" })?
+    }
+    while page.videos.len() < MAX_ROWS {
+        let .Some(row) = items.next_elem()? else { break }
+        let id = string_field(row, "videoId", 129)
+        if valid_id(id) { page.videos.push(api_video(row, base, id)) }
+    }
+    page
+}
+
+pub fn parse_page(body: [u8], cmd: str, base: str, arg: str) -> Page fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(body)
+    cursor.skip_value()?
+    if !cursor.at_end() { return Page { error: "Contenido adicional después del JSON" } }
+    let node = std.json.Cursor.new(body)
+    let problem = string_field(node, "error", 256)
+    if !problem.is_empty() { return Page { error: problem } }
+    if cmd == "info" { return info_page(node, base, arg) }
+    if cmd == "comments" { return discussion(node)? }
+    if !base.is_empty() { return api_list(node, cmd, base)? }
+    let page = Page { videos: parse_videos(body)? }
+    if cmd == "channel" {
+        page.name = nested_text(node, ["metadata", "channelMetadataRenderer", "title"], 128)
+        page.description = nested_text(node, ["metadata", "channelMetadataRenderer", "description"], 4096)
+        for i in 0..page.videos.len() {
+            if page.videos[i].channel_id.is_empty() { page.videos[i].channel_id = arg.clone() }
+        }
+    }
+    if page.videos.is_empty() && (node.get_field("contents") ?? .None).is_none() {
+        page.error = "YouTube no devolvió contenido compatible"
+    }
+    page
+}

@@ -31,6 +31,6 @@ test "prefix never splits a character" {
 test "search sends the query and reads the results" {
     provide { http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_post("/youtubei/v1/search", 200, r#"{"videoRenderer":{"videoId":"abc"}}"#)
-        assert search("hola")?.len() == 1
+        assert fetch("", "search", "hola").videos.len() == 1
     }
 }
