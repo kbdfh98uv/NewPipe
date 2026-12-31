@@ -1,20 +1,131 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 namespace npb
 
-pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
-        let args = std.os.args()
-        if args.is_empty() {
-            std.sys.Stdio.eprintln("uso: npb <texto a buscar>")
-            return 2
+priv const USAGE: str = """
+VoltTube · escritorio en Blood
+  npb [gui]
+  npb search[:PÁGINA] TEXTO | info ID | channel ID | playlist[:PÁGINA] ID
+  npb comments ID [CONTINUACIÓN] | play URL_O_ID
+  npb subscribe CANAL NOMBRE [GRUPO] | unsubscribe CANAL
+  npb subscriptions | groups | group NOMBRE | feed
+  npb save ID LISTA | unsave ID LISTA | lists | list NOMBRE | history
+  npb import-backup ARCHIVO.zip | export-backup ARCHIVO.zip
+
+NP_INSTANCE (Invidious), NP_DB (newpipe.db), NP_HEIGHT (480), NP_AUDIO_ONLY (1).
+Sin comando, un texto de búsqueda devuelve filas TSV.
+"""
+
+priv fn print_page(cmd: str, result: Page, legacy: bool = false) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !result.error.is_empty() {
+        std.sys.Stdio.eprintln(result.error)
+        return 1
+    }
+    if legacy {
+        for v in result.videos {
+            std.sys.Stdio.write_out("${v.id}\t${v.duration}\t${v.author}\t${v.title}\n")?
         }
-        let result = fetch("", "search", std.text.join(args, " "))
-        if !result.error.is_empty() { std.sys.Stdio.eprintln(result.error); return 1 }
-        let rows = result.videos
-        for i in 0..rows.len() {
-            if rows.get_view(i) is .Some(v) {
-                std.sys.Stdio.write_out("${v.id}\t${v.duration}\t${v.author}\t${v.title}\n")?
+    } else {
+        let text = match cmd {
+            "info" if !result.videos.is_empty() => std.json.encode(result.videos[0])
+            "search" => std.json.encode(result.videos)
+            _ => std.json.encode(result)
+        }
+        std.sys.Stdio.write_out("$text\n")?
+    }
+    0
+}
+
+priv fn feed(base: str, subs: Vec<Video>) -> Page needs { http.Client, std.sys.Clock } {
+    let result = Page { name: "Novedades" }
+    let errors: u64 = 0
+    let start = std.time.Timer.start()
+    for channel in subs {
+        if result.videos.len() >= MAX_ROWS || start.elapsed_ms() >= 30000 { break }
+        let page = fetch(base, "channel", channel.channel_id)
+        if !page.error.is_empty() { errors += 1; continue }
+        for i in 0..page.videos.len() {
+            if i >= 10 || result.videos.len() >= MAX_ROWS { break }
+            result.videos.push(page.videos[i].clone())
+        }
+    }
+    if errors > 0 {
+        result.description = "Canales no disponibles: $errors"
+        if result.videos.is_empty() { result.error = result.description.clone() }
+    }
+    result
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(USAGE)
+    2
+}
+
+priv fn cli(args: Vec<str>, s: Settings) -> u8 needs { Sql, Mpv, http.Client, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { StorageError, std.sys.IoError } {
+    if args.is_empty() { return usage() }
+    let parts = args[0].split(":")
+    let cmd = parts[0]
+    let page = if parts.len() > 1 { std.num.parse_u64(parts[1]) ?? 0 } else { 1 }
+    let arg = std.text.join(args.slice(1, args.len()), " ")
+    if cmd == "-h" || cmd == "--help" {
+        std.sys.Stdio.write_out("$USAGE\n")?
+        return 0
+    }
+    if cmd == "search" || cmd == "channel" || cmd == "playlist" || cmd == "info" || cmd == "comments" {
+        if arg.trim().is_empty() || parts.len() > 2 { return usage() }
+        let id = if cmd == "info" || cmd == "comments" { video_id(args[1]) } else { arg.clone() }
+        let token = if cmd == "comments" && args.len() > 2 { args[2].clone() } else { "" }
+        return print_page(cmd, fetch(s.base, cmd, id, page, token))?
+    }
+    match cmd {
+        "subscriptions" | "groups" | "lists" | "history" | "feed" => {}
+        "save" | "unsave" | "subscribe" => { if args.len() < 3 { return usage() } }
+        "list" | "group" | "play" | "unsubscribe" | "export-backup" | "import-backup" => {
+            if arg.trim().is_empty() { return usage() }
+        }
+        _ => return print_page("search", fetch(s.base, "search", std.text.join(args, " ")), true)?
+    }
+    open_db(std.sys.Env.var_non_empty("NP_DB").unwrap_or("newpipe.db"))?
+    defer Sql.close()
+    match cmd {
+        "export-backup" => export_backup(arg)?
+        "import-backup" => import_backup(arg)?
+        "subscribe" => subscribe(args[1], args[2], if args.len() > 3 { args[3].clone() } else { "" })?
+        "unsubscribe" => unsubscribe(arg)?
+        "save" | "unsave" => {
+            let name = std.text.join(args.slice(2, args.len()), " ")
+            let id = video_id(args[1])
+            if id.is_empty() || name.trim().is_empty() { return usage() }
+            if cmd == "unsave" {
+                unsave(id, name)?
+            } else {
+                let result = fetch(s.base, "info", id)
+                if result.videos.is_empty() { return print_page(cmd, result)? }
+                record(result.videos[0], name)?
             }
         }
-        0
+        "feed" => return print_page(cmd, feed(s.base, library("subscriptions", "", page)?.videos))?
+        "play" => {
+            let result = playable(s, arg)
+            if result.videos.is_empty() { return print_page(cmd, result)? }
+            return play_cli(s, result.videos[0])?
+        }
+        _ => return print_page(cmd, library(cmd, arg, page)?)?
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { Sql, Mpv, tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let args = std.os.args()
+        cli(args, settings()) catch {
+            StorageError {} => {
+                std.sys.Stdio.eprintln("No se pudo abrir o actualizar la biblioteca. Comprobá la ruta, el esquema Room v9 y el archivo ZIP. La exportación requiere un destino nuevo.")
+                1
+            }
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Error de entrada o salida")
+                1
+            }
+        }
     }
 }

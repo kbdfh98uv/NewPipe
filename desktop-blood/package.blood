@@ -4,7 +4,7 @@ Package {
     entry: "npb.main"
     ffi: Ffi {
         symbols: ["vt_*"]
-        common: Link { c_sources: ["native/database.c"], libs: ["sqlite3"] }
+        common: Link { c_sources: ["native/database.c", "native/player.c"], libs: ["sqlite3", "mpv"] }
     }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

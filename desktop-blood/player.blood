@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv extern service Mpv {
+    fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, nano: i32) -> i32 = "vt_player_start"
+    fn stop() = "vt_player_stop"
+    fn poll(wait_ms: i32) -> i32 = "vt_player_poll"
+    fn time(duration: i32) -> u64 = "vt_time"
+    fn control(cmd: std.ffi.CStr, arg: std.ffi.CStr, mode: std.ffi.CStr) = "vt_control"
+}
+
+pub struct Settings {
+    pub base: str = ""
+    pub height: u64 = 480
+    pub audio: bool = false
+    pub headless: bool = false
+}
+
+priv fn settings() -> Settings needs { std.sys.Env } {
+    let height = std.num.parse_u64(std.sys.Env.var("NP_HEIGHT").unwrap_or("480")) ?? 480
+    Settings {
+        base: instance(std.sys.Env.var("NP_INSTANCE").unwrap_or("")),
+        height: if height >= 144 && height <= 4320 { height } else { 480 },
+        audio: std.sys.Env.var("NP_AUDIO_ONLY").unwrap_or("") == "1",
+        headless: std.sys.Env.var("NP_HEADLESS").unwrap_or("") == "1",
+    }
+}
+
+priv fn direct_url(arg: str) -> str {
+    let .Ok(u) = try std.url.parse(arg) else { return "" }
+    if (u.scheme != "http" && u.scheme != "https") || !u.userinfo.is_empty() || u.host.is_empty() { return "" }
+    u.text.clone()
+}
+
+priv fn playable(s: Settings, arg: str) -> Page needs { http.Client } {
+    let id = video_id(arg)
+    if id.is_empty() {
+        let url = direct_url(arg)
+        if url.is_empty() { return Page { error: "Se esperaba un ID o una URL HTTP(S)" } }
+        return Page { videos: [Video { id: url.clone(), title: prefix(url, 160), tracks: [Track { url: url }] }] }
+    }
+    let result = fetch(s.base, "info", id)
+    if !result.error.is_empty() && s.base.is_empty() && !result.error.contains("coincide") {
+        // The public WEB player may not expose usable formats. Let libmpv try
+        // its installed yt-dlp hook on the original canonical video only.
+        return Page { videos: [Video { id: id.clone(), title: id.clone() }] }
+    }
+    result
+}
+
+priv fn start_player(s: Settings, v: Video, wid: u64, resume: u64, fallback: bool = false) -> bool needs { Mpv } {
+    let tracks = select_tracks(v.tracks, s.height, s.audio)
+    let format: str = ""
+    if tracks.url.is_empty() || fallback {
+        if !s.base.is_empty() || !valid_id(v.id) { return false }
+        tracks.url = canonical_url(v.id)
+        tracks.audio = ""
+        format = if s.audio { "bestaudio/best" } else { "bestvideo[height<=${s.height}]+bestaudio/best[height<=${s.height}]" }
+    }
+    provide { std.mem.Arena } {
+        let .Ok(video) = try std.ffi.CStr.from_str(tracks.url) else { return false }
+        let .Ok(audio) = try std.ffi.CStr.from_str(tracks.audio) else { return false }
+        let .Ok(fmt) = try std.ffi.CStr.from_str(format) else { return false }
+        Mpv.start(video, audio, fmt, wid, resume, if s.audio { 1 } else { 0 },
+            if s.headless { 1 } else { 0 }, if s.height <= 360 { 1 } else { 0 }) == 1
+    }
+}
+
+priv fn save_position(id: str, position: u64, length: u64) needs { Sql } fails { StorageError } {
+    if position == 0 { return }
+    checkpoint(id, if length > 0 && position + 3000 >= length { 0 } else { position })?
+}
+
+priv fn play_cli(s: Settings, v: Video) -> u8 needs { Mpv, Sql, std.sys.Stdio } fails { StorageError } {
+    let resume = progress(v.id)
+    if !start_player(s, v, 0, resume) {
+        std.sys.Stdio.eprintln("No hay pistas compatibles o libmpv no pudo iniciarse.")
+        return 1
+    }
+    defer Mpv.stop()
+    let playing = false
+    let retried = select_tracks(v.tracks, s.height, s.audio).url.is_empty()
+    let last: u64 = 0
+    let length: u64 = 0
+    let saved: u64 = 0
+    loop {
+        let status = Mpv.poll(200)
+        if status == 1 {
+            playing = true
+            record(v)?
+        } else if status == 2 {
+            if playing { checkpoint(v.id, 0)? }
+            return 0
+        } else if status == 3 || status < 0 {
+            if playing { save_position(v.id, last, length)? }
+            if status == 3 { return 0 }
+            if !playing && !retried && start_player(s, v, 0, resume, true) {
+                retried = true
+                continue
+            }
+            std.sys.Stdio.eprintln("No se pudo reproducir el vídeo. Para YouTube directo instalá yt-dlp.")
+            return 1
+        }
+        if playing {
+            let now = Mpv.time(0)
+            if now > 0 { last = now }
+            if length == 0 { length = Mpv.time(1) }
+            if last > saved + 5000 || last + 5000 < saved {
+                save_position(v.id, last, length)?
+                saved = last
+            }
+        }
+    }
+}

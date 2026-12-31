@@ -18,6 +18,7 @@ priv extern service Sql {
     fn create_file(path: std.ffi.CStr, data: [u8]) -> i32 = "vt_create_file"
 }
 
+@derive(Copy)
 priv struct StorageError {}
 
 priv fn script(sql: str) needs { Sql } fails { StorageError } {
