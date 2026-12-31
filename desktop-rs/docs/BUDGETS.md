@@ -10,11 +10,11 @@ Los perfiles ajustan varios presupuestos; no son límites duros de memoria total
 
 | Perfil | Resolución inicial | Texturas en RAM | Miniaturas en disco | Demuxer delante / detrás |
 |---|---:|---:|---:|---:|
-| Nano | 360p | 4 MiB | 32 MiB | 8 / 1 MiB |
+| Nano | 360p | 4 MiB | 32 MiB | 1 MiB / 128 KiB |
 | Potato | 480p | 8 MiB | 64 MiB | 16 / 8 MiB |
 | Normal | 720p | 16 MiB | 100 MiB | 20 / 8 MiB |
 
-En una instalación nueva, la detección automática elige Nano con hasta 4 GiB de RAM o menos de 768 MiB disponibles. Elige Normal con más de dos núcleos, al menos 7 GiB de RAM y 2 GiB disponibles; en los demás casos usa Potato. Un `settings.json` existente conserva las preferencias guardadas. Nano también limita las texturas de interfaz a 1024 px por lado y abre una ventana de 800 × 450 px. Su caché de vídeo usa 8 MiB delante y 1 MiB detrás (el modo Solo audio conserva 2 / 1 MiB).
+En una instalación nueva, la detección automática elige Nano con hasta 4 GiB de RAM o menos de 768 MiB disponibles. Elige Normal con más de dos núcleos, al menos 7 GiB de RAM y 2 GiB disponibles; en los demás casos usa Potato. Un `settings.json` existente conserva las preferencias guardadas. Nano también limita las texturas de interfaz a 1024 px por lado y abre una ventana de 800 × 450 px. Su caché de vídeo usa 1 MiB delante y 128 KiB detrás (el modo Solo audio conserva 2 / 1 MiB).
 
 El límite de resolución afecta a las pistas explícitas. Un manifiesto adaptativo puede seleccionar otra calidad a través de libmpv. La selección manual puede tener reglas distintas de la automática. Los buffers de demuxer pueden multiplicarse si se utilizan pistas separadas de audio y vídeo.
 
@@ -24,7 +24,7 @@ Nano además reduce tamaño de miniaturas, concurrencia y actividad de caché. E
 
 La cola de trabajos del extractor también se reduce de 8 a 2 entradas en Nano. El cliente HTTP de miniaturas conserva como máximo una conexión inactiva en Nano y dos en los demás perfiles. El extractor mantiene hasta cuatro conexiones HTTP inactivas, con un máximo de dos por servidor, para reutilizar ambas conexiones del feed en paralelo. El feed se mezcla como modelos `StreamInfo` tipados y conserva solo una clave compacta de fecha por video; no se crea un árbol `serde_json::Value` intermedio. La vista del reproductor almacena sus acciones por cuadro en una matriz fija en la pila, sin asignar un `Vec` temporal al dibujar los controles. La caché se serializa directamente desde esos modelos.
 
-La reproducción espera hasta 3 segundos de datos al recuperarse de un underrun en Nano, y hasta 2 segundos en otros perfiles. El transporte HTTP de libmpv puede reintentar desconexiones TCP/TLS y respuestas 429/5xx hasta cinco veces, con un máximo de 30 segundos de espera de reconexión y un timeout de red de 30 segundos. En compilaciones de libmpv con libcurl, YouTube CDN usa opcionalmente solicitudes Range de 8 MiB; Nano reduce el buffer de libcurl a 2 MiB. Las opciones se ignoran de forma segura cuando esa versión no las ofrece. Las consultas de Invidious admiten hasta 8 segundos por petición; el cliente conserva límites más cortos de conexión (4 s) y primera respuesta (6 s). En reproducción se permite descartar cuadros antes de decodificarlos cuando la CPU no llega a tiempo, priorizando audio continuo sobre procesar cada cuadro. Nano mantiene el pool extra de superficies de hardware en 2 y la cola de presentación en 1 incluso al elegir manualmente más de 360p; por encima de 360p conserva hasta dos hilos de decodificación en lugar de imponer uno solo. El efecto visual ambiental del reproductor también se omite en Nano. El perfil puede ajustar límites dinámicamente según la memoria que informa el sistema. Los valores de perfil no incluyen la memoria de vídeo, el servidor de ventanas ni otros procesos.
+La reproducción espera hasta 3 segundos de datos al recuperarse de un underrun en Nano, y hasta 2 segundos en otros perfiles. El transporte HTTP de libmpv puede reintentar desconexiones TCP/TLS y respuestas 429/5xx hasta cinco veces, con un máximo de 30 segundos de espera de reconexión y un timeout de red de 30 segundos. En compilaciones de libmpv con libcurl, YouTube CDN usa opcionalmente solicitudes Range de 8 MiB; Nano reduce el buffer de libcurl a 128 KiB por conexión (con 2 MiB se medían unos 5 MiB adicionales de memoria privada por cada flujo, sin beneficio de amortiguación a 480p). Las opciones se ignoran de forma segura cuando esa versión no las ofrece. Las consultas de Invidious admiten hasta 8 segundos por petición; el cliente conserva límites más cortos de conexión (4 s) y primera respuesta (6 s). En reproducción se permite descartar cuadros antes de decodificarlos cuando la CPU no llega a tiempo, priorizando audio continuo sobre procesar cada cuadro. Nano mantiene el pool extra de superficies de hardware en 2 y la cola de presentación en 1 incluso al elegir manualmente más de 360p; por encima de 360p conserva hasta dos hilos de decodificación en lugar de imponer uno solo. El efecto visual ambiental del reproductor también se omite en Nano. El perfil puede ajustar límites dinámicamente según la memoria que informa el sistema. Los valores de perfil no incluyen la memoria de vídeo, el servidor de ventanas ni otros procesos.
 
 | Recurso | Nano | Potato y Normal |
 |---|---:|---:|
@@ -77,6 +77,18 @@ Hubo una ejecución por variante. Los datos no prueban ausencia de fugas ni son 
 En una prueba separada con 241 miniaturas únicas, se registraron 78,2 MiB con una miniatura, 87,5 MiB con 121 y 94,7 MiB con 241. El crecimiento incluye texturas residentes.
 
 El banco `np-ui --bench-ui` dibuja cuadros de egui con datos sintéticos. No realiza consultas de red, no reproduce vídeo y no mide la GPU. Sus artefactos sirven para comparar componentes de UI y asignadores, no para afirmar el coste de una sesión completa.
+
+### Sesión completa en Windows con vídeo de YouTube (2026-12-31)
+
+Ventana completa de np-ui (compilación de release empaquetada) en un Intel N100 con 4 GiB de RAM y Windows 11, reproduciendo `dQw4w9WgXcQ` a 480p H.264 con el perfil Nano (decodificación por software) y la resolución de red mediana del momento:
+
+| Métrica | Reproducción (media de 45 s) | UI en reposo |
+|---|---:|---:|
+| Memoria privada | 96,3-99,0 MiB | 24,6 MiB |
+| GPU total | 2,8-3,0 % | 0 % |
+| CPU (sobre un núcleo) | 4,9-6,6 % | 0 % |
+
+La serie de 45 segundos se estabiliza sin crecimiento y una sesión de 120 segundos reproduce el vídeo completo (213 s) sin fugas. Los límites Nano de demuxer (1 MiB delante, 128 KiB detrás) y de libcurl (128 KiB por conexión) son los que mantienen el proceso por debajo de 100 MiB: con 4 MiB de demuxer y 2 MiB de buffer por flujo la misma escena alcanzaba 110-112 MiB de memoria privada. La pista de audio y la de vídeo abren dos demuxers y dos conexiones, por eso cada límite se paga dos veces. Estas cifras corresponden a esta máquina y a esta red; no garantizan el mismo consumo en otros equipos.
 
 ## Objetivos, no garantías
 
@@ -152,7 +164,7 @@ El script de ventana utiliza Xvfb, ImageMagick, FFmpeg con libx264, xdotool y ut
 
 ### Confirmar hardware decoding
 
-Durante una reproducción normal, consulta el diagnóstico de mpv y confirma `hwdec-current`. En Linux, `vainfo` ayuda a conocer lo que expone VA-API; en Windows hay que confirmar D3D11VA en el reproductor y contrastarlo con herramientas del sistema. Un perfil guardado o `hwdec=auto-safe` no demuestra por sí mismo que el vídeo se esté decodificando en la GPU.
+Durante una reproducción normal, consulta el diagnóstico de mpv y confirma `hwdec-current`. En Linux, `vainfo` ayuda a conocer lo que expone VA-API; en Windows hay que confirmar D3D11VA en el reproductor y contrastarlo con herramientas del sistema. Un perfil guardado o `hwdec=auto-safe` no demuestra por sí mismo que el vídeo se esté decodificando en la GPU. Además, hasta 480p con H.264 el reproductor pide decodificación por software a propósito (ahorro de memoria y de GPU), así que `hwdec-current` puede leer `no` sin que haya ningún fallo.
 
 ## Cómo interpretar una posible fuga
 

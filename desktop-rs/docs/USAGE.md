@@ -95,13 +95,15 @@ Los perfiles reúnen límites de calidad, cachés y buffers. Son presupuestos pa
 
 | Perfil | Límite inicial | Caché de texturas | Demuxer delante / detrás |
 |---|---:|---:|---:|
-| Nano | 360p | 4 MiB | 4 / 1 MiB |
+| Nano | 360p | 4 MiB | 1 MiB / 128 KiB |
 | Potato | 480p | 8 MiB | 16 / 8 MiB |
 | Normal | 720p | 16 MiB | 20 / 8 MiB |
 
 El límite de altura se aplica principalmente a pistas explícitas. Un manifiesto adaptativo puede seleccionar otras calidades mediante libmpv. También pueden existir superficies de decodificación, memoria de las bibliotecas, buffers transitorios y memoria reservada por el controlador que no están incluidas en estos valores.
 
 Empieza con el perfil que resulte más estable para tu equipo. Si hay pausas por red, una calidad menor o un buffer delantero mayor puede ayudar, aunque también puede aumentar la memoria usada. Para comparar resultados, registra la plataforma, el perfil, la fuente, la resolución y el método de decodificación.
+
+Hasta 480p con H.264 el reproductor pide decodificación por software a propósito: medido en un Intel N100 con Windows 11, libera unos 16 MiB de memoria privada y unos 33 MiB de memoria compartida de GPU frente a D3D11VA y evita el motor de decodificación de vídeo (de 7,4 % a 3,9 % de GPU en total) a cambio de unos 3 puntos porcentuales más de CPU (10 % de un núcleo reproduciendo 480p30). Por encima de 480p, o con VP9/AV1, vuelve a pedirse `hwdec=auto-safe`.
 
 ## 8. Proveedores y privacidad
 

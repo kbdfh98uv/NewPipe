@@ -17,16 +17,16 @@ for($i=1;$i -le $Seconds;$i++){
     $perf=Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$ProcessId" -ErrorAction SilentlyContinue
     $gpu=Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -Filter "Name LIKE 'pid_$($ProcessId)_%'" -ErrorAction SilentlyContinue
     [pscustomobject]@{
-        seconds=$s
-        cpu_pct_one_core=$cpu
-        rss_kib=$p.WorkingSet64/1024
-        peak_kib=$p.PeakWorkingSet64/1024
-        below_100_mib=($p.PeakWorkingSet64 -lt 100MB)
-        private_commit_kib=$p.PrivateMemorySize64/1024
-        private_resident_kib=if($perf){$perf.WorkingSetPrivate/1024}
-        shared_resident_kib=if($perf){($perf.WorkingSet-$perf.WorkingSetPrivate)/1024}
-        dedicated_gpu_kib=if($gpu){($gpu|Measure-Object DedicatedUsage -Sum).Sum/1024}
-        shared_gpu_kib=if($gpu){($gpu|Measure-Object SharedUsage -Sum).Sum/1024}
+        seconds=$s;
+        cpu_pct_one_core=$cpu;
+        rss_kib=$p.WorkingSet64/1024;
+        peak_kib=$p.PeakWorkingSet64/1024;
+        below_100_mib=($p.PeakWorkingSet64 -lt 100MB);
+        private_commit_kib=$p.PrivateMemorySize64/1024;
+        private_resident_kib=if($perf){$perf.WorkingSetPrivate/1024}else{0};
+        shared_resident_kib=if($perf){($perf.WorkingSet-$perf.WorkingSetPrivate)/1024}else{0};
+        dedicated_gpu_kib=if($gpu){($gpu|Measure-Object DedicatedUsage -Sum).Sum/1024}else{0};
+        shared_gpu_kib=if($gpu){($gpu|Measure-Object SharedUsage -Sum).Sum/1024}else{0};
         threads=$p.Threads.Count
     }
 }

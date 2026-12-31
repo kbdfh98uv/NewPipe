@@ -58,8 +58,8 @@ struct Output {
     window: Option<u64>,
     audio_only: bool,
     nano: bool,
-    ahead: u8,
-    back: u8,
+    ahead: String,
+    back: String,
     decoder_limit: Option<u8>,
 }
 
@@ -344,7 +344,24 @@ impl Player {
                 let _ = set(h, c"curl-connect-timeout".as_ptr(), c"6".as_ptr());
                 let _ = set(h, c"curl-max-request-size".as_ptr(), c"8MiB".as_ptr());
                 if s.nano() {
-                    let _ = set(h, c"curl-buffer-size".as_ptr(), c"2MiB".as_ptr());
+                    // 2 MiB per connection (video + audio) added ~5 MB of
+                    // private memory on top of the demux cache without any
+                    // measurable buffering benefit at 480p on a N100.
+                    let _ = set(h, c"curl-buffer-size".as_ptr(), c"128KiB".as_ptr());
+                }
+            }
+            // Diagnostic overrides for benchmarks. Same idea as NP_TEST_HEADLESS:
+            // never set in a release, only when explicitly asked to probe costs.
+            if let Ok(extra) = std::env::var("NP_MPV_OPTIONS") {
+                let mut ekey = [0; 64];
+                let mut evalue = [0; 256];
+                for pair in extra.split(',').filter(|s| !s.is_empty()) {
+                    let Some((k, v)) = pair.split_once('=') else {
+                        continue;
+                    };
+                    let name = c_string(k, &mut ekey)?;
+                    let data = c_string(v, &mut evalue)?;
+                    let _ = set(h, name.as_ptr(), data.as_ptr());
                 }
             }
             check(initialize(h))?;

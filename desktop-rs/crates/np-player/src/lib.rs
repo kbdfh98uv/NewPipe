@@ -254,13 +254,20 @@ pub fn options(s: &Settings) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-fn demux_limits(s: &Settings) -> (u8, u8) {
-    // Audio playback in Nano keeps over a minute of typical 128 kbit/s
-    // audio available within a 2 MiB ceiling. Leave other profiles unchanged.
+fn demux_limits(s: &Settings) -> (String, String) {
+    let ahead = s.ahead_mib.clamp(s.min_ahead(), 24);
     if s.nano() && s.audio_only {
-        (2, s.back_mib.min(1))
+        // Audio playback in Nano keeps over a minute of typical 128 kbit/s
+        // audio available within a 2 MiB ceiling. Leave other profiles alone.
+        ("2MiB".into(), format!("{}MiB", s.back_mib.min(1)))
+    } else if s.nano() && s.back_mib <= 1 {
+        // The Nano preset asks for 128 KiB of back-cache: on the N100 each
+        // demuxer (video + audio) allocated a full MiB for it, ~1.8 MB that
+        // measurably pushed YouTube playback past the 100 MB budget.
+        // Explicit larger values from a saved profile stay honoured.
+        (format!("{ahead}MiB"), "128KiB".into())
     } else {
-        (s.ahead_mib.clamp(s.min_ahead(), 24), s.back_mib.min(8))
+        (format!("{ahead}MiB"), format!("{}MiB", s.back_mib.min(8)))
     }
 }
 
@@ -282,9 +289,19 @@ fn decoder_limit(s: &Settings) -> Option<u8> {
 fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
     let nano = s.nano();
     let (ahead, back) = demux_limits(s);
+    // Software H.264 up to 480p costs about 3% of one core on a low-end iGPU
+    // but frees ~16 MiB of private memory, ~33 MiB of GPU shared memory and
+    // the whole video-decode engine (~3.7% GPU) that the d3d11va surface pool
+    // needs. Above 480p, or for VP9/AV1, the CPU cost outgrows that saving and
+    // the hardware decoder stays in charge. Measured on Intel N100, 480p30.
+    let hwdec = if !s.audio_only && s.height <= 480 && s.codec == "h264" {
+        "no"
+    } else {
+        "auto-safe"
+    };
     let mut opts: Vec<(&'static str, Cow<'a, str>)> = Vec::with_capacity(32);
     opts.extend([
-        ("hwdec", Cow::Borrowed("auto-safe")),
+        ("hwdec", Cow::Borrowed(hwdec)),
         ("cache", "yes".into()),
         ("cache-pause", "yes".into()),
         ("cache-pause-initial", "yes".into()),
@@ -299,8 +316,8 @@ fn playback_options<'a>(s: &Settings) -> Vec<(&'static str, Cow<'a, str>)> {
             "force-window",
             if s.audio_only { "no" } else { "yes" }.into(),
         ),
-        ("demuxer-max-bytes", format!("{ahead}MiB").into()),
-        ("demuxer-max-back-bytes", format!("{back}MiB").into()),
+        ("demuxer-max-bytes", ahead.into()),
+        ("demuxer-max-back-bytes", back.into()),
         ("vid", if s.audio_only { "no" } else { "auto" }.into()),
         ("ytdl", "no".into()),
         ("load-scripts", "no".into()),
@@ -607,8 +624,8 @@ fn nano_limits_survive_player_options() {
     s.preset("nano");
     let opts = options(&s);
     for (key, value) in [
-        ("demuxer-max-bytes", "8MiB"),
-        ("demuxer-max-back-bytes", "1MiB"),
+        ("demuxer-max-bytes", "1MiB"),
+        ("demuxer-max-back-bytes", "128KiB"),
         ("cache-pause-wait", "3"),
         ("stream-buffer-size", "128KiB"),
         ("hwdec-extra-frames", "2"),
@@ -622,9 +639,30 @@ fn nano_limits_survive_player_options() {
             "{key}"
         );
     }
-    // Older saved profiles used a smaller read-ahead limit.
-    s.ahead_mib = 4;
-    assert!(options(&s).contains(&("demuxer-max-bytes", "8MiB".into())));
+    // Saved profiles from before the 1 MiB Nano ceiling may ask for more;
+    // explicit values above the floor are still honoured.
+    s.ahead_mib = 2;
+    assert!(options(&s).contains(&("demuxer-max-bytes", "2MiB".into())));
+}
+
+#[cfg(feature = "mpv")]
+#[test]
+fn small_h264_skips_the_hw_decoder() {
+    let mut s = Settings::default();
+    s.preset("nano");
+    s.height = 480;
+    assert!(options(&s).contains(&("hwdec", "no".into())));
+    // Taller video needs the hardware decoder again.
+    s.height = 720;
+    assert!(options(&s).contains(&("hwdec", "auto-safe".into())));
+    // VP9/AV1 software decode costs far more than H.264 at the same height.
+    s.height = 480;
+    s.codec = "vp9".into();
+    assert!(options(&s).contains(&("hwdec", "auto-safe".into())));
+    // Audio-only playback never decodes video; keep the default request.
+    s.codec = "h264".into();
+    s.audio_only = true;
+    assert!(options(&s).contains(&("hwdec", "auto-safe".into())));
 }
 
 #[test]

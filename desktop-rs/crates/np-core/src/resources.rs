@@ -69,11 +69,15 @@ impl Settings {
         self.profile == "nano"
     }
     pub fn min_ahead(&self) -> u8 {
-        if self.nano() { 8 } else { 16 }
+        if self.nano() { 1 } else { 16 }
     }
     pub fn preset(&mut self, profile: &str) {
         let (name, height, textures, disk, ahead, back) = match profile {
-            "nano" => ("nano", 360, 4, 32, 8, 1),
+            // 1 MiB of read-ahead keeps a 480p YouTube stream (≈0.5 Mbps,
+            // ~12 s of video) playable while capping mpv's demux cache at
+            // ~1 MiB per stream; 4 MiB pushed the process over the 100 MB
+            // budget on a 4 GB N100 (measured 2026-12-31).
+            "nano" => ("nano", 360, 4, 32, 1, 1),
             "normal" => ("normal", 720, 16, 100, 20, 8),
             _ => ("potato", 480, 8, 64, 16, 8),
         };
@@ -128,7 +132,7 @@ fn resource_presets() {
     assert!(s.nano());
     assert_eq!(
         (s.height, s.ahead_mib, s.back_mib, s.textures_mib),
-        (360, 8, 1, 4)
+        (360, 1, 1, 4)
     );
     s.instance = "http://localhost".into();
     s.audio_only = true;

@@ -235,6 +235,16 @@ struct App {
     selected_height: u32,
     #[cfg(feature = "mpv")]
     surface: Option<surface::Surface>,
+    /// Argumento (ruta local, ID o URL) abierto una vez al arrancar por el
+    /// diagnóstico NP_BENCH_PLAY, para medir ventana completa (UI + player)
+    /// sin depender de la red, o con ella cuando no es una ruta de archivo.
+    #[cfg(feature = "mpv")]
+    bench_play: Option<String>,
+    /// Diagnóstico: ¿NP_BENCH_PLAY estaba activo al arrancar? Si lo está,
+    /// los cambios de estado del reproductor se anotan en stderr.
+    bench_diag: bool,
+    /// Inicio de la corrida de diagnóstico (para cronometrar el fin).
+    bench_t0: std::time::Instant,
     db: Db,
     s: Settings,
     cache: thumb::Cache,
@@ -365,6 +375,10 @@ impl App {
             probe: None,
             #[cfg(feature = "mpv")]
             surface: None,
+            #[cfg(feature = "mpv")]
+            bench_play: std::env::var("NP_BENCH_PLAY").ok(),
+            bench_diag: std::env::var("NP_BENCH_PLAY").is_ok(),
+            bench_t0: std::time::Instant::now(),
             cache: thumb::Cache::new(ctx.clone(), &s)?,
             db,
             s,
@@ -589,6 +603,9 @@ impl App {
         {
             // Once per selection, even when there is no lower compatible track.
             let below = std::mem::take(&mut self.selected_height);
+            if self.bench_diag {
+                eprintln!("NP_DIAG downshift from={below}");
+            }
             match self.try_alternative(Some(below)) {
                 Ok(true) => self.status = "Se redujo la calidad por falta de datos".into(),
                 Ok(false) => (),
@@ -601,6 +618,12 @@ impl App {
         }
         match event {
             Ok(Some(np_player::Outcome::Failed(code))) => {
+                if self.bench_diag {
+                    eprintln!(
+                        "NP_DIAG failed code={code} buffering={:?}",
+                        self.buffering_since
+                    );
+                }
                 // If a fresh URL never started, prefer an untried server to retrying that URL.
                 if self.candidate.is_some()
                     && self.pending.is_none()
@@ -632,6 +655,9 @@ impl App {
                 }
             }
             Ok(Some(np_player::Outcome::Ended)) => {
+                if self.bench_diag {
+                    eprintln!("NP_DIAG ended t={:?}", self.bench_t0.elapsed());
+                }
                 self.status = "Fin de la reproducción".into();
                 let _ = self.db.progress(&self.current, Some(0));
                 self.end_session();
@@ -642,12 +668,20 @@ impl App {
                 }
             }
             Ok(Some(np_player::Outcome::Closed)) => {
+                if self.bench_diag {
+                    eprintln!("NP_DIAG closed");
+                }
                 // The mpv core is gone: keep the saved position and do not advance.
                 self.checkpoint_progress();
                 self.end_session();
                 self.status = "Reproductor cerrado".into();
             }
-            Err(e) => self.status = e,
+            Err(e) => {
+                if self.bench_diag {
+                    eprintln!("NP_DIAG err={e}");
+                }
+                self.status = e
+            }
             _ => (),
         }
     }
@@ -779,6 +813,52 @@ impl App {
             }
         }
         Ok(())
+    }
+    /// Diagnostic: plays a local file through the regular playback path, or
+    /// resolves a YouTube ID/URL with the extractor first, so benchmarks can
+    /// measure UI + player together (RAM, CPU and GPU) in either mode.
+    #[cfg(feature = "mpv")]
+    fn bench_open(&mut self, arg: &str, frame: &mut eframe::Frame) {
+        // Match the quality whose budget the measurement claims to verify.
+        self.s.height = 480;
+        self.tab = 3;
+        let mut item = if Path::new(arg).is_file() {
+            StreamInfo {
+                id: "bench".into(),
+                title: "bench".into(),
+                tracks: vec![np_core::Track {
+                    url: Arc::from(arg.to_owned().into_boxed_str()),
+                    mime: "video/mp4".into(),
+                    height: 480,
+                    bitrate: 0,
+                    fps: 30,
+                    role: Default::default(),
+                    label: String::new(),
+                }],
+                ..Default::default()
+            }
+        } else {
+            match np_extractor::playback_item(&self.s.instance, arg, true) {
+                Ok((item, _server)) => item,
+                Err(error) => {
+                    self.status = format!("NP_BENCH_PLAY: {error}");
+                    return;
+                }
+            }
+        };
+        if self.bench_diag {
+            for t in &item.tracks {
+                eprintln!(
+                    "NP_DIAG track h={} mime={} url={}",
+                    t.height,
+                    t.mime,
+                    t.url.chars().take(160).collect::<String>()
+                );
+            }
+        }
+        if let Err(e) = self.play(frame, &mut item) {
+            self.status = e;
+        }
     }
     #[cfg(not(feature = "mpv"))]
     fn play(&mut self, _: &eframe::Frame, _: &mut StreamInfo) -> Result<(), String> {
@@ -1187,6 +1267,12 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
+        // One-shot benchmark entry point: open a local file through the normal
+        // playback path, or resolve a YouTube ID/URL through the extractor.
+        #[cfg(feature = "mpv")]
+        if let Some(arg) = self.bench_play.take() {
+            self.bench_open(&arg, frame);
+        }
         self.check_timer(&ctx);
         #[cfg(feature = "mpv")]
         self.events(&ctx);
