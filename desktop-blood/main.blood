@@ -1,0 +1,70 @@
+namespace npb
+
+const SEARCH_URL: str = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
+const CLIENT_VERSION: str = "2.20250620.01.00"
+const USER_AGENT: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+const MAX_BODY_BYTES: u64 = 4194304
+
+@derive(std.Json)
+struct ClientInfo {
+    clientName: str
+    clientVersion: str
+    hl: str
+}
+
+@derive(std.Json)
+struct Context {
+    client: ClientInfo
+}
+
+@derive(std.Json)
+struct SearchBody {
+    context: Context
+    query: str
+}
+
+pub fn search_payload(query: str) -> str {
+    std.json.encode(
+        SearchBody {
+            context: Context {
+                client: ClientInfo {
+                    clientName: "WEB",
+                    clientVersion: CLIENT_VERSION.clone(),
+                    hl: "es",
+                },
+            },
+            query: query.clone(),
+        },
+    )
+}
+
+pub fn search(query: str) -> Vec<Video> needs { http.Client } fails { http.ClientError, http.InvalidHeader, std.json.Bad } {
+    let req = http.ClientRequest.post(SEARCH_URL)
+        .with_header("User-Agent", USER_AGENT)?
+        .with_header("Origin", "https://www.youtube.com")?
+        .with_header("Accept", "application/json")?
+        .with_header("Content-Type", "application/json")?
+        .with_header("X-Youtube-Client-Name", "1")?
+        .with_header("X-Youtube-Client-Version", CLIENT_VERSION)?
+        .with_text_body(search_payload(query))
+        .with_max_response_bytes(MAX_BODY_BYTES)
+    let response = http.Client.execute(req)?.filter_status_ok()?
+    parse_videos(response.bytes())?
+}
+
+pub fn main() -> u8 fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("uso: npb <texto a buscar>")
+            return 2
+        }
+        let rows = search(std.text.join(args, " "))?
+        for i in 0..rows.len() {
+            if rows.get_view(i) is .Some(v) {
+                std.sys.Stdio.write_out("${v.id}\t${v.duration}\t${v.author}\t${v.title}\n")?
+            }
+        }
+        0
+    }
+}

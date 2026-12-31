@@ -1,0 +1,113 @@
+namespace npb
+
+pub const MAX_ROWS: u64 = 60
+pub const MAX_DEPTH: u64 = 64
+
+@derive(std.Json)
+pub struct Video {
+    pub id: str
+    pub title: str
+    pub author: str
+    pub duration: str
+}
+
+pub fn prefix(s: str, limit: u64) -> str {
+    if s.len() <= limit {
+        return s.clone()
+    }
+    let end: u64 = s.floor_char_boundary(limit)
+    s[0..end].clone()
+}
+
+fn text_of(node: std.json.Cursor, limit: u64) -> str fails { std.json.Bad } {
+    if node.kind()? != .Object {
+        return ""
+    }
+    if node.get_field("simpleText")? is .Some(simple) {
+        if simple.kind()? == .Str {
+            return prefix(simple.as_str()?, limit)
+        }
+    }
+    let out: str = ""
+    if node.get_field("runs")? is .Some(runs) {
+        if runs.kind()? == .Array {
+            let items = runs
+            while items.next_elem()? is .Some(run) {
+                if run.kind()? == .Object {
+                    if run.get_field("text")? is .Some(part) {
+                        if part.kind()? == .Str {
+                            out.push(part.as_str()?)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    prefix(out, limit)
+}
+
+fn field_text(row: std.json.Cursor, key: str, limit: u64) -> str fails { std.json.Bad } {
+    if row.get_field(key)? is .Some(node) {
+        return text_of(node, limit)?
+    }
+    ""
+}
+
+fn add_video(row: std.json.Cursor, mut out: Vec<Video>) fails { std.json.Bad } {
+    if row.kind()? != .Object {
+        return
+    }
+    let .Some(id_node) = row.get_field("videoId")? else { return }
+    if id_node.kind()? != .Str {
+        return
+    }
+    let id = id_node.as_str()?
+    if id.is_empty() || id.len() > 128 {
+        return
+    }
+    let author = field_text(row, "ownerText", 128)?
+    if author.is_empty() {
+        author = field_text(row, "longBylineText", 128)?
+    }
+    if author.is_empty() {
+        author = field_text(row, "shortBylineText", 128)?
+    }
+    out.push(
+        Video {
+            id: id.clone(),
+            title: field_text(row, "title", 300)?,
+            author: author,
+            duration: field_text(row, "lengthText", 24)?,
+        },
+    )
+}
+
+fn walk(node: std.json.Cursor, depth: u64, mut out: Vec<Video>) fails { std.json.Bad } {
+    if depth >= MAX_DEPTH || out.len() >= MAX_ROWS {
+        return
+    }
+    let kind = node.kind()?
+    if kind == .Object {
+        let fields = node
+        while out.len() < MAX_ROWS {
+            let .Some(field) = fields.next_field()? else { break }
+            if field.key_eq("videoRenderer") || field.key_eq("gridVideoRenderer") {
+                add_video(field.value, mut out)?
+            } else {
+                walk(field.value, depth + 1, mut out)?
+            }
+        }
+    } else if kind == .Array {
+        let items = node
+        while out.len() < MAX_ROWS {
+            let .Some(item) = items.next_elem()? else { break }
+            walk(item, depth + 1, mut out)?
+        }
+    }
+}
+
+pub fn parse_videos(body: [u8]) -> Vec<Video> fails { std.json.Bad } {
+    let out: Vec<Video> = []
+    walk(std.json.Cursor.new(body), 0, mut out)?
+    out
+}

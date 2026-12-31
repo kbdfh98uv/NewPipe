@@ -1,0 +1,36 @@
+namespace npb
+
+test "a malformed renderer keeps the videos around it" {
+    let body = r#"[{"gridVideoRenderer":{"videoId":"first","title":{"simpleText":"uno"}}},{"videoRenderer":false},{"videoRenderer":["no"]},{"nested":{"videoRenderer":{"videoId":"second","title":{"runs":[{"text":"do"},{"text":"s"}]},"ownerText":{"runs":[{"text":"canal"}]},"lengthText":{"simpleText":"1:02"}}}}]"#
+    let rows = parse_videos(std.bytes.of_str(body))?
+    assert rows.len() == 2
+    let .Some(second) = rows.get_view(1) else { assert false }
+    assert second.id == "second"
+    assert second.title == "dos"
+    assert second.author == "canal"
+    assert second.duration == "1:02"
+}
+
+test "rows stop at the page limit" {
+    let body: str = "["
+    for i in 0..70 {
+        if i > 0 {
+            body.push(",")
+        }
+        body.push("{\"videoRenderer\":{\"videoId\":\"v$i\"}}")
+    }
+    body.push("]")
+    assert parse_videos(std.bytes.of_str(body))?.len() == 60
+}
+
+test "prefix never splits a character" {
+    assert prefix("aé", 2) == "a"
+    assert prefix("abc", 8) == "abc"
+}
+
+test "search sends the query and reads the results" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/youtubei/v1/search", 200, r#"{"videoRenderer":{"videoId":"abc"}}"#)
+        assert search("hola")?.len() == 1
+    }
+}
