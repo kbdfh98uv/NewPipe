@@ -35,7 +35,7 @@ priv fn library_action(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails {
     }
 }
 
-priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails { StorageError } {
+priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv, std.sys.Fs } fails { StorageError } {
     if key >= 100 { choose(mut s, (key - 100).to_u64())?; return }
     if key >= 80 && key != 90 { controls(mut s, key)?; return }
     if key >= 31 && key <= 36 { library_action(mut s, key)?; return }
@@ -51,6 +51,18 @@ priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails { StorageE
         }
         7 | 90 => {
             if s.full { fullscreen(mut s, false) } else { go_back(mut s) }
+        }
+        64 => {
+            s.config.profile = match s.config.profile {
+                "nano" => "potato"
+                "potato" => "normal"
+                _ => "nano"
+            }
+            s.config.height = profile_height(s.config.profile)
+            preferences(s.config)
+        }
+        65 => {
+            set_text(9, if save_settings(s.config) { "Preferencias guardadas." } else { "No se pudieron guardar las preferencias." })
         }
         17 => {
             s.config.height = match s.config.height {
@@ -100,7 +112,7 @@ priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails { StorageE
 }
 
 priv fn event_loop(mut s: Desktop, jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, current: std.sync.Atomic<u64>)
-    needs { Gtk, Mpv, Sql, std.sys.Clock } {
+    needs { Gtk, Mpv, Sql, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     navigate(mut s, Route {}, false)
     let timer = std.time.Timer.start()
     loop {
@@ -127,16 +139,18 @@ priv fn event_loop(mut s: Desktop, jobs: std.sync.Channel<Job>, replies: std.syn
             if (try event(mut s, key)) is .Err(_) { set_text(9, "No se pudo actualizar la biblioteca.") }
         }
     }
-    let _ = try end_playback(mut s, false)
+    if (try end_playback(mut s, false)) is .Err(_) {
+        std.sys.Stdio.eprintln("No se pudo guardar la última posición.")
+    }
 }
 
-priv fn desktop(config: Settings) -> u8 needs { Gtk, Sql, Mpv, http.Client, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+priv fn desktop(config: Settings) -> u8 needs { Gtk, Sql, Mpv, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if !create_window(config) {
         std.sys.Stdio.eprintln("VoltTube necesita una sesión gráfica GTK. Ejecutá npb --help para usar la CLI.")
         return 1
     }
     defer Gtk.quit()
-    if (try open_db(std.sys.Env.var_non_empty("NP_DB").unwrap_or("newpipe.db"))) is .Err(_) {
+    if (try open_db(config.db)) is .Err(_) {
         std.sys.Stdio.eprintln("No se pudo abrir la biblioteca Room v9. Revisá NP_DB.")
         return 1
     }

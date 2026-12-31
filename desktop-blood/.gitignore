@@ -7,3 +7,6 @@
 *.o
 *.obj
 /npb
+/newpipe.db*
+/portable
+/.b2-link-*/

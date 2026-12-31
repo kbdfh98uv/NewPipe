@@ -26,6 +26,7 @@ priv struct Reply {
 // invalidates the old generation, including its remaining thumbnail work.
 priv fn worker(jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, current: std.sync.Atomic<u64>)
     needs { http.Client, std.sys.Clock } {
+    let .Ok(images) = try cache.Cache.new<str, Vec<u8>>(cache.Config { max_entries: 96, max_weight: 2097152 }) else { return }
     while (try jobs.recv()) is .Ok(job) {
         let serial = job.serial
         if serial != current.load(.Acquire) { continue }
@@ -45,7 +46,16 @@ priv fn worker(jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, cu
         for i in 0..urls.len() {
             if serial != current.load(.Acquire) || std.tasks.scope_cancelled() { break }
             if urls[i].is_empty() { continue }
-            let bytes = thumbnail(base, urls[i])
+            let key = "$base ${urls[i]}"
+            let bytes = if images.get(key) is .Some(hit) {
+                hit
+            } else {
+                let data = thumbnail(base, urls[i])
+                if !data.is_empty() {
+                    let _ = images.put_weighted(key, data.clone(), data.len())
+                }
+                data
+            }
             if bytes.is_empty() { continue }
             if replies.send(Reply { serial: serial, index: i, cover: bytes }) is .Err(_) { return }
         }

@@ -40,7 +40,7 @@ priv fn feed(base: str, subs: Vec<Video>) -> Page needs { http.Client, std.sys.C
     let errors: u64 = 0
     let start = std.time.Timer.start()
     for channel in subs {
-        if result.videos.len() >= MAX_ROWS || start.elapsed_ms() >= 30000 { break }
+        if std.tasks.scope_cancelled() || result.videos.len() >= MAX_ROWS || start.elapsed_ms() >= 30000 { break }
         let page = fetch(base, "channel", channel.channel_id)
         if !page.error.is_empty() { errors += 1; continue }
         for i in 0..page.videos.len() {
@@ -60,7 +60,7 @@ priv fn usage() -> u8 needs { std.sys.Stdio } {
     2
 }
 
-priv fn cli(args: Vec<str>, s: Settings) -> u8 needs { Sql, Mpv, http.Client, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { StorageError, std.sys.IoError } {
+priv fn cli(args: Vec<str>, s: Settings) -> u8 needs { Sql, Mpv, http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { StorageError, std.sys.IoError } {
     if args.is_empty() { return usage() }
     let parts = args[0].split(":")
     let cmd = parts[0]
@@ -84,7 +84,7 @@ priv fn cli(args: Vec<str>, s: Settings) -> u8 needs { Sql, Mpv, http.Client, st
         }
         _ => return print_page("search", fetch(s.base, "search", std.text.join(args, " ")), true)?
     }
-    open_db(std.sys.Env.var_non_empty("NP_DB").unwrap_or("newpipe.db"))?
+    open_db(s.db)?
     defer Sql.close()
     match cmd {
         "export-backup" => export_backup(arg)?

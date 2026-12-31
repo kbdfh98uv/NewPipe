@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+pub struct Settings {
+    pub db: str = "newpipe.db"
+    pub base: str = ""
+    pub height: u64 = 480
+    pub profile: str = "potato"
+    pub audio: bool = false
+    pub headless: bool = false
+}
+
+@derive(std.Json)
+priv struct Preferences {
+    instance: str
+    height: u64
+    profile: str
+    audio_only: bool
+}
+
+priv fn database_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("NP_DB") is .Some(db) { return db }
+    let exe = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    let dir = std.path.parent(exe) ?? "."
+    if std.sys.Fs.exists(std.path.join(dir, "portable")) ?? false { return std.path.join(dir, "newpipe.db") }
+    "newpipe.db"
+}
+
+priv fn profile_height(name: str) -> u64 {
+    match name {
+        "nano" => 360
+        "normal" => 1080
+        _ => 480
+    }
+}
+
+priv fn settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let db = database_path()
+    let sidecar = "$db.settings.json"
+    let path = if std.sys.Fs.exists(sidecar) ?? false { sidecar } else { std.path.join(std.path.parent(db) ?? ".", "settings.json") }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) ?? std.bytes.Bytes.new()
+    let node = std.json.Cursor.new(data.view_of())
+    let profile = std.sys.Env.var("NP_PROFILE").unwrap_or(node.str_or("profile", "potato") ?? "potato")
+    let preferred = if std.sys.Env.var("NP_PROFILE").is_some() { 0 } else { number(node, "height") }
+    let height = std.num.parse_u64(std.sys.Env.var("NP_HEIGHT").unwrap_or("")) ?? preferred
+    let default_audio = if node.bool_or("audio_only", false) ?? false { "1" } else { "0" }
+    Settings {
+        db: db, profile: if profile == "nano" || profile == "normal" { profile.clone() } else { "potato" },
+        base: instance(std.sys.Env.var("NP_INSTANCE").unwrap_or(node.str_or("instance", "") ?? "")),
+        height: if height >= 144 && height <= 4320 { height } else { profile_height(profile) },
+        audio: std.sys.Env.var("NP_AUDIO_ONLY").unwrap_or(default_audio) == "1",
+        headless: std.sys.Env.var("NP_HEADLESS").unwrap_or("") == "1",
+    }
+}
+
+priv fn save_settings(s: Settings) -> bool needs { std.sys.Fs } {
+    if s.base == "invalid" { return false }
+    let data = std.json.encode(Preferences { instance: s.base.clone(), height: s.height, profile: s.profile.clone(), audio_only: s.audio })
+    (try std.sys.Fs.write_atomic("${s.db}.settings.json", std.bytes.of_str(data))) is .Ok(_)
+}

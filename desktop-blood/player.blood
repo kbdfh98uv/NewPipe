@@ -9,23 +9,6 @@ priv extern service Mpv {
     fn control(cmd: std.ffi.CStr, arg: std.ffi.CStr, mode: std.ffi.CStr) = "vt_control"
 }
 
-pub struct Settings {
-    pub base: str = ""
-    pub height: u64 = 480
-    pub audio: bool = false
-    pub headless: bool = false
-}
-
-priv fn settings() -> Settings needs { std.sys.Env } {
-    let height = std.num.parse_u64(std.sys.Env.var("NP_HEIGHT").unwrap_or("480")) ?? 480
-    Settings {
-        base: instance(std.sys.Env.var("NP_INSTANCE").unwrap_or("")),
-        height: if height >= 144 && height <= 4320 { height } else { 480 },
-        audio: std.sys.Env.var("NP_AUDIO_ONLY").unwrap_or("") == "1",
-        headless: std.sys.Env.var("NP_HEADLESS").unwrap_or("") == "1",
-    }
-}
-
 priv fn direct_url(arg: str) -> str {
     let .Ok(u) = try std.url.parse(arg) else { return "" }
     if (u.scheme != "http" && u.scheme != "https") || !u.userinfo.is_empty() || u.host.is_empty() { return "" }
@@ -62,7 +45,7 @@ priv fn start_player(s: Settings, v: Video, wid: u64, resume: u64, fallback: boo
         let .Ok(audio) = try std.ffi.CStr.from_str(tracks.audio) else { return false }
         let .Ok(fmt) = try std.ffi.CStr.from_str(format) else { return false }
         Mpv.start(video, audio, fmt, wid, resume, if s.audio { 1 } else { 0 },
-            if s.headless { 1 } else { 0 }, if s.height <= 360 { 1 } else { 0 }) == 1
+            if s.headless { 1 } else { 0 }, if s.profile == "nano" { 1 } else { 0 }) == 1
     }
 }
 

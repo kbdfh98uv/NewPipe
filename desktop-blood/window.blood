@@ -87,6 +87,7 @@ priv fn card(index: u64, title: str, sub: str, time: str, detail: str, video: bo
 }
 
 priv fn preferences(s: Settings) needs { Gtk } {
+    set_text(64, "Perfil  ·  ${s.profile}")
     set_text(17, "Calidad  ·  ${s.height}p")
     set_text(18, if s.audio { "Solo audio  ✓" } else { "Vídeo y audio" })
     set_text(19, if s.base.is_empty() { "YouTube directo" } else { "Invidious" })
@@ -110,9 +111,11 @@ priv fn create_window(s: Settings) -> bool needs { Gtk } {
     widget(16, 4, "button", "Reproductor", "nav")
     widget(62, 4, "label", "", "", true)
     widget(63, 4, "label", "PREFERENCIAS", "section")
+    widget(64, 4, "button")
     widget(17, 4, "button")
     widget(18, 4, "button")
     widget(19, 4, "button")
+    widget(65, 4, "button", "Guardar ajustes")
     widget(5, 1, "col", "", "body", true)
     widget(6, 5, "row")
     widget(7, 6, "button", "←")
