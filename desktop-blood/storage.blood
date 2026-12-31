@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv extern service Sql {
+    fn open(path: std.ffi.CStr) -> i32 = "vt_open"
+    fn close() = "vt_close"
+    fn script(sql: std.ffi.CStr) -> i32 = "vt_script"
+    fn prepare(sql: std.ffi.CStr) -> i32 = "vt_prepare"
+    fn bind(index: i32, data: [u8]) -> i32 = "vt_bind"
+    fn step() -> i32 = "vt_step"
+    fn column(index: i32, mut buf: [u8]) -> u64 = "vt_column"
+    fn finish() = "vt_finish"
+    fn stage(data: [u8]) -> i32 = "vt_stage"
+    fn unstage() = "vt_unstage"
+    fn restore() -> i32 = "vt_restore"
+    fn snapshot() -> u64 = "vt_snapshot"
+    fn copy_snapshot(mut buf: [u8]) = "vt_copy_snapshot"
+    fn create_file(path: std.ffi.CStr, data: [u8]) -> i32 = "vt_create_file"
+}
+
+priv struct StorageError {}
+
+priv fn script(sql: str) needs { Sql } fails { StorageError } {
+    provide { std.mem.Arena } {
+        let .Ok(s) = try std.ffi.CStr.from_str(sql) else { fail StorageError {} }
+        if Sql.script(s) == 0 { fail StorageError {} }
+    }
+}
+
+priv fn prepare(sql: str, args: Vec<str>) needs { Sql } fails { StorageError } {
+    provide { std.mem.Arena } {
+        let .Ok(s) = try std.ffi.CStr.from_str(sql) else { fail StorageError {} }
+        if Sql.prepare(s) == 0 { fail StorageError {} }
+    }
+    for i in 0..args.len() {
+        if Sql.bind((i + 1).to_i32(), std.bytes.of_str(args[i])) == 0 { fail StorageError {} }
+    }
+}
+
+priv fn column(index: i32) -> str needs { Sql } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = Sql.column(index, mut buf.items.slice_mut(0, buf.len()))
+    std.bytes.to_str(buf.slice(0, n)) ?? ""
+}
+
+priv fn execute(sql: str, args: Vec<str>) needs { Sql } fails { StorageError } {
+    defer Sql.finish()
+    prepare(sql, args)?
+    if Sql.step() != 0 { fail StorageError {} }
+}
+
+priv fn single(sql: str, args: Vec<str> = []) -> str needs { Sql } fails { StorageError } {
+    defer Sql.finish()
+    prepare(sql, args)?
+    let result = Sql.step()
+    if result < 0 { fail StorageError {} }
+    if result == 1 { column(0) } else { "" }
+}
+
+priv fn validate_db(full: bool) needs { Sql } fails { StorageError } {
+    if single("PRAGMA user_version")? != "9" ||
+        single("SELECT identity_hash FROM room_master_table WHERE id=42")? != "7591e8039faa74d8c0517dc867af9d3e" ||
+        single("PRAGMA quick_check(1)")? != "ok" { fail StorageError {} }
+    if full {
+        if single("PRAGMA integrity_check(1)")? != "ok" || single("PRAGMA foreign_key_check")? != "" ||
+            single("SELECT name FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1")? != "" {
+            fail StorageError {}
+        }
+        for query in [SUBS, HISTORY, LISTS, GROUPS, SAVED, PROGRESS] {
+            defer Sql.finish()
+            prepare(query, [])?
+        }
+    }
+}
+
+priv fn open_db(path: str) needs { Sql } fails { StorageError } {
+    provide { std.mem.Arena } {
+        let .Ok(p) = try std.ffi.CStr.from_str(path) else { fail StorageError {} }
+        if Sql.open(p) == 0 { fail StorageError {} }
+    }
+    errdefer Sql.close()
+    script("PRAGMA foreign_keys=ON; PRAGMA cache_size=-512; PRAGMA mmap_size=0; BEGIN")?
+    if single("SELECT count(*) FROM sqlite_master")? == "0" { script(SCHEMA)? }
+    validate_db(false)?
+    script("COMMIT")?
+}

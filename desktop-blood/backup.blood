@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv const DB_LIMIT: u64 = 67108864
+
+priv fn export_data() -> Vec<u8> needs { Sql } fails { StorageError } {
+    validate_db(true)?
+    let size = Sql.snapshot()
+    if size == 0 || size > DB_LIMIT { fail StorageError {} }
+    let buf = Vec.filled<u8>(size, 0)
+    Sql.copy_snapshot(mut buf.items.slice_mut(0, size))
+    let archive = zip.Archive.new()
+    if (try archive.put("newpipe.db", buf, .Stored)) is .Err(_) { fail StorageError {} }
+    zip.Archive.to_bytes(archive)
+}
+
+priv fn export_backup(path: str) needs { Sql } fails { StorageError } {
+    let bytes = export_data()?
+    provide { std.mem.Arena } {
+        let .Ok(p) = try std.ffi.CStr.from_str(path) else { fail StorageError {} }
+        if Sql.create_file(p, bytes) == 0 { fail StorageError {} }
+    }
+}
+
+// Until restore(), SQL only sees the isolated in-memory candidate.
+priv fn import_data(data: [u8]) needs { Sql } fails { StorageError } {
+    let opts = zip.Options { max_entries: 128, max_entry_bytes: DB_LIMIT, max_archive_bytes: DB_LIMIT + 1048576, max_inflated_bytes: DB_LIMIT + 1048576 }
+    let .Ok(archive) = try zip.Archive.from_bytes_with(data, opts) else { fail StorageError {} }
+    let .Ok(bytes) = try archive.bytes("newpipe.db", opts) else { fail StorageError {} }
+    defer Sql.unstage()
+    if Sql.stage(bytes) == 0 { fail StorageError {} }
+    validate_db(true)?
+    if Sql.restore() == 0 { fail StorageError {} }
+}
+
+priv fn import_backup(path: str) needs { Sql, std.sys.Fs } fails { StorageError } {
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded(path, DB_LIMIT + 1048576) else { fail StorageError {} }
+    import_data(data.view_of())?
+}

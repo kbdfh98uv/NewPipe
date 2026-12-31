@@ -2,6 +2,10 @@ Package {
     name: "npb"
     version: "0.1.0"
     entry: "npb.main"
+    ffi: Ffi {
+        symbols: ["vt_*"]
+        common: Link { c_sources: ["native/database.c"], libs: ["sqlite3"] }
+    }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }

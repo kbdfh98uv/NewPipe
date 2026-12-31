@@ -1,0 +1,49 @@
+namespace npb
+
+test "open Room schema" {
+    provide { Sql } {
+        open_db(":memory:")?
+        defer Sql.close()
+        validate_db(true)?
+    }
+}
+
+test "subscriptions with groups and quotes use bound parameters" {
+    provide { Sql } {
+        open_db(":memory:")?
+        defer Sql.close()
+        subscribe("UC_a", "L'été", "Cine")?
+        subscribe("UC_a", "L'été", "Cine")?
+        assert library("subscriptions")?.videos.len() == 1
+        assert library("groups")?.videos[0].title == "Cine"
+        assert library("group", "Cine")?.videos[0].channel_id == "UC_a"
+        assert library("group", "' OR 1=1 --")?.videos.is_empty()
+        unsubscribe("UC_a")?
+        assert library("group", "Cine")?.videos.is_empty()
+    }
+}
+
+test "history and playlist are separate, ZIP backup restores progress" {
+    provide { Sql } {
+        open_db(":memory:")?
+        defer Sql.close()
+        let v = Video { id: "one", title: "Una prueba", author: "Autor" }
+        record(v, "Después")?
+        record(v, "Después")?
+        assert library("history")?.videos.is_empty()
+        assert library("list", "Después")?.videos.len() == 1
+        record(v)?
+        checkpoint("one", 12345)?
+        assert progress("one") == 12345
+        assert library("history")?.videos[0].progress_ms == 12345
+        let data = export_data()?
+        unsave(v.id, "Después")?
+        assert library("list", "Después")?.videos.is_empty()
+        checkpoint("one", 0)?
+        assert (try import_data([0, 1])) is .Err(_)
+        assert progress("one") == 0
+        import_data(data)?
+        assert progress("one") == 12345
+        assert library("list", "Después")?.videos[0].id == "one"
+    }
+}
