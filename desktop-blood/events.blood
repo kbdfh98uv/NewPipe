@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv fn library_action(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails { StorageError } {
+    let v = selected(s)
+    let name = input(37)
+    match key {
+        31 => navigate(mut s, Route { kind: "channel", arg: v.channel_id.clone() })
+        32 => {
+            let subscribed = single("SELECT uid FROM subscriptions WHERE service_id=0 AND url=?1", [channel_url(v.channel_id)])? != ""
+            if subscribed && name.is_empty() {
+                unsubscribe(v.channel_id)?
+                set_text(9, "Se quitó la suscripción local.")
+            } else {
+                subscribe(v.channel_id, if v.author.is_empty() { v.channel_id.clone() } else { v.author.clone() }, name)?
+                set_text(9, if name.is_empty() { "Suscripción guardada." } else { "Canal agregado al grupo $name." })
+            }
+            actions(s)
+            set_text(37, "")
+        }
+        33 => {
+            let list = if name.is_empty() { "Ver más tarde" } else { name.clone() }
+            record(v, list)?
+            set_text(9, "Guardado en $list.")
+            set_text(37, "")
+        }
+        34 => navigate(mut s, Route { kind: "comments", arg: v.id.clone() })
+        35 => begin_playback(mut s, v)?
+        36 => {
+            s.removing = !s.removing
+            set_text(36, if s.removing { "Cancelar" } else { "Activar eliminación" })
+            set_text(9, if s.removing { "Seleccioná el vídeo que querés quitar de la lista." } else { "" })
+        }
+        _ => {}
+    }
+}
+
+priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails { StorageError } {
+    if key >= 100 { choose(mut s, (key - 100).to_u64())?; return }
+    if key >= 80 && key != 90 { controls(mut s, key)?; return }
+    if key >= 31 && key <= 36 { library_action(mut s, key)?; return }
+    if key >= 10 && key <= 16 {
+        let tabs = ["home", "feed", "subscriptions", "groups", "history", "lists", "player"]
+        navigate(mut s, Route { kind: tabs[(key - 10).to_u64()].clone() })
+        return
+    }
+    match key {
+        2 | 3 => {
+            let query = input(2)
+            if !query.is_empty() { navigate(mut s, search_route(query)) }
+        }
+        7 | 90 => {
+            if s.full { fullscreen(mut s, false) } else { go_back(mut s) }
+        }
+        17 => {
+            s.config.height = match s.config.height {
+                360 => 480
+                480 => 720
+                720 => 1080
+                1080 => 2160
+                _ => 360
+            }
+            preferences(s.config)
+            set_text(9, "Calidad máxima para la próxima reproducción: ${s.config.height}p")
+        }
+        18 => {
+            s.config.audio = !s.config.audio
+            preferences(s.config)
+            set_text(9, "Modo actualizado para la próxima reproducción.")
+        }
+        19 => show(44, true)
+        45 | 46 => {
+            let base = instance(input(45))
+            if base != "invalid" && local_instance(base) != local_instance(s.config.base) {
+                set_text(9, "Para cambiar entre un servidor local y uno público, reiniciá VoltTube con NP_INSTANCE.")
+                return
+            }
+            if base == "invalid" { set_text(9, "Escribí el origen completo, por ejemplo https://ejemplo.org"); return }
+            s.config.base = base
+            preferences(s.config)
+            let route = s.route.clone()
+            navigate(mut s, route, false)
+        }
+        47 => { show(44, false); preferences(s.config) }
+        24 | 25 | 26 | 27 => {
+            let topics = ["Documentales", "Ciencia", "Tecnología", "Viajes"]
+            let topic = topics[(key - 24).to_u64()]
+            set_text(2, topic)
+            navigate(mut s, search_route(topic))
+        }
+        38 => go_back(mut s)
+        39 => {
+            let route = s.route.clone()
+            route.page += 1
+            route.token = s.page.continuation.clone()
+            navigate(mut s, route)
+        }
+        _ => {}
+    }
+}
+
+priv fn event_loop(mut s: Desktop, jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, current: std.sync.Atomic<u64>)
+    needs { Gtk, Mpv, Sql, std.sys.Clock } {
+    navigate(mut s, Route {}, false)
+    let timer = std.time.Timer.start()
+    loop {
+        if s.serial != current.load(.Relaxed) { current.store(s.serial, .Release) }
+        if s.pending is .Some(job) {
+            if jobs.try_send(job.clone()) is .Ok(_) { s.pending = .None }
+        }
+        while replies.try_recv() is .Ok(reply) {
+            if reply.serial != s.serial { continue }
+            if !reply.cover.is_empty() {
+                Gtk.cover(reply.index.to_i32(), reply.cover)
+            } else {
+                s.page = reply.page
+                render(s)
+            }
+        }
+        if timer.elapsed_ms() >= 150 {
+            timer = std.time.Timer.start()
+            if (try tick(mut s)) is .Err(_) { set_text(9, "No se pudo guardar el progreso.") }
+        }
+        let key = Gtk.next()
+        if key < 0 { break }
+        if key > 0 {
+            if (try event(mut s, key)) is .Err(_) { set_text(9, "No se pudo actualizar la biblioteca.") }
+        }
+    }
+    let _ = try end_playback(mut s, false)
+}
+
+priv fn desktop(config: Settings) -> u8 needs { Gtk, Sql, Mpv, http.Client, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    if !create_window(config) {
+        std.sys.Stdio.eprintln("VoltTube necesita una sesión gráfica GTK. Ejecutá npb --help para usar la CLI.")
+        return 1
+    }
+    defer Gtk.quit()
+    if (try open_db(std.sys.Env.var_non_empty("NP_DB").unwrap_or("newpipe.db"))) is .Err(_) {
+        std.sys.Stdio.eprintln("No se pudo abrir la biblioteca Room v9. Revisá NP_DB.")
+        return 1
+    }
+    defer Sql.close()
+    let jobs = std.sync.Channel.new<Job>(2)
+    let replies = std.sync.Channel.new<Reply>(4)
+    let current = std.sync.Atomic.new<u64>(0)
+    let state = Desktop { config: config.clone() }
+    scope {
+        let work = fork { worker(jobs, replies, current) }
+        event_loop(mut state, jobs, replies, current)
+        current.store(0, .Release)
+        jobs.close()
+        replies.close()
+        std.tasks.Task.cancel(move work)
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move replies)
+    0
+}

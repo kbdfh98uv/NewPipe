@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv struct Route {
+    kind: str = "home"
+    arg: str = ""
+    page: u64 = 1
+    token: str = ""
+}
+
+priv struct Job {
+    serial: u64
+    route: Route
+    settings: Settings
+    rows: Vec<Video> = []
+}
+
+priv struct Reply {
+    serial: u64
+    page: Page = Page {}
+    cover: Vec<u8> = []
+    index: u64 = 0
+}
+
+// Network requests and thumbnails stay off the GTK thread. A new navigation
+// invalidates the old generation, including its remaining thumbnail work.
+priv fn worker(jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, current: std.sync.Atomic<u64>)
+    needs { http.Client, std.sys.Clock } {
+    while (try jobs.recv()) is .Ok(job) {
+        let serial = job.serial
+        if serial != current.load(.Acquire) { continue }
+        let r = job.route
+        let base = job.settings.base
+        let page = match r.kind {
+            "feed" => feed(base, job.rows)
+            "info" => playable(job.settings, r.arg)
+            "covers" => Page { videos: job.rows.clone() }
+            _ => fetch(base, r.kind, r.arg, r.page, r.token)
+        }
+        let urls: Vec<str> = []
+        for v in page.videos { urls.push(v.thumbnail.clone()) }
+        if r.kind != "covers" {
+            if replies.send(Reply { serial: serial, page: page }) is .Err(_) { return }
+        }
+        for i in 0..urls.len() {
+            if serial != current.load(.Acquire) || std.tasks.scope_cancelled() { break }
+            if urls[i].is_empty() { continue }
+            let bytes = thumbnail(base, urls[i])
+            if bytes.is_empty() { continue }
+            if replies.send(Reply { serial: serial, index: i, cover: bytes }) is .Err(_) { return }
+        }
+    }
+}
+
+priv fn search_route(query: str) -> Route {
+    let input = query.trim()
+    if input.starts_with("https://") || input.starts_with("http://") {
+        if (try std.url.parse(input)) is .Ok(link) {
+            if link.host == "youtube.com" || link.host.ends_with(".youtube.com") {
+                if link.path.starts_with("/channel/") { return Route { kind: "channel", arg: channel_id(link.path) } }
+                if link.path == "/playlist" {
+                    return Route { kind: "playlist", arg: std.url.query_param(link.query.unwrap_or(""), "list") ?? "" }
+                }
+            }
+        }
+        return Route { kind: "info", arg: input }
+    }
+    for cmd in ["channel", "info", "playlist"] {
+        if input.starts_with("$cmd:") {
+            return Route { kind: cmd.clone(), arg: input[cmd.len() + 1..input.len()].trim() }
+        }
+    }
+    Route { kind: "search", arg: input }
+}

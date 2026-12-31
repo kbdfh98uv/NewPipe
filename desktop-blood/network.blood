@@ -93,7 +93,7 @@ priv fn request_limits(move req: http.ClientRequest, max_size: u64) -> http.Clie
 
 pub fn fetch(base: str, cmd: str, arg: str, page: u64 = 1, token: str = "") -> Page needs { http.Client } {
     if instance(base) != base || base == "invalid" {
-        return Page { error: "NP_INSTANCE debe ser el origen HTTP o HTTPS de Invidious" }
+        return Page { error: "NP_INSTANCE requiere HTTPS, salvo en localhost" }
     }
     if cmd != "search" && cmd != "info" && cmd != "channel" && cmd != "comments" && cmd != "playlist" {
         return Page { error: "Comando desconocido" }

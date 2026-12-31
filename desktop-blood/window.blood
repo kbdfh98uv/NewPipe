@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv extern service Gtk {
+    fn window(css: std.ffi.CStr) -> i32 = "vt_window"
+    fn add(id: i32, parent: i32, kind: std.ffi.CStr, text: std.ffi.CStr, css: std.ffi.CStr, expand: i32) = "vt_add"
+    fn text(id: i32, text: std.ffi.CStr) = "vt_text"
+    fn read(id: i32, mut buf: [u8]) -> u64 = "vt_read"
+    fn visible(id: i32, show: i32) = "vt_visible"
+    fn highlight(id: i32, on: i32) = "vt_highlight"
+    fn progress(id: i32, position: u64, end: u64) = "vt_progress"
+    fn full(on: i32) = "vt_full"
+    fn wid(id: i32) -> u64 = "vt_wid"
+    fn next() -> i32 = "vt_next"
+    fn quit() = "vt_quit"
+    fn clear(id: i32) = "vt_clear"
+    fn card(parent: i32, index: i32, title: std.ffi.CStr, subtitle: std.ffi.CStr, duration: std.ffi.CStr, detail: std.ffi.CStr, video: i32) = "vt_card"
+    fn cover(index: i32, data: [u8]) = "vt_cover"
+}
+
+priv const THEME: str = """
+window, viewport, scrolledwindow { background: #101214; color: #f4f5f6; }
+* { font-family: "Inter", "DejaVu Sans", sans-serif; font-size: 14px; }
+label { color: inherit; }
+button, entry {
+    background: #21252a; border: 1px solid transparent; border-radius: 9px;
+    padding: 8px 14px; color: #e1e3e7; box-shadow: none; text-shadow: none;
+}
+button:hover { background: #30363b; }
+button:focus, entry:focus { border-color: #bdf562; }
+button:active { background: #485339; }
+entry { padding: 9px 16px; background: #1a1e21; border-color: #31363b; }
+.side { background: #16191c; padding: 18px 14px; min-width: 174px; }
+.brand { color: #c3fa6b; font-size: 23px; font-weight: 800; padding: 4px 10px 20px; }
+.nav { background: transparent; color: #c3c7cd; padding: 9px 13px; }
+.active { background: #323e27; color: #ccff82; font-weight: bold; }
+.section { font-size: 11px; color: #90979f; font-weight: bold; letter-spacing: 1.5px; padding: 18px 12px 4px; }
+.body { padding: 22px 26px 18px; }
+.heading { font-weight: bold; font-size: 23px; padding: 13px 0 7px; }
+.sub { color: #b8bec5; }
+.detail { color: #96a1ad; font-size: 12px; }
+.hero { background: #222d23; border-radius: 15px; padding: 24px; margin: 14px 0 8px; }
+.lead { font-size: 26px; font-weight: bold; color: #e4ffd1; }
+.pills { padding-top: 12px; }
+.pill { background: #354638; color: #ddf5d0; }
+.primary { background: #bef46a; color: #192016; font-weight: bold; }
+.primary:hover { background: #d5ff90; }
+.card { background: #191d20; padding: 10px 14px; border-radius: 12px; }
+.card:hover { background: #242a30; }
+.cover { color: #c1f775; background: #292e33; border-radius: 8px; }
+.title { font-size: 16px; font-weight: bold; }
+.time { font-size: 13px; font-weight: bold; color: #c5ee92; }
+.status { padding: 3px 0; color: #b7c1ca; font-size: 13px; }
+.controls { background: #1d2227; padding: 10px; border-radius: 12px; }
+progressbar progress { background: #bdf562; border: none; }
+progressbar trough { background: #373e45; border: none; min-width: 45px; }
+"""
+
+priv fn cs(s: str) -> std.ffi.CStr needs { std.mem.Arena } {
+    std.ffi.CStr.from_str(s) ?? c""
+}
+
+priv fn widget(id: i32, parent: i32, kind: str, text: str = "", css: str = "", fill: bool = false) needs { Gtk } {
+    provide { std.mem.Arena } {
+        Gtk.add(id, parent, cs(kind), cs(text), cs(css), if fill { 1 } else { 0 })
+    }
+}
+
+priv fn set_text(id: i32, value: str) needs { Gtk } {
+    provide { std.mem.Arena } { Gtk.text(id, cs(value)) }
+}
+
+priv fn input(id: i32) -> str needs { Gtk } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = Gtk.read(id, mut buf.items.slice_mut(0, 4096))
+    (std.bytes.to_str(buf.slice(0, n)) ?? "").trim()
+}
+
+priv fn show(id: i32, visible: bool) needs { Gtk } {
+    Gtk.visible(id, if visible { 1 } else { 0 })
+}
+
+priv fn card(index: u64, title: str, sub: str, time: str, detail: str, video: bool) needs { Gtk } {
+    provide { std.mem.Arena } {
+        Gtk.card(41, index.to_i32(), cs(title), cs(sub), cs(time), cs(detail), if video { 1 } else { 0 })
+    }
+}
+
+priv fn preferences(s: Settings) needs { Gtk } {
+    set_text(17, "Calidad  ·  ${s.height}p")
+    set_text(18, if s.audio { "Solo audio  ✓" } else { "Vídeo y audio" })
+    set_text(19, if s.base.is_empty() { "YouTube directo" } else { "Invidious" })
+    set_text(45, s.base)
+}
+
+priv fn create_window(s: Settings) -> bool needs { Gtk } {
+    provide { std.mem.Arena } {
+        if Gtk.window(cs(THEME)) == 0 { return false }
+    }
+    widget(1, 0, "row")
+    widget(4, 1, "col", "", "side")
+    widget(60, 4, "label", "ϟ  VoltTube", "brand")
+    widget(10, 4, "button", "Inicio", "nav")
+    widget(11, 4, "button", "Novedades", "nav")
+    widget(12, 4, "button", "Suscripciones", "nav")
+    widget(13, 4, "button", "Grupos", "nav")
+    widget(61, 4, "label", "BIBLIOTECA", "section")
+    widget(14, 4, "button", "Historial", "nav")
+    widget(15, 4, "button", "Mis listas", "nav")
+    widget(16, 4, "button", "Reproductor", "nav")
+    widget(62, 4, "label", "", "", true)
+    widget(63, 4, "label", "PREFERENCIAS", "section")
+    widget(17, 4, "button")
+    widget(18, 4, "button")
+    widget(19, 4, "button")
+    widget(5, 1, "col", "", "body", true)
+    widget(6, 5, "row")
+    widget(7, 6, "button", "←")
+    widget(2, 6, "input", "Buscar vídeos o pegar un enlace  ·  Ctrl+L", "", true)
+    widget(3, 6, "button", "Buscar", "primary")
+    widget(44, 5, "row")
+    widget(45, 44, "input", "URL de Invidious o vacío para YouTube", "", true)
+    widget(46, 44, "button", "Aplicar")
+    widget(47, 44, "button", "Cancelar")
+    widget(20, 5, "col", "", "hero")
+    widget(21, 20, "label", "¿Qué querés ver hoy?", "lead")
+    widget(22, 20, "label", "Explorá un tema o retomá un vídeo de tu biblioteca.", "sub")
+    widget(23, 20, "row", "", "pills")
+    widget(24, 23, "button", "Documentales", "pill")
+    widget(25, 23, "button", "Ciencia", "pill")
+    widget(26, 23, "button", "Tecnología", "pill")
+    widget(27, 23, "button", "Viajes", "pill")
+    widget(8, 5, "label", "", "heading")
+    widget(43, 5, "label", "", "sub")
+    widget(30, 5, "row")
+    widget(35, 30, "button", "Reproducir", "primary")
+    widget(31, 30, "button", "Canal")
+    widget(34, 30, "button", "Comentarios")
+    widget(37, 30, "input", "Lista o grupo", "", true)
+    widget(32, 30, "button", "Suscribirme")
+    widget(33, 30, "button", "Guardar")
+    widget(36, 30, "button", "Quitar")
+    widget(9, 5, "label", "", "status")
+    widget(50, 5, "col", "", "", true)
+    widget(51, 50, "screen", "", "", true)
+    widget(40, 5, "scroll", "", "", true)
+    widget(41, 40, "col")
+    widget(42, 5, "row")
+    widget(38, 42, "button", "Anterior")
+    widget(48, 42, "label", "", "sub", true)
+    widget(39, 42, "button", "Siguiente")
+    widget(52, 5, "row", "", "controls")
+    widget(80, 52, "button", "Pausa")
+    widget(81, 52, "button", "−10 s")
+    widget(82, 52, "button", "+10 s")
+    widget(83, 52, "label", "0:00", "time")
+    widget(84, 52, "progress", "", "", true)
+    widget(85, 52, "button", "Vol −")
+    widget(86, 52, "button", "Vol +")
+    widget(91, 52, "button", "F11")
+    widget(87, 52, "button", "Detener")
+    let hidden: Vec<i32> = [44, 50, 52, 30, 42, 43]
+    for id in hidden { show(id, false) }
+    preferences(s)
+    show(0, true)
+    true
+}

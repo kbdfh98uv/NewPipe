@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv struct Desktop {
+    config: Settings
+    route: Route = Route {}
+    back: Vec<Route> = []
+    page: Page = Page {}
+    serial: u64 = 0
+    pending: Option<Job> = .None
+    player: Playback = Playback {}
+    full: bool = false
+    removing: bool = false
+}
+
+priv fn heading(route: Route) -> str {
+    match route.kind {
+        "home" => "Vistos recientemente"
+        "subscriptions" => "Suscripciones"
+        "feed" => "Novedades"
+        "groups" => "Grupos"
+        "group" | "list" => route.arg.clone()
+        "lists" => "Mis listas"
+        "history" => "Historial"
+        "search" => "Resultados para «${route.arg}»"
+        "channel" => "Canal"
+        "playlist" => "Lista de reproducción"
+        "comments" => "Comentarios"
+        "player" => "Reproductor"
+        _ => "Vídeo"
+    }
+}
+
+priv fn selected(s: Desktop) -> Video {
+    if s.route.kind == "player" { return s.player.video.clone() }
+    if s.route.kind == "info" && !s.page.videos.is_empty() { return s.page.videos[0].clone() }
+    if s.route.kind == "channel" {
+        return Video { channel_id: s.route.arg.clone(), author: if s.page.name.is_empty() { s.route.arg.clone() } else { s.page.name.clone() } }
+    }
+    Video {}
+}
+
+priv fn actions(s: Desktop) needs { Gtk, Sql } {
+    let v = selected(s)
+    let channel = valid_id(v.channel_id)
+    let detail = !v.id.is_empty()
+    let list = s.route.kind == "list"
+    show(30, detail || channel || list)
+    show(31, channel && detail)
+    show(32, channel)
+    show(33, detail)
+    show(34, detail && valid_id(v.id))
+    show(35, detail && s.route.kind != "player")
+    show(36, list)
+    show(37, channel || detail)
+    if list { set_text(36, "Activar eliminación") }
+    if channel {
+        let found = single("SELECT uid FROM subscriptions WHERE service_id=0 AND url=?1", [channel_url(v.channel_id)]) ?? ""
+        set_text(32, if found.is_empty() { "Suscribirme" } else { "Suscrito ✓" })
+    }
+}
+
+priv fn clear_view(s: Desktop) needs { Gtk } {
+    Gtk.clear(41)
+    set_text(8, heading(s.route))
+    set_text(9, "")
+    set_text(37, "")
+    show(7, !s.back.is_empty())
+    show(20, s.route.kind == "home")
+    show(30, false)
+    show(42, false)
+    show(43, false)
+    show(44, false)
+    let screen = s.route.kind == "player" && !s.player.video.id.is_empty()
+    show(50, screen)
+    show(40, !screen)
+    let tabs = ["home", "feed", "subscriptions", "groups", "history", "lists", "player"]
+    for i in 0..tabs.len() {
+        Gtk.highlight(10 + i.to_i32(), if tabs[i] == s.route.kind { 1 } else { 0 })
+    }
+}
+
+priv fn render(s: Desktop) needs { Gtk, Sql } {
+    let r = s.route
+    let page = s.page
+    if !page.error.is_empty() { set_text(9, page.error); return }
+    if !page.name.is_empty() { set_text(8, page.name) }
+    if !page.description.is_empty() {
+        show(43, true)
+        set_text(43, page.description)
+    }
+    actions(s)
+    if r.kind == "player" {
+        if s.player.video.id.is_empty() { set_text(9, "Elegí un vídeo para iniciar la reproducción.") }
+        else {
+            set_text(8, s.player.video.title)
+            set_text(9, s.player.video.author)
+        }
+        return
+    }
+    if r.kind == "info" && !page.videos.is_empty() {
+        let v = page.videos[0]
+        set_text(8, v.title)
+        set_text(9, if v.duration.is_empty() { v.author.clone() } else { "${v.author}    ·    ${v.duration}" })
+        let pos = progress(v.id)
+        set_text(35, if pos >= 1000 { "Continuar ${duration(pos / 1000)}" } else { "Reproducir" })
+        card(0, v.title, v.author, v.duration, "", true)
+        if !v.detail.is_empty() { card(1, "Descripción", v.detail, "", "", false) }
+        return
+    }
+    let count = page.videos.len() + page.comments.len()
+    if count == 0 {
+        let message = match r.kind {
+            "home" => "Acá aparecerán los vídeos que reproduzcas."
+            "subscriptions" | "feed" => "Suscribite a un canal desde la ficha de un vídeo para ver sus novedades."
+            "lists" => "Usá Guardar en la ficha de un vídeo para crear una lista."
+            "groups" => "Al suscribirte, escribí el nombre de un grupo para organizar tus canales."
+            _ => "No hay elementos en esta página."
+        }
+        set_text(9, message)
+    } else {
+        set_text(9, "$count elementos")
+    }
+    for i in 0..page.videos.len() {
+        let v = page.videos[i]
+        let title = if v.title.is_empty() { v.id.clone() } else { v.title.clone() }
+        card(i, title, v.author, if v.id.is_empty() { "Abrir  →" } else { v.duration.clone() }, v.detail, !v.id.is_empty())
+    }
+    for i in 0..page.comments.len() {
+        let comment = page.comments[i]
+        card(i, comment.author, comment.content, "♥ ${comment.likes}", if comment.replies.is_empty() { "" } else { "Ver respuestas  →" }, false)
+    }
+    let remote = !s.config.base.is_empty() && (r.kind == "search" || r.kind == "playlist")
+    let local = r.kind == "list" || r.kind == "lists" || r.kind == "groups" || r.kind == "group" || r.kind == "subscriptions" || r.kind == "history"
+    let more = (remote && count > 0) || (local && count == MAX_ROWS) || !page.continuation.is_empty()
+    show(42, more || r.page > 1)
+    show(38, r.page > 1)
+    show(39, more)
+    set_text(48, "Página ${r.page}")
+}
+
+priv fn navigate(mut s: Desktop, route: Route, remember: bool = true) needs { Gtk, Sql } {
+    if remember {
+        if s.back.len() >= 48 { s.back = s.back.slice(1, s.back.len()) }
+        s.back.push(s.route.clone())
+    }
+    s.serial += 1
+    s.removing = false
+    s.route = route.clone()
+    s.pending = .None
+    s.page = Page {}
+    clear_view(s)
+    let r = route
+    let local = if r.kind == "home" { "history" } else { r.kind.clone() }
+    match local {
+        "subscriptions" | "groups" | "group" | "lists" | "list" | "history" => {
+            s.page = library(local, r.arg, r.page) ?? Page { error: "No se pudo leer la biblioteca" }
+            render(s)
+            if !s.page.videos.is_empty() {
+                s.pending = .Some(Job { serial: s.serial, route: Route { kind: "covers" }, settings: s.config.clone(), rows: s.page.videos.clone() })
+            }
+        }
+        "player" => render(s)
+        _ => {
+            let job = Job { serial: s.serial, route: r.clone(), settings: s.config.clone() }
+            if r.kind == "feed" { job.rows = (library("subscriptions") ?? Page {}).videos }
+            s.pending = .Some(job)
+            set_text(9, "Cargando…")
+        }
+    }
+}
+
+priv fn go_back(mut s: Desktop) needs { Gtk, Sql } {
+    if (try s.back.pop()) is .Ok(previous) { navigate(mut s, previous, false) }
+}
+
+priv fn choose(mut s: Desktop, i: u64) needs { Gtk, Sql, Mpv } fails { StorageError } {
+    if s.route.kind == "comments" && i < s.page.comments.len() {
+        let token = s.page.comments[i].replies.clone()
+        if !token.is_empty() {
+            let arg = s.route.arg.clone()
+            navigate(mut s, Route { kind: "comments", arg: arg, token: token })
+        }
+        return
+    }
+    if i >= s.page.videos.len() { return }
+    let v = s.page.videos[i].clone()
+    if s.removing && s.route.kind == "list" {
+        let route = s.route.clone()
+        unsave(v.id, route.arg)?
+        navigate(mut s, route, false)
+        return
+    }
+    match s.route.kind {
+        "groups" => navigate(mut s, Route { kind: "group", arg: v.title.clone() })
+        "lists" => navigate(mut s, Route { kind: "list", arg: v.title.clone() })
+        "subscriptions" | "group" => navigate(mut s, Route { kind: "channel", arg: v.channel_id.clone() })
+        "info" => begin_playback(mut s, v)?
+        _ => navigate(mut s, Route { kind: "info", arg: v.id.clone() })
+    }
+}

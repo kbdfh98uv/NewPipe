@@ -107,9 +107,14 @@ pub fn media_url(base: str, raw: str) -> str {
 pub fn instance(raw: str) -> str {
     if raw.is_empty() { return "" }
     let .Ok(u) = try std.url.parse(raw) else { return "invalid" }
-    if (u.scheme != "https" && u.scheme != "http") || u.host.is_empty() ||
+    if (u.scheme != "https" && !(u.scheme == "http" && local_instance(raw))) || u.host.is_empty() ||
         !u.userinfo.is_empty() || u.path != "/" || u.query.is_some() || u.fragment.is_some() {
         return "invalid"
     }
     u.origin()
+}
+
+priv fn local_instance(base: str) -> bool {
+    let .Ok(u) = try std.url.parse(base) else { return false }
+    u.host == "localhost" || u.host == "127.0.0.1" || u.host == "[::1]"
 }

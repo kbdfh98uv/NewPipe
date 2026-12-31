@@ -115,16 +115,22 @@ priv fn cli(args: Vec<str>, s: Settings) -> u8 needs { Sql, Mpv, http.Client, st
 }
 
 pub fn main() -> u8 {
-    provide { Sql, Mpv, tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
-        let args = std.os.args()
-        cli(args, settings()) catch {
-            StorageError {} => {
-                std.sys.Stdio.eprintln("No se pudo abrir o actualizar la biblioteca. Comprobá la ruta, el esquema Room v9 y el archivo ZIP. La exportación requiere un destino nuevo.")
-                1
-            }
-            std.sys.IoError { .. } => {
-                std.sys.Stdio.eprintln("Error de entrada o salida")
-                1
+    provide { Gtk, Sql, Mpv, tls.awslc.Sys, tls.awslc.Live, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let config = settings()
+        let local = local_instance(config.base)
+        let policy = http.ClientReactorConfig { allow_http: local, allow_private_ips: local }
+        provide { http.Client.Reactor(policy) } {
+            let args = std.os.args()
+            if args.is_empty() || args[0] == "gui" { return desktop(config) }
+            cli(args, config) catch {
+                StorageError {} => {
+                    std.sys.Stdio.eprintln("No se pudo abrir o actualizar la biblioteca. Comprobá la ruta, el esquema Room v9 y el archivo ZIP. La exportación requiere un destino nuevo.")
+                    1
+                }
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("Error de entrada o salida")
+                    1
+                }
             }
         }
     }

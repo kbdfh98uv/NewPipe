@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv struct Playback {
+    video: Video = Video {}
+    loaded: bool = false
+    paused: bool = false
+    fallback: bool = false
+    last: u64 = 0
+    saved: u64 = 0
+    length: u64 = 0
+}
+
+priv fn fullscreen(mut s: Desktop, on: bool) needs { Gtk } {
+    s.full = on
+    Gtk.full(if on { 1 } else { 0 })
+    show(4, !on)
+    show(6, !on)
+    show(8, !on)
+    show(9, !on)
+    show(30, !on)
+}
+
+priv fn end_playback(mut s: Desktop, finished: bool) needs { Gtk, Sql, Mpv } fails { StorageError } {
+    if s.player.video.id.is_empty() { return }
+    if s.full { fullscreen(mut s, false) }
+    Mpv.stop()
+    let p = s.player.clone()
+    s.player = Playback {}
+    show(52, false)
+    if s.route.kind == "player" { navigate(mut s, Route { kind: "player" }, false) }
+    if p.loaded {
+        if finished { checkpoint(p.video.id, 0)? }
+        else { save_position(p.video.id, p.last, p.length)? }
+    }
+}
+
+priv fn begin_playback(mut s: Desktop, v: Video) needs { Gtk, Sql, Mpv } fails { StorageError } {
+    end_playback(mut s, false)?
+    let resume = progress(v.id)
+    s.player = Playback {
+        video: v.clone(), last: resume, saved: resume,
+        fallback: select_tracks(v.tracks, s.config.height, s.config.audio).url.is_empty(),
+    }
+    navigate(mut s, Route { kind: "player" })
+    set_text(80, "Pausa")
+    set_text(83, "0:00")
+    Gtk.progress(84, 0, 0)
+    show(52, true)
+    set_text(9, "Iniciando reproducción…")
+    if !start_player(s.config, v, Gtk.wid(51), resume) {
+        end_playback(mut s, false)?
+        set_text(9, "No hay pistas compatibles. Probá otra calidad o proveedor.")
+    }
+}
+
+priv fn tick(mut s: Desktop) needs { Gtk, Sql, Mpv } fails { StorageError } {
+    if s.player.video.id.is_empty() { return }
+    let code = Mpv.poll(0)
+    if code == 1 {
+        s.player.loaded = true
+        if s.route.kind == "player" {
+            set_text(9, if s.config.audio { "Solo audio" } else { s.player.video.author.clone() })
+        }
+        record(s.player.video)?
+    } else if code != 0 {
+        if code < 0 && !s.player.loaded && !s.player.fallback {
+            s.player.fallback = true
+            if start_player(s.config, s.player.video, Gtk.wid(51), s.player.last, true) { return }
+        }
+        end_playback(mut s, code == 2)?
+        if code < 0 { set_text(9, "Error de reproducción. Para YouTube directo, comprobá yt-dlp y la conexión.") }
+        return
+    }
+    if !s.player.loaded { return }
+    let now = Mpv.time(0)
+    if now > 0 { s.player.last = now }
+    if s.player.length == 0 { s.player.length = Mpv.time(1) }
+    let total = s.player.length
+    let elapsed = if now < 1000 { "0:00" } else { duration(now / 1000) }
+    set_text(83, if total > 0 { "$elapsed / ${duration(total / 1000)}" } else { elapsed })
+    Gtk.progress(84, now, total)
+    if now > s.player.saved + 5000 || now + 5000 < s.player.saved {
+        s.player.saved = now
+        save_position(s.player.video.id, now, total)?
+    }
+}
+
+priv fn controls(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails { StorageError } {
+    if s.player.video.id.is_empty() { return }
+    match key {
+        80 => {
+            s.player.paused = !s.player.paused
+            Mpv.control(c"cycle", c"pause", c"")
+            set_text(80, if s.player.paused { "Seguir" } else { "Pausa" })
+        }
+        81 => Mpv.control(c"seek", c"-10", c"relative")
+        82 => Mpv.control(c"seek", c"10", c"relative")
+        85 => Mpv.control(c"add", c"volume", c"-5")
+        86 => Mpv.control(c"add", c"volume", c"5")
+        87 => end_playback(mut s, false)?
+        91 => {
+            if s.route.kind != "player" { navigate(mut s, Route { kind: "player" }) }
+            let full = !s.full
+            fullscreen(mut s, full)
+        }
+        _ => {}
+    }
+}
