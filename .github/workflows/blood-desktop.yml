@@ -1,0 +1,33 @@
+name: VoltTube desktop in Blood
+on:
+  push:
+    branches: [blood-port]
+    paths: ['desktop-blood/**', '.github/workflows/blood-desktop.yml']
+  pull_request:
+    branches: [blood-port]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: desktop-blood
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GTK, libmpv, SQLite and offline test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libgtk-3-dev libmpv-dev libsqlite3-dev ffmpeg xvfb xauth xdotool fonts-dejavu-core
+      - name: Install Blood 0.0.29
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/e81cbcb1b714fe58b5f7105029795fb684385674/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          echo "aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e  $RUNNER_TEMP/install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.29
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: ./build.sh test
+      - run: ./build.sh build
+      - run: xvfb-run -a python3 tests/integration.py --gui
+      - run: git diff --exit-code -- package.lock

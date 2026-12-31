@@ -42,7 +42,14 @@ int vt_player_start(const char *url, const char *companion, const char *format,
         OPT("osc", "yes");
     }
     if (audio) { OPT("vid", "no"); }
-    if (*companion) { OPT("audio-file", companion); }
+    if (*companion) {
+        // A URL can contain the platform path separator. Supply a single
+        // typed array entry, never a delimited CLI option string.
+        mpv_node entry = { .u.string = (char *)companion, .format = MPV_FORMAT_STRING };
+        mpv_node_list items = { .num = 1, .values = &entry };
+        mpv_node array = { .u.list = &items, .format = MPV_FORMAT_NODE_ARRAY };
+        if (mpv_set_option(player, "audio-files", MPV_FORMAT_NODE, &array) < 0) goto fail;
+    }
     if (ms) {
         char seconds[40];
         snprintf(seconds, sizeof seconds, "%.3f", ms / 1000.0);
