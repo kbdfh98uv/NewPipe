@@ -1,0 +1,45 @@
+name: VoltTube Blood Windows PGO
+on:
+  push:
+    branches: [blood-port]
+    paths: ['desktop-blood/windows/**', '.github/workflows/blood-windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gtk3 mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-mpv
+      - shell: msys2 {0}
+        run: echo "UCRT=$(cygpath -w /ucrt64)" >> "$GITHUB_ENV"
+      - name: Train, optimize and verify Blood
+        working-directory: desktop-blood
+        shell: pwsh
+        run: ./windows/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoltTube-Blood-Windows-x64-PGO
+          path: desktop-blood/VoltTube-Blood-Windows-x64-PGO.zip
+          if-no-files-found: error
+  release:
+    needs: windows
+    if: github.ref == 'refs/heads/blood-port'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoltTube-Blood-Windows-x64-PGO
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum *.zip > SHA256SUMS
+          gh release create "blood-win-${GITHUB_RUN_NUMBER}" *.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "VoltTube Blood · Windows x64 · PGO #${GITHUB_RUN_NUMBER}" --notes "Versión experimental de escritorio en Blood. Extraé el ZIP completo y abrí VoltTube.exe. Compilada con O3, LTO y PGO. Las pruebas automatizadas no cubren una GPU física."
