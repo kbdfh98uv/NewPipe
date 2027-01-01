@@ -14,6 +14,11 @@ priv extern service Gtk {
     fn visible(id: i32, show: i32) = "vt_visible"
     fn highlight(id: i32, on: i32) = "vt_highlight"
     fn progress(id: i32, position: u64, end: u64) = "vt_progress"
+    fn seek() -> u64 = "vt_seek"
+    fn reset(id: i32) = "vt_choices_reset"
+    fn choice(id: i32, value: u64, name: std.ffi.CStr) = "vt_choice"
+    fn done(id: i32, value: u64) = "vt_choices_done"
+    fn selected(id: i32) -> u64 = "vt_selected"
     fn full(on: i32) = "vt_full"
     fn wid(id: i32) -> u64 = "vt_wid"
     fn next(wait_ms: i32) -> i32 = "vt_next"
@@ -23,44 +28,58 @@ priv extern service Gtk {
     fn cover(index: i32, data: [u8]) = "vt_cover"
 }
 
+priv const TOPICS: Vec<str> = [
+    "Música", "Videojuegos", "Viajes", "Tecnología", "Ciencia",
+    "Cine", "Deportes", "Cocina", "Arte",
+]
+
 priv const THEME: str = """
-window, viewport, scrolledwindow { background: #101214; color: #f4f5f6; }
+window, viewport, scrolledwindow, flowbox { background: #101011; color: #f4f5f6; }
 * { font-family: "Inter", "DejaVu Sans", sans-serif; font-size: 14px; }
 label { color: inherit; }
 button, entry {
-    background: #21252a; border: 1px solid transparent; border-radius: 9px;
-    padding: 8px 14px; color: #e1e3e7; box-shadow: none; text-shadow: none;
+    background: #262629; border: 1px solid transparent; border-radius: 10px;
+    padding: 8px 13px; color: #e7e7e9; box-shadow: none; text-shadow: none;
 }
-button:hover { background: #30363b; }
-button:focus, entry:focus { border-color: #bdf562; }
-button:active { background: #485339; }
-entry { padding: 9px 16px; background: #1a1e21; border-color: #31363b; }
-.side { background: #16191c; padding: 18px 14px; min-width: 174px; }
-.brand { color: #c3fa6b; font-size: 23px; font-weight: 800; padding: 4px 10px 20px; }
-.nav { background: transparent; color: #c3c7cd; padding: 9px 13px; }
-.side button { min-height: 18px; padding: 6px 11px; }
-.controls button { min-height: 20px; padding: 6px 10px; }
-.active { background: #323e27; color: #ccff82; font-weight: bold; }
-.section { font-size: 11px; color: #90979f; font-weight: bold; letter-spacing: 1.5px; padding: 18px 12px 4px; }
-.body { padding: 22px 26px 18px; }
-.heading { font-weight: bold; font-size: 23px; padding: 13px 0 7px; }
+button:hover { background: #38383c; }
+button:focus, entry:focus { border-color: #ff607a; }
+button:active { background: #52313a; }
+entry { padding: 8px 15px; background: #161618; border-color: #37373a; }
+.side { background: #151517; padding: 13px 12px; min-width: 163px; }
+.brand { color: #f5f5f7; font-size: 22px; font-weight: 800; padding: 4px 2px 12px; }
+.bolt { background: #ff0033; color: white; border-radius: 9px; font-size: 24px; font-weight: 900; padding: 0 8px; margin: 2px 0 12px 5px; }
+.nav { background: transparent; color: #d3d3d6; }
+.side button { min-height: 18px; padding: 5px 11px; }
+.controls button { min-height: 18px; min-width: 10px; padding: 5px 5px; font-size: 13px; }
+.active { background: #343436; color: #ffffff; font-weight: bold; }
+.section { font-size: 11px; color: #a8a8ad; font-weight: bold; letter-spacing: 1.3px; padding: 12px 12px 3px; }
+.body { padding: 16px 22px 16px 16px; }
+.heading { font-weight: bold; font-size: 22px; padding: 9px 0 5px; }
 .sub { color: #b8bec5; }
-.detail { color: #96a1ad; font-size: 12px; }
-.hero { background: #222d23; border-radius: 15px; padding: 24px; margin: 14px 0 8px; }
-.lead { font-size: 26px; font-weight: bold; color: #e4ffd1; }
-.pills { padding-top: 12px; }
-.pill { background: #354638; color: #ddf5d0; }
-.primary { background: #bef46a; color: #192016; font-weight: bold; }
-.primary:hover { background: #d5ff90; }
-.card { background: #191d20; padding: 10px 14px; border-radius: 12px; }
-.card:hover { background: #242a30; }
-.cover { color: #c1f775; background: #292e33; border-radius: 8px; }
+.detail { color: #acacb4; font-size: 13px; }
+.primary { background: #ed0031; color: #ffffff; font-weight: bold; }
+.primary:hover { background: #ff2e55; }
+.card { background: #1b1b1e; padding: 9px 12px; border-radius: 12px; }
+.card:hover { background: #27272b; }
+.cover { color: #d7d7dd; background: #292e33; border-radius: 8px; }
 .title { font-size: 16px; font-weight: bold; }
-.time { font-size: 13px; font-weight: bold; color: #c5ee92; }
-.status { padding: 3px 0; color: #b7c1ca; font-size: 13px; }
-.controls { background: #1d2227; padding: 10px; border-radius: 12px; }
-progressbar progress { background: #bdf562; border: none; }
-progressbar trough { background: #373e45; border: none; min-width: 45px; }
+.time { font-size: 13px; font-weight: bold; color: #eeeeef; }
+.status { padding: 1px 0; color: #b7c1ca; font-size: 13px; }
+.controls { background: #1e1e21; padding: 9px; border-radius: 12px; }
+scale { padding: 5px 9px; }
+scale highlight, scale slider { background: #ff0033; border: none; box-shadow: none; }
+scale trough { background: #48484c; border: none; min-width: 48px; }
+scale slider { min-width: 13px; min-height: 13px; margin: -5px; }
+combobox button { min-width: 0; padding: 4px 6px; }
+menu, menuitem { background: #212124; color: white; }
+menuitem:hover { background: #494950; }
+flowboxchild { padding: 0; border: none; }
+.poster, .tile { background: transparent; padding: 1px; border-radius: 14px; }
+.poster:hover, .tile:hover { border-color: #d4d4dc; background: #29292c; }
+.topic-label { font-weight: bold; font-size: 17px; color: #fff; padding-left: 15px; }
+.tile-title { font-weight: bold; font-size: 15px; }
+.more { font-size: 19px; padding: 1px 6px; background: transparent; }
+.badge { color: white; font-size: 12px; font-weight: bold; background: rgba(0,0,0,.86); padding: 3px 6px; margin: 7px; border-radius: 5px; }
 """
 
 priv fn cs(s: str) -> std.ffi.CStr needs { std.mem.Arena } {
@@ -95,9 +114,9 @@ priv struct Card {
     video: bool = false
 }
 
-priv fn card(index: u64, c: Card) needs { Gtk } {
+priv fn card(index: u64, c: Card, tile: bool = false) needs { Gtk } {
     provide { std.mem.Arena } {
-        Gtk.card(41, index.to_i32(), cs(c.title), cs(c.sub), cs(c.time), cs(c.detail), if c.video { 1 } else { 0 })
+        Gtk.card(if tile { 54 } else { 41 }, index.to_i32(), cs(c.title), cs(c.sub), cs(c.time), cs(c.detail), if tile { 2 } else if c.video { 1 } else { 0 })
     }
 }
 
@@ -114,8 +133,11 @@ priv fn create_window(s: Settings) -> bool needs { Gtk } {
         if Gtk.window(cs(THEME)) == 0 { return false }
     }
     widget(1, 0, "row")
-    widget(4, 1, "col", "", "side")
-    widget(60, 4, "label", "ϟ  VoltTube", "brand")
+    widget(57, 1, "scroll")
+    widget(4, 57, "col", "", "side")
+    widget(21, 4, "row")
+    widget(22, 21, "label", "ϟ", "bolt")
+    widget(60, 21, "label", "VoltTube", "brand")
     widget(10, 4, "button", "Inicio", "nav")
     widget(11, 4, "button", "Novedades", "nav")
     widget(12, 4, "button", "Suscripciones", "nav")
@@ -134,6 +156,7 @@ priv fn create_window(s: Settings) -> bool needs { Gtk } {
     widget(65, 4, "button", "Guardar ajustes")
     widget(5, 1, "col", "", "body", true)
     widget(6, 5, "row")
+    widget(69, 6, "button", "☰")
     widget(7, 6, "button", "←")
     widget(2, 6, "input", "Buscar vídeos o pegar un enlace  ·  Ctrl+K", "", true)
     widget(3, 6, "button", "Buscar", "primary")
@@ -141,48 +164,59 @@ priv fn create_window(s: Settings) -> bool needs { Gtk } {
     widget(45, 44, "input", "URL de Invidious o vacío para YouTube", "", true)
     widget(46, 44, "button", "Aplicar")
     widget(47, 44, "button", "Cancelar")
-    widget(20, 5, "col", "", "hero")
-    widget(21, 20, "label", "¿Qué querés ver hoy?", "lead")
-    widget(22, 20, "label", "Explorá un tema o retomá un vídeo de tu biblioteca.", "sub")
-    widget(23, 20, "row", "", "pills")
-    widget(24, 23, "button", "Documentales", "pill")
-    widget(25, 23, "button", "Ciencia", "pill")
-    widget(26, 23, "button", "Tecnología", "pill")
-    widget(27, 23, "button", "Viajes", "pill")
-    widget(8, 5, "label", "", "heading")
+    widget(55, 5, "row")
+    widget(8, 55, "label", "", "heading", true)
+    widget(28, 55, "button", "Lista")
+    widget(29, 55, "button", "Detalles")
     widget(43, 5, "label", "", "sub")
-    widget(30, 5, "row")
-    widget(35, 30, "button", "Reproducir", "primary")
-    widget(31, 30, "button", "Canal")
-    widget(34, 30, "button", "Comentarios")
-    widget(37, 30, "input", "Lista o grupo", "", true)
-    widget(32, 30, "button", "Suscribirme")
-    widget(33, 30, "button", "Guardar")
-    widget(67, 30, "button", "+ Cola")
-    widget(68, 30, "button", "Vaciar cola")
-    widget(36, 30, "button", "Quitar")
+    widget(30, 5, "col")
+    widget(58, 30, "row")
+    widget(24, 30, "row")
+    widget(35, 58, "button", "Reproducir", "primary")
+    widget(31, 58, "button", "Canal")
+    widget(34, 58, "button", "Comentarios")
+    widget(37, 24, "input", "Lista o grupo", "", true)
+    widget(32, 24, "button", "Suscribirme")
+    widget(33, 24, "button", "Guardar")
+    widget(67, 58, "button", "+ Cola")
+    widget(68, 58, "button", "Vaciar cola")
+    widget(36, 58, "button", "Quitar")
     widget(9, 5, "label", "", "status")
     widget(50, 5, "col", "", "", true)
     widget(51, 50, "screen", "", "", true)
     widget(40, 5, "scroll", "", "", true)
-    widget(41, 40, "col")
+    widget(49, 40, "col")
+    widget(20, 49, "flow")
+    for i in 0..TOPICS.len() { widget(70 + i.to_i32(), 20, "poster", TOPICS[i], "poster") }
+    widget(56, 49, "label", "Vistos recientemente", "heading")
+    widget(54, 49, "flow")
+    widget(41, 49, "col")
     widget(42, 5, "row")
     widget(38, 42, "button", "Anterior")
     widget(48, 42, "label", "", "sub", true)
     widget(39, 42, "button", "Siguiente")
-    widget(52, 5, "row", "", "controls")
-    widget(80, 52, "button", "Pausa")
-    widget(81, 52, "button", "−5 s")
-    widget(82, 52, "button", "+5 s")
-    widget(83, 52, "label", "0:00", "time")
-    widget(84, 52, "progress", "", "", true)
-    widget(85, 52, "button", "Vol −")
-    widget(86, 52, "button", "Vol +")
-    widget(89, 52, "button", "1×")
-    widget(92, 52, "button", "CC")
-    widget(91, 52, "button", "F11")
-    widget(87, 52, "button", "Detener")
-    let hidden: Vec<i32> = [44, 50, 52, 30, 42, 43]
+    widget(52, 5, "col", "", "controls")
+    widget(23, 52, "row")
+    widget(95, 23, "choice", "Calidad de este vídeo", "", true)
+    widget(96, 23, "choice", "Pista de audio", "", true)
+    widget(97, 23, "choice", "Subtítulos", "", true)
+    widget(25, 52, "row")
+    widget(83, 25, "label", "0:00", "time")
+    widget(84, 25, "progress", "", "", true)
+    widget(59, 52, "row")
+    widget(80, 59, "button", "Pausa")
+    widget(81, 59, "button", "−5 s")
+    widget(82, 59, "button", "+5 s")
+    widget(85, 59, "button", "Vol −")
+    widget(86, 59, "button", "Vol +")
+    widget(88, 59, "button", "M")
+    widget(26, 59, "label", "", "", true)
+    widget(89, 59, "button", "1×")
+    widget(92, 59, "button", "CC")
+    widget(94, 59, "button", "⚙")
+    widget(91, 59, "button", "F11")
+    widget(87, 59, "button", "Detener")
+    let hidden: Vec<i32> = [44, 50, 52, 30, 42, 43, 28, 56, 54, 23]
     for id in hidden { show(id, false) }
     preferences(s)
     show(0, true)

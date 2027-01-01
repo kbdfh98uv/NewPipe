@@ -6,32 +6,40 @@ priv struct Playback {
     loaded: bool = false
     paused: bool = false
     caption: u64 = 0
-    fast: bool = false
+    settings: Settings = Settings {}
+    speed: u64 = 0
+    muted: bool = false
+    volume: u64 = 100
+    options: bool = false
+    details: bool = false
+    recorded: bool = false
+    quality: u64 = 0
+    audio: u64 = 0
     fallback: bool = false
     last: u64 = 0
     saved: u64 = 0
+    resume_checks: u64 = 0
     length: u64 = 0
 }
 
 priv fn fullscreen(mut s: Desktop, on: bool) needs { Gtk } {
     s.full = on
     Gtk.full(if on { 1 } else { 0 })
-    show(4, !on)
+    show(57, !on && s.sidebar)
     show(6, !on)
-    show(8, !on)
+    show(55, !on)
     show(9, !on)
-    show(30, !on)
+    show(30, !on && s.player.details)
 }
 
 priv fn end_playback(mut s: Desktop, finished: bool) needs { Gtk, Sql, Mpv } fails { StorageError } {
     if s.player.video.id.is_empty() { return }
     if s.full { fullscreen(mut s, false) }
     Mpv.stop()
-    let p = s.player.clone()
-    s.player = Playback {}
+    let p = std.mem.replace(mut s.player, Playback {})
     show(52, false)
     if s.route.kind == "player" { navigate(mut s, Route { kind: "player" }, false) }
-    if p.loaded {
+    if p.recorded {
         if finished { checkpoint(p.video.id, 0)? }
         else { save_position(p.video.id, p.last, p.length)? }
     }
@@ -45,11 +53,13 @@ priv fn begin_playback(mut s: Desktop, v: Video) needs { Gtk, Sql, Mpv } fails {
     end_playback(mut s, false)?
     let resume = progress(v.id)
     s.player = Playback {
-        video: v.clone(), last: resume, saved: resume,
+        settings: s.config.clone(), video: v.clone(), last: resume, saved: resume,
         fallback: select_tracks(v.tracks, s.config.height, s.config.audio).url.is_empty(),
     }
     let remember = s.route.kind != "auto"
     navigate(mut s, Route { kind: "player" }, remember)
+    show(23, false)
+    Gtk.highlight(88, 0)
     set_text(89, "1×")
     set_text(80, "Pausa")
     set_text(83, "0:00")
@@ -62,19 +72,55 @@ priv fn begin_playback(mut s: Desktop, v: Video) needs { Gtk, Sql, Mpv } fails {
     }
 }
 
+priv fn seek_to(ms: u64) needs { Mpv } {
+    provide { std.mem.Arena } {
+        Mpv.control(c"seek", cs("${ms / 1000}.${ms / 100 % 10}"), c"absolute+exact")
+    }
+}
+
+// Some HTTP sources ignore Range. They can accept a seek in mpv's cache
+// after FILE_LOADED even when the initial start option was ignored.
+priv fn awaiting_position(mut p: Playback, now: u64) -> bool needs { Mpv, Gtk } {
+    if p.resume_checks == 0 { return false }
+    if now + 1000 >= p.last && now <= p.last + 2000 {
+        p.resume_checks = 0
+        return false
+    }
+    p.resume_checks -= 1
+    if p.resume_checks == 6 { seek_to(p.last) }
+    if p.resume_checks != 0 { return true }
+    set_text(9, "Este vídeo no pudo reanudarse en la posición guardada.")
+    false
+}
+
 priv fn tick(mut s: Desktop) needs { Gtk, Sql, Mpv } fails { StorageError } {
     if s.player.video.id.is_empty() { return }
     let code = Mpv.poll(0)
     if code == 1 {
         s.player.loaded = true
+        if s.player.last >= 1000 { s.player.resume_checks = 8 }
         if s.route.kind == "player" {
-            set_text(9, if s.config.audio { "Solo audio" } else { s.player.video.author.clone() })
+            set_text(9, if s.player.settings.audio { "Solo audio" } else { s.player.video.author.clone() })
         }
-        record(s.player.video)?
+        if !s.player.recorded {
+            record(s.player.video)?
+            s.player.recorded = true
+        } else {
+            // A stream switch creates a fresh mpv context but keeps one
+            // library entry and the current controls for this video.
+            restore_controls(s.player)
+        }
     } else if code != 0 {
+        if code < 0 && !s.player.loaded && (s.player.quality != 0 || s.player.audio != 0) {
+            s.player.quality = 0
+            s.player.audio = 0
+            if s.player.options { track_choices(s.player) }
+            set_text(9, "La pista falló. Probando la selección automática…")
+            if start_player(s.player.settings, s.player.video, Gtk.wid(51), s.player.last) { return }
+        }
         if code < 0 && !s.player.loaded && !s.player.fallback {
             s.player.fallback = true
-            if start_player(s.config, s.player.video, Gtk.wid(51), s.player.last, true) { return }
+            if start_player(s.player.settings, s.player.video, Gtk.wid(51), s.player.last, true) { return }
         }
         end_playback(mut s, code == 2)?
         if code == 2 && !s.queue.is_empty() { start_queued(mut s, 0) }
@@ -83,11 +129,16 @@ priv fn tick(mut s: Desktop) needs { Gtk, Sql, Mpv } fails { StorageError } {
     }
     if !s.player.loaded { return }
     let now = Mpv.time(0)
+    if awaiting_position(mut s.player, now) { return }
+    if s.player.paused && now == s.player.last && s.player.length != 0 && code == 0 { return }
+    let redraw = s.player.last / 1000 != now / 1000 || s.player.length == 0 || code == 1
     if now > 0 { s.player.last = now }
     if s.player.length == 0 { s.player.length = Mpv.time(1) }
     let total = s.player.length
-    let elapsed = if now < 1000 { "0:00" } else { duration(now / 1000) }
-    set_text(83, if total > 0 { "$elapsed / ${duration(total / 1000)}" } else { elapsed })
+    if redraw {
+        let elapsed = if now < 1000 { "0:00" } else { duration(now / 1000) }
+        set_text(83, if total > 0 { "$elapsed / ${duration(total / 1000)}" } else { elapsed })
+    }
     Gtk.progress(84, now, total)
     if now > s.player.saved + 5000 || now + 5000 < s.player.saved {
         s.player.saved = now
@@ -97,6 +148,7 @@ priv fn tick(mut s: Desktop) needs { Gtk, Sql, Mpv } fails { StorageError } {
 
 priv fn controls(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails { StorageError } {
     if s.player.video.id.is_empty() { return }
+    if key == 81 || key == 82 || key == 84 { s.player.resume_checks = 0 }
     match key {
         80 => {
             s.player.paused = !s.player.paused
@@ -105,18 +157,50 @@ priv fn controls(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails { Stora
         }
         81 => Mpv.control(c"seek", c"-5", c"relative")
         82 => Mpv.control(c"seek", c"5", c"relative")
-        85 => Mpv.control(c"add", c"volume", c"-5")
-        86 => Mpv.control(c"add", c"volume", c"5")
-        87 => end_playback(mut s, false)?
-        88 => Mpv.control(c"cycle", c"mute", c"")
-        89 => {
-            s.player.fast = !s.player.fast
-            if s.player.fast { Mpv.control(c"set", c"speed", c"1.5") }
-            else { Mpv.control(c"set", c"speed", c"1") }
-            set_text(89, if s.player.fast { "1,5×" } else { "1×" })
+        84 => {
+            let target = Gtk.seek()
+            if !s.player.loaded || target > s.player.length || s.player.length == 0 { return }
+            seek_to(target)
+            if target < 1000 {
+                checkpoint(s.player.video.id, 0)?
+                s.player.last = 0
+                s.player.saved = 0
+            }
         }
-        92 => cycle_caption(mut s.player)
+        85 | 86 => {
+            if key == 85 && s.player.volume >= 5 { s.player.volume -= 5 }
+            if key == 86 && s.player.volume < 130 { s.player.volume += 5 }
+            apply_volume(s.player.volume)
+            set_text(9, "Volumen · ${s.player.volume} %")
+        }
+        87 => end_playback(mut s, false)?
+        88 => {
+            s.player.muted = !s.player.muted
+            Mpv.control(c"cycle", c"mute", c"")
+            Gtk.highlight(88, if s.player.muted { 1 } else { 0 })
+        }
+        89 => {
+            s.player.speed = (s.player.speed + 1) % SPEEDS.len()
+            apply_speed(s.player.speed)
+        }
+        92 => {
+            cycle_caption(mut s.player)
+            if s.player.options { track_choices(s.player) }
+        }
         93 => Mpv.control(c"cycle", c"audio", c"")
+        94 => {
+            s.player.options = !s.player.options
+            if s.player.options { track_choices(s.player) }
+            show(23, s.player.options)
+        }
+        95 | 96 => switch_stream(mut s)?
+        97 => {
+            let index = Gtk.selected(97)
+            if s.player.loaded && index <= s.player.video.captions.len() {
+                s.player.caption = index
+                apply_caption(s.player)
+            } else { track_choices(s.player) }
+        }
         91 => {
             if s.route.kind != "player" { navigate(mut s, Route { kind: "player" }) }
             let full = !s.full

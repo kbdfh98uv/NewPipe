@@ -36,6 +36,14 @@ priv fn library_action(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails {
 }
 
 priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv, std.sys.Fs } fails { StorageError } {
+    if key >= 200 {
+        let index = (key - 200).to_u64()
+        if index < s.page.videos.len() {
+            let id = s.page.videos[index].id.clone()
+            if !id.is_empty() { navigate(mut s, Route { kind: "auto", arg: id }) }
+        }
+        return
+    }
     if key >= 100 { choose(mut s, (key - 100).to_u64())?; return }
     if key >= 80 && key != 90 { controls(mut s, key)?; return }
     if key >= 31 && key <= 36 { library_action(mut s, key)?; return }
@@ -104,9 +112,24 @@ priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv, std.sys.Fs } fail
             navigate(mut s, route, false)
         }
         47 => { show(44, false); preferences(s.config) }
-        24 | 25 | 26 | 27 => {
-            let topics = ["Documentales", "Ciencia", "Tecnología", "Viajes"]
-            let topic = topics[(key - 24).to_u64()]
+        28 => {
+            s.grid = !s.grid
+            s.serial += 1
+            Gtk.clear(41)
+            Gtk.clear(54)
+            render(s)
+            s.pending = .Some(Job { serial: s.serial, route: Route { kind: "covers" }, settings: s.config.clone(), rows: s.page.videos.clone() })
+        }
+        29 => {
+            s.player.details = !s.player.details
+            show(30, s.player.details)
+        }
+        69 => {
+            s.sidebar = !s.sidebar
+            show(57, s.sidebar)
+        }
+        70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 => {
+            let topic = TOPICS[(key - 70).to_u64()]
             set_text(2, topic)
             navigate(mut s, search_route(topic))
         }
@@ -138,7 +161,7 @@ priv fn event_loop(mut s: Desktop, jobs: std.sync.Channel<Job>, replies: std.syn
                 s.page = reply.page
                 if s.route.kind == "auto" && !s.page.videos.is_empty() {
                     let v = s.page.videos[0].clone()
-                    if (try begin_playback(mut s, v)) is .Err(_) { set_text(9, "No se pudo iniciar el vídeo en cola.") }
+                    if (try begin_playback(mut s, v)) is .Err(_) { set_text(9, "No se pudo iniciar el vídeo.") }
                 } else {
                     render(s)
                 }

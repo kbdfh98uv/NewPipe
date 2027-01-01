@@ -11,7 +11,7 @@ class Provider(SimpleHTTPRequestHandler):
         u = urlsplit(self.path)
         args = parse_qs(u.query)
         path = u.path
-        if path in ("/thumb.jpg", "/sample.mp4", "/short.mp4", "/sound.m4a"):
+        if path in ("/thumb.jpg", "/sample.mp4", "/short.mp4", "/sound.m4a", "/smaller.mp4", "/test.vtt"):
             return super().do_GET()
         row = dict(videoId="vt_test", author="VoltTube Lab", authorId="UCdemo",
                    title="Prueba de vídeo local", lengthSeconds=10,
@@ -31,6 +31,9 @@ class Provider(SimpleHTTPRequestHandler):
             value = dict(row, videoId=path.split("/")[-1],
                          description="Vídeo de prueba generado localmente con FFmpeg.",
                          formatStreams=[dict(type="video/mp4", qualityLabel="180p", url="/sample.mp4")])
+            if path.endswith("/vt_test"):
+                value["formatStreams"].append(dict(type="video/mp4", height=144, url="/smaller.mp4"))
+                value["captions"] = [dict(label="Español", url="/test.vtt")]
             if path.endswith("/retry"):
                 value["formatStreams"] = [dict(type="video/mp4", height=480, url="/missing.mp4"),
                                           dict(type="video/mp4", height=360, url="/short.mp4")]

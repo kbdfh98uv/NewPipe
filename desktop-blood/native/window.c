@@ -5,11 +5,13 @@
 #include <gdk/gdkx.h>
 #include <stdint.h>
 #include <string.h>
+#include "posters.h"
 
 enum { MAX_WIDGETS = 256, MAX_ROWS = 60 };
 static GtkWidget *w[MAX_WIDGETS], *covers[MAX_ROWS];
 static int action;
-static gboolean closing;
+static gboolean closing, dragging, updating;
+static uint64_t seek_ms;
 
 static void clicked(GtkWidget *widget, gpointer data) {
     (void)widget;
@@ -35,6 +37,7 @@ static gboolean hotkey(GtkWidget *widget, GdkEventKey *e, gpointer data) {
     else if (e->keyval == GDK_KEY_Up) action = 86;
     else if (e->keyval == GDK_KEY_Down) action = 85;
     else if (e->keyval == GDK_KEY_m) action = 88;
+    else if (e->keyval == GDK_KEY_o) action = 94;
     else if (e->keyval == GDK_KEY_s) action = 89;
     else if (e->keyval == GDK_KEY_f) action = 91;
     else if (e->keyval == GDK_KEY_c) action = 92;
@@ -83,7 +86,98 @@ static GtkWidget *label(const char *text, const char *css) {
 static void pack(GtkWidget *parent, GtkWidget *item, int expand) {
     if (GTK_IS_BOX(parent))
         gtk_box_pack_start(GTK_BOX(parent), item, expand, TRUE, 0);
+    else if (GTK_IS_FLOW_BOX(parent))
+        gtk_flow_box_insert(GTK_FLOW_BOX(parent), item, -1);
     else gtk_container_add(GTK_CONTAINER(parent), item);
+}
+
+static GtkWidget *button(int id, const char *title) {
+    GtkWidget *item = title ? gtk_button_new_with_label(title) : gtk_button_new();
+    g_signal_connect(item, "clicked", G_CALLBACK(clicked), GINT_TO_POINTER(id));
+    return item;
+}
+
+static GtkWidget *topic(int id, const char *title) {
+    GtkWidget *item = button(id, NULL);
+    GtkWidget *overlay = gtk_overlay_new();
+    GtkWidget *area = gtk_drawing_area_new();
+    gtk_widget_set_size_request(area, 202, 135);
+    g_signal_connect(area, "draw", G_CALLBACK(draw_topic), GINT_TO_POINTER(id - 70));
+    pack(overlay, area, 0);
+    GtkWidget *caption = label(title, "topic-label");
+    gtk_widget_set_valign(caption, GTK_ALIGN_CENTER);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), caption);
+    gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(overlay), caption, TRUE);
+    pack(item, overlay, 0);
+    gtk_widget_show_all(item);
+    return item;
+}
+
+static GtkWidget *flow(void) {
+    GtkWidget *grid = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(grid), GTK_SELECTION_NONE);
+    gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(grid), TRUE);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(grid), 1);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(grid), 3);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(grid), 12);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(grid), 14);
+    return grid;
+}
+
+static gboolean slider_press(GtkWidget *item, GdkEventButton *event, gpointer data) {
+    (void)item; (void)data;
+    if (event->button == 1) dragging = TRUE;
+    return FALSE;
+}
+
+static void seek_changed(GtkRange *range, gpointer data) {
+    (void)data;
+    if (!updating && !dragging) {
+        seek_ms = (uint64_t)gtk_range_get_value(range);
+        action = 84;
+    }
+}
+
+static gboolean slider_release(GtkWidget *item, GdkEventButton *event, gpointer data) {
+    if (event->button == 1 && dragging) {
+        dragging = FALSE;
+        seek_changed(GTK_RANGE(item), data);
+    }
+    return FALSE;
+}
+
+static GtkWidget *track_picker(int id, const char *description) {
+    GtkWidget *item = gtk_combo_box_text_new();
+    gtk_widget_set_tooltip_text(item, description);
+    GList *cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(item));
+    for (GList *it = cells; it; it = it->next)
+        g_object_set(it->data, "ellipsize", PANGO_ELLIPSIZE_END, "width-chars", 10, NULL);
+    g_list_free(cells);
+    g_signal_connect(item, "changed", G_CALLBACK(clicked), GINT_TO_POINTER(id));
+    return item;
+}
+
+void vt_choices_reset(int id) {
+    g_signal_handlers_block_by_func(w[id], clicked, GINT_TO_POINTER(id));
+    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(w[id]));
+}
+
+void vt_choice(int id, uint64_t value, const char *text) {
+    char key[32];
+    g_snprintf(key, sizeof key, "%" G_GUINT64_FORMAT, (guint64)value);
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(w[id]), key, text);
+}
+
+void vt_choices_done(int id, uint64_t value) {
+    char key[32];
+    g_snprintf(key, sizeof key, "%" G_GUINT64_FORMAT, (guint64)value);
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(w[id]), key);
+    g_signal_handlers_unblock_by_func(w[id], clicked, GINT_TO_POINTER(id));
+}
+
+uint64_t vt_selected(int id) {
+    const char *key = gtk_combo_box_get_active_id(GTK_COMBO_BOX(w[id]));
+    return key ? g_ascii_strtoull(key, NULL, 10) : 0;
 }
 
 void vt_add(int id, int parent, const char *type, const char *text, const char *css, int expand) {
@@ -91,12 +185,14 @@ void vt_add(int id, int parent, const char *type, const char *text, const char *
     GtkWidget *item;
     if (!strcmp(type, "row")) item = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     else if (!strcmp(type, "col")) item = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    else if (!strcmp(type, "flow")) item = flow();
+    else if (!strcmp(type, "choice")) item = track_picker(id, text);
+    else if (!strcmp(type, "poster") && id >= 70 && id <= 78) item = topic(id, text);
     else if (!strcmp(type, "scroll")) {
         item = gtk_scrolled_window_new(NULL, NULL);
         gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(item), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     } else if (!strcmp(type, "button")) {
-        item = gtk_button_new_with_label(text);
-        g_signal_connect(item, "clicked", G_CALLBACK(clicked), GINT_TO_POINTER(id));
+        item = button(id, text);
         if (!strcmp(css, "nav")) gtk_widget_set_halign(gtk_bin_get_child(GTK_BIN(item)), GTK_ALIGN_START);
     } else if (!strcmp(type, "input")) {
         item = gtk_entry_new();
@@ -107,9 +203,18 @@ void vt_add(int id, int parent, const char *type, const char *text, const char *
         item = gtk_drawing_area_new();
         gtk_widget_set_size_request(item, 320, 180);
     } else if (!strcmp(type, "progress")) {
-        item = gtk_progress_bar_new();
-        gtk_widget_set_valign(item, GTK_ALIGN_CENTER);
+        item = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 1, 1);
+        gtk_scale_set_draw_value(GTK_SCALE(item), FALSE);
+        gtk_widget_set_tooltip_text(item, "Ir a otra posición del vídeo");
+        g_signal_connect(item, "button-press-event", G_CALLBACK(slider_press), NULL);
+        g_signal_connect(item, "button-release-event", G_CALLBACK(slider_release), NULL);
+        g_signal_connect(item, "value-changed", G_CALLBACK(seek_changed), NULL);
     } else item = label(text, "");
+    if (id == 37) gtk_entry_set_width_chars(GTK_ENTRY(item), 10);
+    if (id == 69) gtk_widget_set_tooltip_text(item, "Mostrar u ocultar menú lateral");
+    if (id == 94) gtk_widget_set_tooltip_text(item, "Calidad, audio y subtítulos");
+    if (id == 88) gtk_widget_set_tooltip_text(item, "Silenciar o activar sonido (M)");
+    if (id == 59) gtk_box_set_spacing(GTK_BOX(item), 5);
     style(item, css);
     w[id] = item;
     pack(w[parent], item, expand);
@@ -136,8 +241,15 @@ void vt_highlight(int id, int on) {
     else gtk_style_context_remove_class(ctx, "active");
 }
 void vt_progress(int id, uint64_t pos, uint64_t end) {
-    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(w[id]), end ? MIN(1.0, (double)pos/end) : 0);
+    if (end && dragging) return;
+    if (!end) dragging = FALSE;
+    updating = TRUE;
+    gtk_widget_set_sensitive(w[id], end > 0);
+    gtk_range_set_range(GTK_RANGE(w[id]), 0, end ? (double)end : 1);
+    gtk_range_set_value(GTK_RANGE(w[id]), MIN(pos, end));
+    updating = FALSE;
 }
+uint64_t vt_seek(void) { return seek_ms; }
 void vt_full(int on) {
     if (on) gtk_window_fullscreen(GTK_WINDOW(w[0]));
     else gtk_window_unfullscreen(GTK_WINDOW(w[0]));
@@ -180,10 +292,78 @@ void vt_clear(int id) {
     if (scroll) gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll)), 0);
 }
 
+static gboolean draw_cover(GtkWidget *area, cairo_t *cr, gpointer data) {
+    (void)data;
+    GdkPixbuf *pix = g_object_get_data(G_OBJECT(area), "thumbnail");
+    double w = gtk_widget_get_allocated_width(area), h = gtk_widget_get_allocated_height(area);
+    round_rect(cr, 0, 0, w, h, 11);
+    cairo_clip(cr);
+    if (pix) {
+        double pw = gdk_pixbuf_get_width(pix), ph = gdk_pixbuf_get_height(pix);
+        double scale = MAX(w / pw, h / ph);
+        cairo_translate(cr, (w - scale*pw)/2, (h - scale*ph)/2);
+        cairo_scale(cr, scale, scale);
+        gdk_cairo_set_source_pixbuf(cr, pix, 0, 0);
+        cairo_paint(cr);
+    } else {
+        color(cr, 0x232428, 1);
+        cairo_paint(cr);
+        cairo_translate(cr, w/2, h/2);
+        triangle(cr, -7, -10, -7, 10, 10, 0, 0x87898e);
+    }
+    return FALSE;
+}
+
+// The main hit target plays immediately. Keep a separate keyboard-accessible
+// action for the video details, queue, lists and channel subscriptions.
+static void tile(int parent, int index, const char *title, const char *author,
+                 const char *duration, const char *detail) {
+    GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+    GtkWidget *play = button(200 + index, NULL);
+    style(play, "tile");
+    GtkWidget *overlay = gtk_overlay_new();
+    GtkWidget *cover = covers[index] = gtk_drawing_area_new();
+    gtk_widget_set_size_request(cover, 210, 145);
+    g_signal_connect(cover, "draw", G_CALLBACK(draw_cover), NULL);
+    pack(overlay, cover, 0);
+    if (*duration) {
+        GtkWidget *badge = label(duration, "badge");
+        gtk_widget_set_halign(badge, GTK_ALIGN_END);
+        gtk_widget_set_valign(badge, GTK_ALIGN_END);
+        gtk_overlay_add_overlay(GTK_OVERLAY(overlay), badge);
+        gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(overlay), badge, TRUE);
+    }
+    gtk_widget_set_tooltip_text(play, title);
+    pack(play, overlay, 1);
+    pack(col, play, 0);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    GtkWidget *text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+    GtkWidget *heading = label(title, "tile-title");
+    gtk_label_set_max_width_chars(GTK_LABEL(heading), 18);
+    pack(text, heading, 0);
+    if (*author || *detail) {
+        GtkWidget *sub = label(*author ? author : detail, "detail");
+        gtk_label_set_max_width_chars(GTK_LABEL(sub), 18);
+        pack(text, sub, 0);
+    }
+    pack(row, text, 1);
+    GtkWidget *details = button(100 + index, "⋮");
+    style(details, "more");
+    gtk_widget_set_tooltip_text(details, "Abrir ficha, guardar o agregar a la cola");
+    pack(row, details, 0);
+    pack(col, row, 0);
+    pack(w[parent], col, 0);
+    gtk_widget_show_all(col);
+}
+
 void vt_card(int parent, int index, const char *title, const char *subtitle,
              const char *duration, const char *detail, int video) {
     g_return_if_fail(index >= 0 && index < MAX_ROWS);
-    GtkWidget *card = gtk_button_new();
+    if (video == 2) {
+        tile(parent, index, title, subtitle, duration, detail);
+        return;
+    }
+    GtkWidget *card = button(100 + index, NULL);
     style(card, "card");
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
     pack(card, row, 0);
@@ -210,14 +390,13 @@ void vt_card(int parent, int index, const char *title, const char *subtitle,
     }
     if (*detail) pack(col, label(detail, "detail"), 0);
     pack(row, label(duration, "time"), 0);
-    g_signal_connect(card, "clicked", G_CALLBACK(clicked), GINT_TO_POINTER(100 + index));
     pack(w[parent], card, 0);
     gtk_widget_show_all(card);
 }
 
 static void scale_cover(GdkPixbufLoader *loader, int width, int height, gpointer data) {
-    (void)data;
-    gdk_pixbuf_loader_set_size(loader, 144, 81);
+    int wide = GTK_IS_DRAWING_AREA(data);
+    gdk_pixbuf_loader_set_size(loader, wide ? 256 : 144, wide ? 144 : 81);
     if (width < 1 || height < 1 || width > 4096 || height > 4096)
         gdk_pixbuf_loader_set_size(loader, 1, 1);
 }
@@ -229,11 +408,14 @@ void vt_cover(int index, const unsigned char *bytes, size_t n) {
     if (!type) return;
     GdkPixbufLoader *loader = gdk_pixbuf_loader_new_with_type(type, NULL);
     if (!loader) return;
-    g_signal_connect(loader, "size-prepared", G_CALLBACK(scale_cover), NULL);
+    g_signal_connect(loader, "size-prepared", G_CALLBACK(scale_cover), covers[index]);
     gboolean ok = gdk_pixbuf_loader_write(loader, bytes, n, NULL);
     if (gdk_pixbuf_loader_close(loader, NULL) && ok) {
         GdkPixbuf *pix = gdk_pixbuf_loader_get_pixbuf(loader);
-        if (pix) gtk_image_set_from_pixbuf(GTK_IMAGE(covers[index]), pix);
+        if (pix && GTK_IS_DRAWING_AREA(covers[index])) {
+            g_object_set_data_full(G_OBJECT(covers[index]), "thumbnail", g_object_ref(pix), g_object_unref);
+            gtk_widget_queue_draw(covers[index]);
+        } else if (pix) gtk_image_set_from_pixbuf(GTK_IMAGE(covers[index]), pix);
     }
     g_object_unref(loader);
 }

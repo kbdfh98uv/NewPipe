@@ -39,7 +39,10 @@ priv fn worker(jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, cu
             _ => fetch(base, r.kind, r.arg, r.page, r.token)
         }
         let urls: Vec<str> = []
-        for v in page.videos { urls.push(v.thumbnail.clone()) }
+        // The player never displays the transient details thumbnail.
+        if r.kind != "auto" {
+            for v in page.videos { urls.push(v.thumbnail.clone()) }
+        }
         if r.kind != "covers" {
             if replies.send(Reply { serial: serial, page: page }) is .Err(_) { return }
             UiSignal.wake()

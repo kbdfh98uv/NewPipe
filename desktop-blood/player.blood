@@ -3,7 +3,7 @@ namespace npb
 
 priv extern service Mpv {
     fn available() -> i32 = "vt_player_available"
-    fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, nano: i32) -> i32 = "vt_player_start"
+    fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, nano: i32, single_thread: i32) -> i32 = "vt_player_start"
     fn stop() = "vt_player_stop"
     fn poll(wait_ms: i32) -> i32 = "vt_player_poll"
     fn time(duration: i32) -> u64 = "vt_time"
@@ -46,12 +46,18 @@ priv fn start_player(s: Settings, v: Video, wid: u64, resume: u64, fallback: boo
         tracks.audio = ""
         format = if s.audio { "bestaudio/best" } else { "bestvideo[height<=${s.height}]+bestaudio/best[height<=${s.height}]" }
     }
+    open_selection(s, tracks, wid, resume, format)
+}
+
+priv fn open_selection(s: Settings, tracks: Selection, wid: u64, resume: u64, format: str = "") -> bool needs { Mpv } {
     provide { std.mem.Arena } {
         let .Ok(video) = try std.ffi.CStr.from_str(tracks.url) else { return false }
         let .Ok(audio) = try std.ffi.CStr.from_str(tracks.audio) else { return false }
         let .Ok(fmt) = try std.ffi.CStr.from_str(format) else { return false }
+        let small = s.profile == "potato" && tracks.height > 0 && tracks.height <= 480
         Mpv.start(video, audio, fmt, wid, resume, if s.audio { 1 } else { 0 },
-            if s.headless { 1 } else { 0 }, if s.profile == "nano" { 1 } else { 0 }) == 1
+            if s.headless { 1 } else { 0 }, if s.profile == "nano" { 1 } else { 0 },
+            if s.profile == "nano" || small { 1 } else { 0 }) == 1
     }
 }
 

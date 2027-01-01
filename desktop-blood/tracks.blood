@@ -9,7 +9,7 @@ pub struct Selection {
 
 // Prefer a muxed stream at equal resolution. Never send a silent adaptive
 // stream to the player without a companion audio track.
-pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool, failed: str = "") -> Selection {
+pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool, failed: str = "", exact: u64 = 0, audio: u64 = 0) -> Selection {
     let sound: str = ""
     let rate: u64 = 0
     let original = false
@@ -22,16 +22,25 @@ pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool, failed:
             rate = t.bitrate
         }
     }
+    // Audio index is one-based. Alternate/dubbed tracks require an explicit
+    // selection, and only pair with a stream that has no embedded audio.
+    if audio > 0 {
+        if audio > tracks.len() || !tracks[audio - 1].audio_only { return Selection {} }
+        sound = tracks[audio - 1].url.clone()
+        if sound.is_empty() || sound == failed { return Selection {} }
+    }
     if audio_only && !sound.is_empty() { return Selection { url: sound } }
     let best = Selection {}
     let fallback: str = ""
     for t in tracks {
         if t.url == failed || t.role == "alternate" || t.audio_only || (t.video_only && (sound.is_empty() || audio_only)) { continue }
+        if audio > 0 && !t.video_only { continue }
+        if exact > 0 && (t.height != exact || t.mime == "manifest") { continue }
         if t.mime == "manifest" {
             if fallback.is_empty() { fallback = t.url.clone() }
             continue
         }
-        if t.height > ceiling { continue }
+        if exact == 0 && t.height > ceiling { continue }
         if !best.url.is_empty() && (t.height < best.height ||
             (t.height == best.height && (t.video_only || best.audio.is_empty()))) { continue }
         best = Selection {

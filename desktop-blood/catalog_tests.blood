@@ -115,3 +115,21 @@ test "audio tags outrank dub defaults and playback retry avoids the failed URL" 
     assert select_tracks(tracks, 480, true).url == "source"
     assert select_tracks(tracks, 480, false, "primary").url == "backup"
 }
+
+test "explicit audio and exact video choices are local to this stream" {
+    let tracks: Vec<Track> = [
+        Track { url: "mux", height: 360 },
+        Track { url: "v", height: 720, video_only: true },
+        Track { url: "orig", audio_only: true, role: "original" },
+        Track { url: "alt", audio_only: true, role: "alternate" },
+    ]
+    assert select_tracks(tracks, 480, false).url == "mux"
+    let choice = select_tracks(tracks, 480, false, "", 720, 4)
+    assert choice.url == "v" && choice.audio == "alt"
+    assert select_tracks(tracks, 720, false, "", 0, 0).audio == "orig"
+    assert select_tracks(tracks, 360, true, "", 0, 4).url == "alt"
+    assert select_tracks(tracks, 720, false, "", 360, 4).url.is_empty()
+    assert select_tracks(tracks, 720, false, "", 480, 0).url.is_empty()
+    assert select_tracks(tracks, 720, false, "", 720, 2).url.is_empty()
+    assert select_tracks(tracks, 720, false, "", 720, 5).url.is_empty()
+}

@@ -105,7 +105,7 @@ priv fn library(kind: str, name: str = "", page: u64 = 1) -> Page needs { Sql } 
                 id: if id.is_empty() { url } else { id },
                 title: column(1), author: column(2), channel_id: channel_id(column(3)),
                 thumbnail: column(4), progress_ms: ms,
-                detail: if ms > 0 { "Continuar en ${duration(ms / 1000)}" } else { "" },
+                detail: if ms >= 1000 { "Continuar en ${duration(ms / 1000)}" } else { "" },
             })
         }
     }

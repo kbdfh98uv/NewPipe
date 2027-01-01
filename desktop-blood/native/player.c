@@ -60,7 +60,7 @@ void vt_player_stop(void) {
 }
 
 int vt_player_start(const char *url, const char *companion, const char *format,
-                    uint64_t wid, uint64_t ms, int audio, int headless, int nano) {
+                    uint64_t wid, uint64_t ms, int audio, int headless, int nano, int single_thread) {
     vt_player_stop();
     if (!load_mpv()) return 0;
     setlocale(LC_NUMERIC, "C"); // GTK may have set a decimal comma
@@ -76,7 +76,7 @@ int vt_player_start(const char *url, const char *companion, const char *format,
     OPT("tls-verify", "yes");
     OPT("demuxer-max-bytes", nano ? "2MiB" : "6MiB");
     OPT("demuxer-max-back-bytes", nano ? "128KiB" : "1MiB");
-    OPT("vd-lavc-threads", nano ? "1" : "2");
+    OPT("vd-lavc-threads", single_thread ? "1" : "2");
     if (headless) {
         OPT("vo", "null");
         OPT("ao", "null");

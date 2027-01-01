@@ -40,16 +40,19 @@ priv fn cycle_caption(mut p: Playback) needs { Mpv, Gtk } {
         set_text(9, "Alternando subtítulos del reproductor")
         return
     }
-    if p.caption >= p.video.captions.len() {
+    p.caption = (p.caption + 1) % (p.video.captions.len() + 1)
+    apply_caption(p)
+}
+
+priv fn apply_caption(p: Playback) needs { Mpv, Gtk } {
+    if p.caption == 0 {
         Mpv.control(c"set", c"sid", c"no")
-        p.caption = 0
         set_text(9, "Subtítulos desactivados")
         return
     }
-    let track = p.video.captions[p.caption]
+    let track = p.video.captions[p.caption - 1]
     provide { std.mem.Arena } {
         Mpv.control(c"sub-add", cs(track.url), c"select")
     }
     set_text(9, "Subtítulos: ${track.label}")
-    p.caption += 1
 }

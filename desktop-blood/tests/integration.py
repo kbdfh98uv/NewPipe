@@ -123,6 +123,7 @@ def desktop(env):
     try:
         window = wait_for(lambda: x("search", "--onlyvisible", "--name", "^VoltTube$"))
         x("windowfocus", window)
+        x("windowsize", window, "1110", "730")
         time.sleep(.4)
         x("key", "ctrl+k")
         x("type", "prueba")
@@ -130,23 +131,48 @@ def desktop(env):
         wait_for(lambda: log.read_text().count("/thumb.jpg ") > previous_thumbs)
         maps = Path(f"/proc/{p.pid}/maps")
         assert "libmpv.so" not in maps.read_text(), "Player loaded while browsing"
-        time.sleep(.5)
-        x("mousemove", "--window", window, "440", "210", "click", "1")
-        time.sleep(.6)
-        x("mousemove", "--window", window, "293", "156", "click", "1")
+        def click(xpos, ypos):
+            x("mousemove", "--window", window, str(xpos), str(ypos), "click", "1")
+
+        time.sleep(.3)
+        # The grid must play on the first click. No extra trip through the detail view.
+        click(315, 210)
         wait_for(lambda: log.read_text().count("/sample.mp4 ") > before)
         wait_for(lambda: rows(env, "history"))
         assert "libmpv.so" in maps.read_text(), "No libmpv in the active player"
-        time.sleep(1.6)
-        x("key", "space")
+        x("windowsize", window, "800", "540")
         time.sleep(.3)
+        geometry = x("getwindowgeometry", window)
+        assert "800x540" in geometry, geometry
+        x("windowsize", window, "1110", "730")
+        time.sleep(.4)
+        x("key", "space")
+        time.sleep(.25)
+        click(690, 659)  # Halfway along the actual seek bar.
+        time.sleep(.4)
+        x("key", "o")
+        time.sleep(.25)
+        click(390, 625)  # Last quality in the picker uses a different file.
+        x("key", "End")
+        x("key", "Return")
+        wait_for(lambda: "/smaller.mp4 " in log.read_text())
+        time.sleep(.6)
+        x("key", "c")
+        wait_for(lambda: "/test.vtt " in log.read_text())
+        # Back goes to the search, preserving playback in the background.
+        searches = log.read_text().count("q=prueba")
+        x("key", "Escape")
+        wait_for(lambda: log.read_text().count("q=prueba") > searches)
+        time.sleep(.4)
         x("key", "ctrl+q")
         assert p.wait(timeout=8) == 0, p.stderr.read()
         result = rows(env, "history")[0]
-        assert result["id"] == "vt_test" and 0 < result["progress_ms"] < 10000, result
+        assert result["id"] == "vt_test" and 4000 <= result["progress_ms"] <= 6000, result
+        with sqlite3.connect("gui.db") as db:
+            assert db.execute("select sum(repeat_count) from stream_history").fetchone() == (1,)
         errors = p.stderr.read()
         assert "CRITICAL" not in errors and "blood failure" not in errors, errors
-        print("OK · GTK search, thumbnails, embedded playback, pause and resume checkpoint")
+        print("OK · GTK grid, lazy player, 800x540, seek, quality, subtitles, back and saved position")
     finally:
         if p.poll() is None:
             p.terminate()
@@ -162,6 +188,9 @@ def test():
             "-movflags", "+faststart", "short.mp4"], check=True, timeout=10)
     sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1",
             "-c:a", "aac", "sound.m4a"], check=True, timeout=10)
+    sp.run(["ffmpeg", "-v", "error", "-i", "sample.mp4", "-vf", "scale=256:144",
+            "-c:v", "mpeg4", "-movflags", "+faststart", "smaller.mp4"], check=True, timeout=15)
+    Path("test.vtt").write_text("WEBVTT\n\n00:00:00.000 --> 00:00:09.900\nVoltTube\n\n")
     with open("requests.log", "w") as log:
         provider = sp.Popen([sys.executable, str(ROOT / "tests/provider.py"), "url"], stderr=log)
         try:

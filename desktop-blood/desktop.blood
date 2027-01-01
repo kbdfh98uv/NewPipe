@@ -9,6 +9,8 @@ priv struct Desktop {
     serial: u64 = 0
     pending: Option<Job> = .None
     player: Playback = Playback {}
+    grid: bool = true
+    sidebar: bool = true
     full: bool = false
     removing: bool = false
     queue: Vec<Video> = []
@@ -16,7 +18,7 @@ priv struct Desktop {
 
 priv fn heading(route: Route) -> str {
     match route.kind {
-        "home" => "Vistos recientemente"
+        "home" => "Explorar"
         "subscriptions" => "Suscripciones"
         "feed" => "Novedades"
         "queue" => "Cola de reproducción"
@@ -47,7 +49,11 @@ priv fn actions(s: Desktop) needs { Gtk, Sql } {
     let channel = valid_id(v.channel_id)
     let detail = !v.id.is_empty()
     let list = s.route.kind == "list"
-    show(30, detail || channel || list || (s.route.kind == "queue" && !s.queue.is_empty()))
+    let watch = s.route.kind == "player" && detail
+    show(29, watch)
+    show(30, if watch { s.player.details } else { detail || channel || list || (s.route.kind == "queue" && !s.queue.is_empty()) })
+    show(58, detail || list || s.route.kind == "queue")
+    show(24, detail || channel)
     show(67, detail && s.route.kind == "info")
     show(68, s.route.kind == "queue")
     show(31, channel && detail)
@@ -66,6 +72,12 @@ priv fn actions(s: Desktop) needs { Gtk, Sql } {
 
 priv fn clear_view(s: Desktop) needs { Gtk } {
     Gtk.clear(41)
+    Gtk.clear(54)
+    show(54, false)
+    show(56, false)
+    show(28, false)
+    show(29, false)
+    show(41, true)
     set_text(8, heading(s.route))
     set_text(9, "")
     set_text(37, "")
@@ -114,9 +126,16 @@ priv fn render(s: Desktop) needs { Gtk, Sql } {
         return
     }
     let count = page.videos.len() + page.comments.len()
+    let can_grid = !page.videos.is_empty() && (r.kind == "search" || r.kind == "feed" || r.kind == "channel" || r.kind == "playlist" || r.kind == "history" || r.kind == "home")
+    let tiles = can_grid && s.grid
+    show(28, can_grid)
+    set_text(28, if tiles { "Lista" } else { "Cuadrícula" })
+    show(54, tiles)
+    show(41, !tiles)
+    show(56, r.kind == "home" && count > 0)
     if count == 0 {
         let message = match r.kind {
-            "home" => "Acá aparecerán los vídeos que reproduzcas."
+            "home" => ""
             "subscriptions" | "feed" => "Suscribite a un canal desde la ficha de un vídeo para ver sus novedades."
             "lists" => "Usá Guardar en la ficha de un vídeo para crear una lista."
             "groups" => "Al suscribirte, escribí el nombre de un grupo para organizar tus canales."
@@ -124,12 +143,15 @@ priv fn render(s: Desktop) needs { Gtk, Sql } {
         }
         set_text(9, message)
     } else {
-        set_text(9, if count == 1 { "1 elemento" } else { "$count elementos" })
+        set_text(9, if r.kind == "home" { "" } else if count == 1 { "1 elemento" } else { "$count elementos" })
     }
     for i in 0..page.videos.len() {
         let v = page.videos[i]
         let title = if v.title.is_empty() { v.id.clone() } else { v.title.clone() }
-        card(i, Card { title: title, sub: v.author.clone(), time: if v.id.is_empty() { "Abrir  →" } else { v.duration.clone() }, detail: v.detail.clone(), video: !v.id.is_empty() })
+        let badge = if v.id.is_empty() { "Abrir  →" }
+            else if tiles && v.progress_ms >= 1000 { v.detail.clone() }
+            else { v.duration.clone() }
+        card(i, Card { title: title, sub: v.author.clone(), time: badge, detail: v.detail.clone(), video: !v.id.is_empty() }, tiles)
     }
     for i in 0..page.comments.len() {
         let comment = page.comments[i]

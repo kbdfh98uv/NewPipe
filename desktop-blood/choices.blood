@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv const SPEEDS: Vec<str> = ["1", "1.25", "1.5", "1.75", "2", "0.5", "0.75"]
+
+priv fn apply_speed(index: u64) needs { Gtk, Mpv } {
+    let value = SPEEDS[index]
+    provide { std.mem.Arena } { Mpv.control(c"set", c"speed", cs(value)) }
+    let label = value.replace(".", ",")
+    set_text(89, "${label}×")
+}
+
+priv fn apply_volume(volume: u64) needs { Mpv } {
+    provide { std.mem.Arena } { Mpv.control(c"set", c"volume", cs("$volume")) }
+}
+
+priv fn restore_controls(p: Playback) needs { Gtk, Mpv } {
+    if p.paused { Mpv.control(c"set", c"pause", c"yes") }
+    if p.volume != 100 { apply_volume(p.volume) }
+    if p.muted { Mpv.control(c"set", c"mute", c"yes") }
+    if p.speed != 0 { apply_speed(p.speed) }
+    if p.caption != 0 { apply_caption(p) }
+}
+
+priv fn track_choices(p: Playback) needs { Gtk } {
+    Gtk.reset(95)
+    Gtk.reset(96)
+    Gtk.reset(97)
+    Gtk.choice(95, 0, c"Calidad automática")
+    Gtk.choice(96, 0, c"Audio automático")
+    Gtk.choice(97, 0, c"Sin subtítulos")
+    let heights: Vec<u64> = []
+    let audio: Vec<u64> = []
+    let adaptive = false
+    for i in 0..p.video.tracks.len() {
+        let track = p.video.tracks[i]
+        if track.audio_only {
+            audio.push(i)
+        } else if track.height > 0 && track.role != "alternate" {
+            if track.video_only { adaptive = true }
+            if !heights.contains(track.height) { heights.push(track.height) }
+        }
+    }
+    provide { std.mem.Arena } {
+        for h in heights { Gtk.choice(95, h, cs("Vídeo · ${h}p")) }
+        for i in audio {
+            let track = p.video.tracks[i]
+            let name = if track.label.is_empty() { "Audio ${i + 1}" } else { track.label.clone() }
+            let rate = if track.bitrate > 0 { " · ${track.bitrate / 1000} kb/s" } else { "" }
+            Gtk.choice(96, i + 1, cs("$name$rate"))
+        }
+        for i in 0..p.video.captions.len() {
+            Gtk.choice(97, i + 1, cs(p.video.captions[i].label))
+        }
+    }
+    Gtk.done(95, p.quality)
+    Gtk.done(96, p.audio)
+    Gtk.done(97, p.caption)
+    show(95, !p.settings.audio && !heights.is_empty())
+    show(96, (adaptive || p.settings.audio) && !audio.is_empty())
+    show(97, !p.video.captions.is_empty())
+    if (p.settings.audio || heights.is_empty()) && audio.is_empty() && p.video.captions.is_empty() {
+        set_text(9, "El proveedor no anunció pistas adicionales. Usá A y C para las pistas internas.")
+    }
+}
+
+priv fn switch_stream(mut s: Desktop) needs { Gtk, Mpv, Sql } fails { StorageError } {
+    let quality = Gtk.selected(95)
+    let audio = Gtk.selected(96)
+    if !s.player.loaded {
+        track_choices(s.player)
+        return
+    }
+    let config = s.player.settings.clone()
+    let choice = select_tracks(s.player.video.tracks, config.height, config.audio, "", quality, audio)
+    if choice.url.is_empty() {
+        set_text(9, "La combinación de vídeo y audio no está disponible.")
+        track_choices(s.player)
+        return
+    }
+    let now = Mpv.time(0)
+    if now > 0 { s.player.last = now }
+    if !open_selection(config, choice, Gtk.wid(51), s.player.last) {
+        end_playback(mut s, false)?
+        set_text(9, "No se pudo iniciar la pista solicitada.")
+        return
+    }
+    s.player.quality = quality
+    s.player.audio = audio
+    s.player.loaded = false
+    s.player.fallback = false
+    set_text(9, "Cambiando de pista…")
+}
