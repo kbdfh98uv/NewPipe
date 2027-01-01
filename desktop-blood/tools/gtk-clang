@@ -1,7 +1,0 @@
-#!/bin/sh
-set -eu
-# GTK headers live in versioned include directories. Blood clears CPATH.
-case " $* " in
-    *window.c*) set -- $(pkg-config --cflags gtk+-3.0) "$@" ;;
-esac
-exec clang "$@"

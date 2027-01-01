@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+// The desktop artwork uses the same coordinates and palette as np-ui's
+// browse.rs. Drawing directly into GTK's context also handles HiDPI screens.
+priv const PI: f64 = 3.141592653589793
+
+priv fn ink(cr: u64, color: u32, alpha: f64 = 1.0) needs { Canvas } {
+    Canvas.source(cr, (color >> 16).to_f64() / 255.0, ((color >> 8) & 255).to_f64() / 255.0, (color & 255).to_f64() / 255.0, alpha)
+}
+
+priv fn rounded(cr: u64, x: f64, y: f64, width: f64, height: f64, r: f64) needs { Canvas } {
+    Canvas.path(cr)
+    Canvas.arc(cr, x+width-r, y+r, r, -PI/2.0, 0.0)
+    Canvas.arc(cr, x+width-r, y+height-r, r, 0.0, PI/2.0)
+    Canvas.arc(cr, x+r, y+height-r, r, PI/2.0, PI)
+    Canvas.arc(cr, x+r, y+r, r, PI, 1.5*PI)
+    Canvas.close(cr)
+}
+
+priv fn solid(cr: u64, color: u32) needs { Canvas } {
+    ink(cr, color)
+    Canvas.fill(cr)
+}
+
+priv fn outline(cr: u64, width: f64, color: u32, alpha: f64 = 1.0) needs { Canvas } {
+    Canvas.width(cr, width)
+    ink(cr, color, alpha)
+    Canvas.stroke(cr)
+}
+
+priv fn disc(cr: u64, x: f64, y: f64, r: f64, color: u32) needs { Canvas } {
+    Canvas.arc(cr, x, y, r, 0.0, 2.0*PI)
+    solid(cr, color)
+}
+
+priv fn ring(cr: u64, x: f64, y: f64, r: f64, width: f64, color: u32, alpha: f64 = 1.0) needs { Canvas } {
+    Canvas.arc(cr, x, y, r, 0.0, 2.0*PI)
+    outline(cr, width, color, alpha)
+}
+
+priv fn segment(cr: u64, x: f64, y: f64, u: f64, v: f64, width: f64, color: u32) needs { Canvas } {
+    Canvas.start(cr, x, y)
+    Canvas.to(cr, u, v)
+    outline(cr, width, color)
+}
+
+priv fn polygon(cr: u64, points: [f64], color: u32, width: f64 = 0.0) needs { Canvas } {
+    Canvas.start(cr, points[0], points[1])
+    for i in 1..(points.len()/2) { Canvas.to(cr, points[2*i], points[2*i+1]) }
+    if width > 0.0 { outline(cr, width, color) } else { solid(cr, color) }
+}
+
+priv fn poster(cr: u64, id: u64, width: f64, height: f64) needs { Canvas } {
+    let base: Vec<u32> = [0x481839, 0x282155, 0x0a4246, 0x112e57, 0x392353, 0x632422, 0x153b29, 0x582c13, 0x253461]
+    let bright: Vec<u32> = [0xff708d, 0x9585ff, 0x49cba5, 0x448ff2, 0xce88ff, 0xfd765d, 0x9bdc59, 0xffa63a, 0x78a3ff]
+    let light: Vec<u32> = [0xffbc9f, 0x7effed, 0xffda88, 0x93eaff, 0xffc4ad, 0xffdb9a, 0xf9ed99, 0xffe7bc, 0xff9baa]
+    let bg = base[id]
+    let a = bright[id]
+    let b = light[id]
+    let dark = 0x151322u32
+    rounded(cr, 0.0, 0.0, width, height, 14.0)
+    Canvas.clip(cr)
+    ink(cr, bg)
+    Canvas.paint(cr)
+    let scale = height / 160.0
+    Canvas.translate(cr, width - 82.0*scale, height/2.0)
+    Canvas.scale(cr, scale, scale)
+    Canvas.cap(cr, 1)
+    for r in [60.0f64, 69.0, 78.0] { ring(cr, 0.0, 0.0, r, 1.0, a, 0.18) }
+    match id {
+        0 => {
+            disc(cr, 0.0, 0.0, 54.0, a)
+            for r in [30.0f64, 35.0, 40.0, 45.0, 50.0] { ring(cr, 0.0, 0.0, r, 1.3, b, 0.58) }
+            disc(cr, 0.0, 0.0, 22.0, dark)
+            disc(cr, 0.0, 0.0, 6.0, b)
+            segment(cr, -60.0, 31.0, -60.0, -19.0, 5.0, b)
+            segment(cr, -60.0, -19.0, -37.0, -27.0, 6.0, b)
+            disc(cr, -68.0, 32.0, 10.0, b)
+        }
+        1 => {
+            polygon(cr, [-54.0, 20.0, -43.0, -27.0, -28.0, -35.0, 28.0, -35.0, 43.0, -27.0, 54.0, 20.0, 38.0, 31.0, -38.0, 31.0], a)
+            for x in [-39.0f64, 39.0] {
+                disc(cr, x, 24.0, 17.0, a)
+                disc(cr, x*0.72, -9.0, 17.0, dark)
+            }
+            segment(cr, -35.0, -9.0, -21.0, -9.0, 5.0, b)
+            segment(cr, -28.0, -16.0, -28.0, -2.0, 5.0, b)
+            disc(cr, 23.0, -5.0, 4.0, b)
+            disc(cr, 33.0, -13.0, 4.0, b)
+            disc(cr, -9.0, 15.0, 5.0, dark)
+            disc(cr, 9.0, 15.0, 5.0, dark)
+        }
+        2 => {
+            disc(cr, 17.0, -17.0, 33.0, b)
+            polygon(cr, [-76.0, 38.0, -29.0, -35.0, 20.0, 38.0], a)
+            polygon(cr, [-6.0, 38.0, 29.0, -14.0, 67.0, 38.0], a)
+            polygon(cr, [-44.0, -12.0, -29.0, -35.0, -14.0, -12.0, -30.0, -18.0], 0xffffff)
+            segment(cr, -46.0, 48.0, 35.0, 48.0, 3.0, b)
+            segment(cr, -24.0, 56.0, 18.0, 56.0, 2.0, a)
+        }
+        3 => {
+            for k in [-26.0f64, -13.0, 0.0, 13.0, 26.0] {
+                segment(cr, -52.0, k, 52.0, k, 4.0, a)
+                segment(cr, k, -52.0, k, 52.0, 4.0, a)
+            }
+            rounded(cr, -39.0, -39.0, 78.0, 78.0, 9.0)
+            solid(cr, b)
+            rounded(cr, -34.0, -34.0, 68.0, 68.0, 9.0)
+            solid(cr, dark)
+            rounded(cr, -24.5, -24.5, 49.0, 49.0, 9.0)
+            solid(cr, a)
+            disc(cr, -14.0, -14.0, 4.0, b)
+        }
+        4 => {
+            disc(cr, 0.0, 0.0, 42.0, a)
+            disc(cr, -11.0, -8.0, 31.0, b)
+            disc(cr, -20.0, -17.0, 20.0, a)
+            segment(cr, -62.0, 24.0, 62.0, -24.0, 8.0, bg)
+            segment(cr, -62.0, 27.0, 62.0, -21.0, 5.0, b)
+            disc(cr, 46.0, 34.0, 7.0, b)
+            disc(cr, -47.0, -36.0, 4.0, b)
+        }
+        5 => {
+            rounded(cr, -49.0, -20.0, 98.0, 66.0, 6.0)
+            solid(cr, a)
+            polygon(cr, [-11.0, -1.0, 17.0, 16.0, -11.0, 33.0], dark)
+            segment(cr, -46.0, -29.0, 40.0, -51.0, 14.0, b)
+            for x in [-40.0f64, -22.0, -4.0, 14.0, 32.0] {
+                let y = -36.0 - (x + 40.0)*0.25
+                segment(cr, x, y, x+9.0, y+10.0, 6.0, bg)
+            }
+        }
+        6 => {
+            disc(cr, 0.0, 0.0, 50.0, a)
+            segment(cr, -50.0, 0.0, 50.0, 0.0, 3.0, bg)
+            segment(cr, 0.0, -50.0, 0.0, 50.0, 3.0, bg)
+            for x in [-67.0f64, 67.0] { ring(cr, x, 0.0, 43.0, 3.0, bg) }
+            segment(cr, -76.0, -15.0, -57.0, -15.0, 3.0, b)
+            segment(cr, -82.0, -5.0, -60.0, -5.0, 3.0, b)
+        }
+        7 => {
+            disc(cr, 0.0, 0.0, 49.0, b)
+            disc(cr, 0.0, 0.0, 39.0, a)
+            segment(cr, 0.0, -39.0, 0.0, 39.0, 2.0, b)
+            segment(cr, -39.0, 0.0, 39.0, 0.0, 2.0, b)
+            segment(cr, -27.6, -27.6, 27.6, 27.6, 2.0, b)
+            segment(cr, 27.6, -27.6, -27.6, 27.6, 2.0, b)
+            disc(cr, 0.0, 0.0, 6.0, b)
+            polygon(cr, [11.0, -38.0, 32.0, -59.0, 58.0, -54.0, 36.0, -34.0], 0x96d483)
+        }
+        _ => {
+            disc(cr, -21.0, -11.0, 35.0, a)
+            polygon(cr, [-6.0, 40.0, 31.0, -36.0, 63.0, 40.0], b)
+            rounded(cr, -48.0, -2.0, 48.0, 48.0, 4.0)
+            solid(cr, 0xffcc70)
+        }
+    }
+}

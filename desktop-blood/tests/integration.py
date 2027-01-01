@@ -111,6 +111,7 @@ def cli(env):
 
 
 def desktop(env):
+    from gui_pixels import check_home, seek_bar_y
     # Run under xvfb-run, with a dedicated display and a fixed GTK theme.
     env = dict(env, NP_DB="gui.db", NP_HEADLESS="0", GTK_THEME="Adwaita", GDK_BACKEND="x11")
     def x(*args):
@@ -125,6 +126,7 @@ def desktop(env):
         x("windowfocus", window)
         x("windowsize", window, "1110", "730")
         time.sleep(.4)
+        check_home()
         x("key", "ctrl+k")
         x("type", "prueba")
         x("key", "Return")
@@ -136,7 +138,7 @@ def desktop(env):
 
         time.sleep(.3)
         # The grid must play on the first click. No extra trip through the detail view.
-        click(315, 210)
+        click(222, 188)
         wait_for(lambda: log.read_text().count("/sample.mp4 ") > before)
         wait_for(lambda: rows(env, "history"))
         assert "libmpv.so" in maps.read_text(), "No libmpv in the active player"
@@ -148,17 +150,32 @@ def desktop(env):
         time.sleep(.4)
         x("key", "space")
         time.sleep(.25)
-        click(690, 659)  # Halfway along the actual seek bar.
+        seek_y = seek_bar_y()
+        click(380, seek_y)  # Halfway along the actual seek bar.
         time.sleep(.4)
         x("key", "o")
         time.sleep(.25)
-        click(390, 625)  # Last quality in the picker uses a different file.
+        click(210, seek_y + 20)  # Last quality in the picker uses a different file.
         x("key", "End")
         x("key", "Return")
         wait_for(lambda: "/smaller.mp4 " in log.read_text())
         time.sleep(.6)
         x("key", "c")
         wait_for(lambda: "/test.vtt " in log.read_text())
+        x("key", "o")
+        time.sleep(.35)
+        comments = log.read_text().count("/api/v1/comments/vt_test")
+        click(925, 110)  # Subtitle status is visible above the player.
+        wait_for(lambda: log.read_text().count("/api/v1/comments/vt_test") > comments)
+        click(807, 84)
+        time.sleep(.3)
+        # The mini player reuses the live video and restores the old geometry.
+        click(688, seek_bar_y() + 62)
+        wait_for(lambda: "480x320" in x("getwindowgeometry", window))
+        time.sleep(.2)
+        x("key", "Escape")
+        wait_for(lambda: "1110x730" in x("getwindowgeometry", window))
+        assert log.read_text().count("/sample.mp4 ") == before + 1
         # Back goes to the search, preserving playback in the background.
         searches = log.read_text().count("q=prueba")
         x("key", "Escape")
@@ -172,7 +189,7 @@ def desktop(env):
             assert db.execute("select sum(repeat_count) from stream_history").fetchone() == (1,)
         errors = p.stderr.read()
         assert "CRITICAL" not in errors and "blood failure" not in errors, errors
-        print("OK · GTK grid, lazy player, 800x540, seek, quality, subtitles, back and saved position")
+        print("OK · GTK posters, lazy player, 800x540, seek, quality, subtitles, comments, mini player and saved position")
     finally:
         if p.poll() is None:
             p.terminate()

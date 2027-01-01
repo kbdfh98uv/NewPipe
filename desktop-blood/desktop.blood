@@ -10,7 +10,13 @@ priv struct Desktop {
     pending: Option<Job> = .None
     player: Playback = Playback {}
     grid: bool = true
-    sidebar: bool = true
+    sidebar: bool = false
+    mini: bool = false
+    cinema: bool = false
+    diagnostics: bool = false
+    settings_ready: bool = false
+    suggestions: Vec<Video> = []
+    last_feed: Page = Page {}
     full: bool = false
     removing: bool = false
     queue: Vec<Video> = []
@@ -19,6 +25,9 @@ priv struct Desktop {
 priv fn heading(route: Route) -> str {
     match route.kind {
         "home" => "Explorar"
+        "settings" => "Ajustes"
+        "library" => "Biblioteca"
+        "channels" => "Suscripciones"
         "subscriptions" => "Suscripciones"
         "feed" => "Novedades"
         "queue" => "Cola de reproducción"
@@ -50,11 +59,14 @@ priv fn actions(s: Desktop) needs { Gtk, Sql } {
     let detail = !v.id.is_empty()
     let list = s.route.kind == "list"
     let watch = s.route.kind == "player" && detail
-    show(29, watch)
+    show(29, watch && !s.mini)
+    show(87, watch)
+    show(1093, channel)
+    show(1094, channel)
     show(30, if watch { s.player.details } else { detail || channel || list || (s.route.kind == "queue" && !s.queue.is_empty()) })
     show(58, detail || list || s.route.kind == "queue")
     show(24, detail || channel)
-    show(67, detail && s.route.kind == "info")
+    show(67, detail)
     show(68, s.route.kind == "queue")
     show(31, channel && detail)
     show(32, channel)
@@ -66,8 +78,14 @@ priv fn actions(s: Desktop) needs { Gtk, Sql } {
     if list { set_text(36, "Activar eliminación") }
     if channel {
         let found = single("SELECT uid FROM subscriptions WHERE service_id=0 AND url=?1", [channel_url(v.channel_id)]) ?? ""
+        set_text(1094, if found.is_empty() { "Suscribirme" } else { "Suscrito ✓" })
         set_text(32, if found.is_empty() { "Suscribirme" } else { "Suscrito ✓" })
     }
+}
+
+priv fn update_layout(s: Desktop) needs { Gtk } {
+    let watch = s.route.kind == "player" && !s.player.video.id.is_empty()
+    Gtk.layout(s.sidebar, watch, s.cinema && s.route.arg != "comments", s.full, s.mini)
 }
 
 priv fn clear_view(s: Desktop) needs { Gtk } {
@@ -81,25 +99,36 @@ priv fn clear_view(s: Desktop) needs { Gtk } {
     set_text(8, heading(s.route))
     set_text(9, "")
     set_text(37, "")
-    show(7, !s.back.is_empty())
-    show(20, s.route.kind == "home")
+    let kind = s.route.kind
+    let watch = kind == "player" && !s.player.video.id.is_empty()
+    let root = kind == "home" || kind == "channels" || kind == "library" || kind == "settings"
+    show(7, !root && !s.back.is_empty())
+    show(55, !watch && kind != "search" && kind != "auto")
+    show(20, kind == "home")
+    show(1040, kind == "settings")
+    if s.settings_ready {
+        show(1043, s.diagnostics)
+        show(1052, false)
+        show(44, false)
+    }
+    show(1070, kind == "channels")
+    show(1083, kind == "library")
+    show(1020, watch)
     show(30, false)
     show(42, false)
     show(43, false)
-    show(44, false)
-    let screen = s.route.kind == "player" && !s.player.video.id.is_empty()
-    show(50, screen)
-    show(40, !screen)
-    Gtk.highlight(66, if s.route.kind == "queue" { 1 } else { 0 })
-    let tabs = ["home", "feed", "subscriptions", "groups", "history", "lists", "player"]
-    for i in 0..tabs.len() {
-        Gtk.highlight(10 + i.to_i32(), if tabs[i] == s.route.kind { 1 } else { 0 })
-    }
+    let channels = kind == "channels" || kind == "subscriptions" || kind == "groups" || kind == "group" || kind == "feed"
+    let library = kind == "library" || kind == "history" || kind == "lists" || kind == "list" || kind == "queue"
+    let active: i32 = if channels { 12 } else if library { 14 } else if kind == "settings" { 27 } else if kind == "player" { 16 } else { 10 }
+    let tabs: Vec<i32> = [10, 12, 14, 16, 27]
+    for id in tabs { Gtk.highlight(id, if id == active { 1 } else { 0 }) }
+    update_layout(s)
 }
 
 priv fn render(s: Desktop) needs { Gtk, Sql } {
     let r = s.route
     let page = s.page
+    set_text(9, "")
     if !page.error.is_empty() { set_text(9, page.error); return }
     if !page.name.is_empty() { set_text(8, page.name) }
     if !page.description.is_empty() {
@@ -110,8 +139,27 @@ priv fn render(s: Desktop) needs { Gtk, Sql } {
     if r.kind == "player" {
         if s.player.video.id.is_empty() { set_text(9, "Elegí un vídeo para iniciar la reproducción.") }
         else {
-            set_text(8, s.player.video.title)
-            set_text(9, s.player.video.author)
+            let v = s.player.video
+            set_text(1090, v.title)
+            set_text(1092, v.author)
+            set_text(1093, v.author)
+            let comments = r.arg == "comments"
+            Gtk.highlight(1021, if comments { 0 } else { 1 })
+            Gtk.highlight(1022, if comments { 1 } else { 0 })
+            if comments {
+                for i in 0..page.comments.len() {
+                    let comment = page.comments[i]
+                    card(i, Card { title: comment.author.clone(), sub: comment.content.clone(), time: "♥ ${comment.likes}" })
+                }
+                if page.comments.is_empty() { set_text(9, "Sin comentarios disponibles.") }
+            } else {
+                for i in 0..page.videos.len() {
+                    let row = page.videos[i]
+                    provide { std.mem.Arena } {
+                        Gtk.card(41, i.to_i32(), cs(row.title), cs(row.author), cs(row.duration), c"", 3)
+                    }
+                }
+            }
         }
         return
     }
@@ -128,7 +176,7 @@ priv fn render(s: Desktop) needs { Gtk, Sql } {
     let count = page.videos.len() + page.comments.len()
     let can_grid = !page.videos.is_empty() && (r.kind == "search" || r.kind == "feed" || r.kind == "channel" || r.kind == "playlist" || r.kind == "history" || r.kind == "home")
     let tiles = can_grid && s.grid
-    show(28, can_grid)
+    show(28, can_grid && r.kind != "home" && r.kind != "search")
     set_text(28, if tiles { "Lista" } else { "Cuadrícula" })
     show(54, tiles)
     show(41, !tiles)
@@ -143,7 +191,9 @@ priv fn render(s: Desktop) needs { Gtk, Sql } {
         }
         set_text(9, message)
     } else {
-        set_text(9, if r.kind == "home" { "" } else if count == 1 { "1 elemento" } else { "$count elementos" })
+        if r.kind != "home" && r.kind != "search" {
+            set_text(9, if count == 1 { "1 elemento" } else { "$count elementos" })
+        }
     }
     for i in 0..page.videos.len() {
         let v = page.videos[i]
@@ -160,10 +210,20 @@ priv fn render(s: Desktop) needs { Gtk, Sql } {
     let remote = !s.config.base.is_empty() && (r.kind == "search" || r.kind == "playlist")
     let local = r.kind == "list" || r.kind == "lists" || r.kind == "groups" || r.kind == "group" || r.kind == "subscriptions" || r.kind == "history"
     let more = (r.kind == "queue" && r.page * MAX_ROWS < s.queue.len()) || (remote && count > 0) || (local && count == MAX_ROWS) || !page.continuation.is_empty()
-    show(42, more || r.page > 1)
+    let chips = r.kind == "search"
+    show(42, chips || more || r.page > 1)
+    show(1003, chips)
+    let has_topic = false
+    for i in 0..TOPICS.len() {
+        let id = 1010 + i.to_i32()
+        show(id, chips)
+        let chosen = TOPICS[i] == r.arg
+        Gtk.highlight(id, if chosen { 1 } else { 0 })
+        if chosen { has_topic = true }
+    }
+    Gtk.highlight(1003, if has_topic { 0 } else { 1 })
     show(38, r.page > 1)
     show(39, more)
-    set_text(48, "Página ${r.page}")
 }
 
 priv fn navigate(mut s: Desktop, route: Route, remember: bool = true) needs { Gtk, Sql } {
@@ -171,11 +231,21 @@ priv fn navigate(mut s: Desktop, route: Route, remember: bool = true) needs { Gt
         if s.back.len() >= 48 { s.back = s.back.slice(1, s.back.len()) }
         s.back.push(s.route.clone())
     }
+    if route.kind != "player" { s.mini = false; s.full = false }
+    if route.kind == "auto" || route.kind == "info" {
+        if s.route.kind == "search" || s.route.kind == "history" || s.route.kind == "feed" || s.route.kind == "channel" || s.route.kind == "playlist" || s.route.kind == "home" {
+            s.suggestions = s.page.videos.clone()
+        }
+    }
     s.serial += 1
     s.removing = false
     s.route = route.clone()
     s.pending = .None
     s.page = Page {}
+    if route.kind == "settings" && !s.settings_ready {
+        settings_panel(s.config)
+        s.settings_ready = true
+    }
     clear_view(s)
     let r = route
     let local = if r.kind == "home" { "history" } else { r.kind.clone() }
@@ -188,7 +258,25 @@ priv fn navigate(mut s: Desktop, route: Route, remember: bool = true) needs { Gt
                 s.pending = .Some(Job { serial: s.serial, route: Route { kind: "covers" }, settings: s.config.clone(), rows: s.page.videos.clone() })
             }
         }
-        "player" => render(s)
+        "settings" | "channels" => {}
+        "library" => set_text(1085, if s.queue.is_empty() { "La cola está vacía." } else { "${s.queue.len()} vídeos en la cola" })
+        "player" => {
+            if r.arg == "comments" {
+                let query = Route { kind: "comments", arg: s.player.video.id.clone(), token: r.token.clone() }
+                s.pending = .Some(Job { serial: s.serial, route: query, settings: s.config.clone() })
+                Gtk.highlight(1021, 0)
+                Gtk.highlight(1022, 1)
+                set_text(9, "Cargando comentarios…")
+            } else {
+                for v in s.suggestions {
+                    if v.id != s.player.video.id && !v.id.is_empty() { s.page.videos.push(v.clone()) }
+                }
+                render(s)
+                if !s.page.videos.is_empty() {
+                    s.pending = .Some(Job { serial: s.serial, route: Route { kind: "covers" }, settings: s.config.clone(), rows: s.page.videos.clone() })
+                }
+            }
+        }
         _ => {
             let job = Job { serial: s.serial, route: r.clone(), settings: s.config.clone() }
             if r.kind == "feed" { job.rows = (library("subscriptions") ?? Page {}).videos }
@@ -203,11 +291,12 @@ priv fn go_back(mut s: Desktop) needs { Gtk, Sql } {
 }
 
 priv fn choose(mut s: Desktop, i: u64) needs { Gtk, Sql, Mpv } fails { StorageError } {
-    if s.route.kind == "comments" && i < s.page.comments.len() {
+    if (s.route.kind == "comments" || s.route.kind == "player") && i < s.page.comments.len() {
         let token = s.page.comments[i].replies.clone()
         if !token.is_empty() {
             let arg = s.route.arg.clone()
-            navigate(mut s, Route { kind: "comments", arg: arg, token: token })
+            let kind = s.route.kind.clone()
+            navigate(mut s, Route { kind: kind, arg: arg, token: token })
         }
         return
     }

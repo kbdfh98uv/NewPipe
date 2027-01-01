@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+// Keep borrowed widget handles on the main display. Signal handlers never
+// hold a pointer into a Blood stack frame or borrow the application's state.
+priv fn register(id: i32, item: u64) needs { UiApi } {
+    provide { std.mem.Arena } { UiApi.save(UiApi.display(), cs("volt-$id"), item) }
+}
+
+priv fn w(id: i32) -> u64 needs { UiApi } {
+    provide { std.mem.Arena } { UiApi.get(UiApi.display(), cs("volt-$id")) }
+}
+
+priv fn listen(item: u64, event: std.ffi.CStr, cb: u64, data: u64 = 0) needs { UiApi } {
+    let _ = UiApi.connect(item, event, cb, data, 0, 0)
+}
+
+priv fn dispatch(id: u64) needs { UiApi } {
+    UiApi.save(UiApi.display(), c"volt-action", id)
+}
+
+@c_fn("vt_clicked")
+pub fn on_click(item: u64, id: u64) {
+    provide { UiApi } {
+        if UiApi.get(item, c"updating") == 0 { dispatch(id) }
+    }
+}
+
+@c_fn("vt_closing")
+pub fn on_close(item: u64, event: u64, data: u64) -> i32 {
+    provide { UiApi } { UiApi.save(UiApi.display(), c"volt-close", 1) }
+    1
+}
+
+@c_fn("vt_keyboard")
+pub fn on_key(item: u64, event: u64, data: u64) -> i32 {
+    provide { UiApi } {
+        let key = 0u32
+        let state = 0u32
+        let _ = UiApi.keyval(event, mut key)
+        let _ = UiApi.modifiers(event, mut state)
+        if (state & 4) != 0 && (key == 107 || key == 108) {
+            UiApi.grab(w(2))
+            UiApi.select_text(w(2), 0, -1)
+        } else if (state & 4) != 0 && key == 113 { UiApi.save(UiApi.display(), c"volt-close", 1) }
+        else if (state & 4) != 0 && key == 103 { dispatch(28) }
+        else if key == 65307 { dispatch(90) }
+        else if key == 65480 { dispatch(91) }
+        else {
+            let focus = UiApi.focus(item)
+            if focus != 0 && (focus == w(2) || focus == w(37) || focus == w(45) || focus == w(1049) || focus == w(1076) || focus == w(1078)) { return 0 }
+            let action: u64 = match key {
+                32 => 80
+                65361 => 81
+                65363 => 82
+                65362 => 1201
+                65364 => 1200
+                109 => 88
+                111 => 94
+                115 => 89
+                102 => 91
+                99 => 92
+                97 => 93
+                _ => 0
+            }
+            if action == 0 { return 0 }
+            dispatch(action)
+        }
+    }
+    1
+}
+
+priv fn change_range(item: u64, id: u64) needs { UiApi } {
+    if UiApi.get(item, c"updating") == 0 && UiApi.get(item, c"dragging") == 0 {
+        dispatch(id)
+    }
+}
+
+@c_fn("vt_pressed")
+pub fn on_press(item: u64, event: u64, id: u64) -> i32 {
+    provide { UiApi } { UiApi.save(item, c"dragging", 1) }
+    0
+}
+
+@c_fn("vt_changed")
+pub fn on_change(item: u64, id: u64) {
+    provide { UiApi } { change_range(item, id) }
+}
+
+@c_fn("vt_released")
+pub fn on_release(item: u64, event: u64, id: u64) -> i32 {
+    provide { UiApi } {
+        UiApi.save(item, c"dragging", 0)
+        change_range(item, id)
+    }
+    0
+}
+
+@c_fn("vt_tick")
+pub fn on_tick(data: u64) -> i32 { 1 }
+
+@c_fn("vt_discard")
+pub fn discard_child(item: u64, data: u64) {
+    provide { UiApi } { UiApi.destroy(item) }
+}
+
+@c_fn("vt_unref")
+pub fn release_image(item: u64) {
+    provide { UiApi } { UiApi.release(item) }
+}
+
+@c_fn("vt_allocate")
+pub fn on_allocate(item: u64, allocation: u64, data: u64) {
+    provide { UiApi } {
+        let width = UiApi.width(item).to_u64()
+        if width != UiApi.get(item, c"last-width") {
+            UiApi.save(item, c"last-width", width)
+            UiApi.save(item, c"resize", 1)
+        }
+    }
+}
+
+// A real idle source, queued by worker.blood, prevents a missed reply between
+// draining the channel and sleeping. Only active playback needs a timer.
+priv fn wait_event(wait_ms: i32) -> i32 needs { UiApi } {
+    let display = UiApi.display()
+    if UiApi.get(display, c"volt-close") == 0 && UiApi.get(display, c"volt-action") == 0 && UiApi.get(w(0), c"resize") == 0 {
+        let timer = if wait_ms > 0 { UiApi.timeout(wait_ms.to_u32(), UiApi.tick_cb().raw(), 0) } else { 0u32 }
+        let _ = UiApi.iterate(0, if wait_ms == 0 { 0 } else { 1 })
+        if timer > 0 { let _ = UiApi.cancel(timer) }
+    }
+    if UiApi.get(display, c"volt-close") != 0 { return -1 }
+    let key = UiApi.get(display, c"volt-action")
+    if key != 0 { dispatch(0); return key.to_i32() }
+    if UiApi.get(w(0), c"resize") != 0 {
+        UiApi.save(w(0), c"resize", 0)
+        return 79
+    }
+    0
+}

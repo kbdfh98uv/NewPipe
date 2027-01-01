@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+test "desktop grid follows the Rust card geometry including narrow windows" {
+    // 1110 wide with 24px margins and the 72px rail.
+    assert columns(990, 3) == 3
+    assert grid_height(990, 3, true) == 153
+    assert grid_height(990, 3, false) == 179
+    assert columns(986, 3) == 2
+    assert columns(987, 3) == 3
+    assert columns(320, 3) == 1
+    assert columns(2000, 5) == 5
+    assert grid_height(2000, 3, true) == 176
+}
+
+test "author badges use the full name for color and a UTF-8 initial" {
+    assert avatar_class("Banco local") == "color0"
+    assert initial("Banco local") == "B"
+    assert initial("Ñandú") == "Ñ"
+    assert initial("星空") == "星"
+    assert initial("") == ""
+}
+
+test "resource preferences reject invalid sizes and allow zero back buffer" {
+    let data = std.bytes.of_str(r#"{"zero":0,"high":4294967296,"text":"24","normal":16}"#)
+    let node = std.json.Cursor.new(data)
+    assert budget(node, "zero", 0, 8, 1) == 0
+    assert budget(node, "zero", 1, 24, 6) == 6
+    assert budget(node, "high", 1, 24, 6) == 6
+    assert budget(node, "text", 1, 24, 6) == 6
+    assert budget(node, "normal", 1, 24, 6) == 16
+    assert budget(node, "unset", 1, 24, 6) == 6
+}
+
+test "codec preference respects height, retries and audio pairing" {
+    let tracks: Vec<Track> = [
+        Track { url: "avc", mime: "video/mp4; codecs=avc1", height: 480 },
+        Track { url: "vp", mime: "video/webm; codecs=vp09", height: 480, video_only: true },
+        Track { url: "hd", mime: "video/mp4; codecs=avc1", height: 720 },
+        Track { url: "sound", audio_only: true },
+    ]
+    let vp = select_tracks(tracks, 480, false, "", 0, 0, "vp9")
+    assert vp.url == "vp" && vp.audio == "sound"
+    assert select_tracks(tracks, 480, false, "", 0, 0, "h264").url == "avc"
+    assert select_tracks(tracks, 480, false, "vp", 0, 0, "vp9").url == "avc"
+    assert select_tracks(tracks, 720, false, "", 0, 0, "vp9").url == "hd"
+    assert select_tracks(tracks, 720, true, "", 0, 0, "vp9").url == "sound"
+}

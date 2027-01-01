@@ -20,7 +20,7 @@ jobs:
       - name: Install GTK, libmpv, SQLite and offline test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang pkg-config libgtk-3-dev libmpv-dev libsqlite3-dev ffmpeg xvfb xauth xdotool fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends clang libgtk-3-dev libmpv2 libsqlite3-dev ffmpeg xvfb xauth xdotool fonts-dejavu-core
       - name: Install Blood 0.0.29
         run: |
           curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/e81cbcb1b714fe58b5f7105029795fb684385674/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"

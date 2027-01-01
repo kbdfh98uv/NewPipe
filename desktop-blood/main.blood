@@ -115,7 +115,16 @@ priv fn cli(args: Vec<str>, s: Settings) -> u8 needs { Sql, Mpv, http.Client, st
 }
 
 pub fn main() -> u8 {
-    provide { Gtk, UiSignal, SQLite, SqlSession, std.Unsafe, Media, PlayerSession, tls.awslc.Sys, tls.awslc.Live, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+    // GTK paints with Cairo and mpv owns its video surface. Avoid probing a
+    // second GL renderer (notably llvmpipe) before the worker pool starts.
+    // The user's GDK_GL takes precedence. This affects only the GUI process.
+    provide { std.sys.Host, UiApi } {
+        let args = std.os.args()
+        if args.is_empty() || args[0] == "gui" {
+            let _ = UiApi.set_default(c"GDK_GL", c"disable", 0)
+        }
+    }
+    provide { UiApi, WindowSession, UiSignal, SQLite, SqlSession, std.Unsafe, Media, PlayerSession, tls.awslc.Sys, tls.awslc.Live, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
         let config = settings()
         let local = local_instance(config.base)
         let policy = http.ClientReactorConfig { allow_http: local, allow_private_ips: local }

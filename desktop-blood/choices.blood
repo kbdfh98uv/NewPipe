@@ -72,7 +72,7 @@ priv fn switch_stream(mut s: Desktop) needs { Gtk, Mpv, Sql } fails { StorageErr
         return
     }
     let config = s.player.settings.clone()
-    let choice = select_tracks(s.player.video.tracks, config.height, config.audio, "", quality, audio)
+    let choice = select_tracks(s.player.video.tracks, config.height, config.audio, "", quality, audio, config.codec)
     if choice.url.is_empty() {
         set_text(9, "La combinación de vídeo y audio no está disponible.")
         track_choices(s.player)

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv fn style(item: u64, name: std.ffi.CStr, active: bool = true) needs { UiApi } {
+    if name.len() == 0 { return }
+    if active { UiApi.style(UiApi.context(item), name) }
+    else { UiApi.remove(UiApi.context(item), name) }
+}
+
+priv fn caption(text: std.ffi.CStr, css: std.ffi.CStr, limit: i32 = 96) -> u64 needs { UiApi } {
+    let label = UiApi.label(text)
+    UiApi.align(label, 0.0)
+    UiApi.ellipsize(label, 3)
+    UiApi.max_chars(label, limit)
+    UiApi.save(label, c"label", 1)
+    style(label, css)
+    label
+}
+
+priv fn pack(parent: u64, item: u64, expand: i32 = 0) needs { UiApi } {
+    match UiApi.get(parent, c"container") {
+        1 => UiApi.pack(parent, item, expand, 1, 0)
+        2 => UiApi.insert(parent, item, -1)
+        _ => UiApi.add(parent, item)
+    }
+}
+
+priv fn group(axis: i32, gap: i32 = 0) -> u64 needs { UiApi } {
+    let item = UiApi.box_new(axis, gap)
+    UiApi.save(item, c"container", 1)
+    item
+}
+
+priv fn new_button(id: i32, title: std.ffi.CStr = c"") -> u64 needs { UiApi } {
+    let item = if title.len() == 0 { UiApi.button() } else { UiApi.titled(title) }
+    listen(item, c"clicked", UiApi.clicked_cb().raw(), id.to_u64())
+    item
+}
+
+priv fn drawing(id: i32, width: i32, height: i32) -> u64 needs { UiApi } {
+    let area = UiApi.area()
+    UiApi.request(area, width, height)
+    listen(area, c"draw", UiApi.paint_cb().raw(), id.to_u64())
+    area
+}
+
+priv fn decoration(parent: u64, label: u64, align: i32) needs { UiApi } {
+    UiApi.valign(label, align)
+    UiApi.float_over(parent, label)
+    UiApi.pass(parent, label, 1)
+}
+
+priv fn topic_button(id: i32, text: std.ffi.CStr) -> u64 needs { UiApi } {
+    let item = new_button(id)
+    let overlay = UiApi.overlay()
+    let image = drawing(id, 160, 152)
+    register(id + 300, image)
+    pack(overlay, image)
+    decoration(overlay, caption(text, c"topic-label"), 3)
+    pack(item, overlay)
+    UiApi.show_all(item)
+    item
+}
+
+priv fn icon_button(id: i32, text: std.ffi.CStr, nav: bool) -> u64 needs { UiApi } {
+    let button = new_button(id)
+    let size: i32 = if id == 80 || id == 22 { 36 } else { 24 }
+    let icon = drawing(id, size, size)
+    UiApi.tooltip(button, text)
+    if nav {
+        let stack = group(1, 5)
+        let label = UiApi.label(text)
+        UiApi.valign(stack, 3)
+        pack(stack, icon)
+        pack(stack, label)
+        pack(button, stack)
+        register(id + 300, stack)
+        register(id + 400, label)
+    } else {
+        pack(button, icon)
+        register(id + 300, icon)
+    }
+    UiApi.show_all(button)
+    button
+}
+
+priv fn new_grid() -> u64 needs { UiApi } {
+    let grid = UiApi.grid()
+    UiApi.save(grid, c"container", 2)
+    UiApi.selection(grid, 0)
+    UiApi.homogeneous(grid, 1)
+    UiApi.min_cols(grid, 1)
+    UiApi.max_cols(grid, 3)
+    UiApi.rows(grid, 14)
+    UiApi.columns(grid, 16)
+    UiApi.valign(grid, 1)
+    grid
+}
+
+priv fn picker(id: i32, text: std.ffi.CStr) -> u64 needs { UiApi } {
+    let item = UiApi.list_new()
+    UiApi.tooltip(item, text)
+    let cells = UiApi.cells(item)
+    if cells != 0 {
+        UiApi.fixed(UiApi.first(cells, 0), 152, -1)
+        UiApi.list_free(cells)
+    }
+    listen(item, c"changed", UiApi.clicked_cb().raw(), id.to_u64())
+    item
+}
+
+priv fn slider(id: i32, text: std.ffi.CStr) -> u64 needs { UiApi } {
+    let item = UiApi.scale(0, 0.0, if id == 85 { 130.0 } else { 1.0 }, 1.0)
+    UiApi.draw_value(item, 0)
+    UiApi.tooltip(item, text)
+    if id == 85 { UiApi.value(item, 100.0) }
+    listen(item, c"button-press-event", UiApi.pressed_cb().raw(), id.to_u64())
+    listen(item, c"button-release-event", UiApi.released_cb().raw(), id.to_u64())
+    listen(item, c"value-changed", UiApi.changed_cb().raw(), id.to_u64())
+    item
+}
+
+priv fn make_widget(id: i32, kind: str, text: std.ffi.CStr) -> u64 needs { UiApi } {
+    match kind {
+        "row" => group(0, 9)
+        "col" => group(1, 6)
+        "bar" => group(0)
+        "stack" => group(1)
+        "flow" => new_grid()
+        "choice" => picker(id, text)
+        "poster" => topic_button(id, text)
+        "button" => new_button(id, text)
+        "icon" | "nav" => icon_button(id, text, kind == "nav")
+        "input" => {
+            let item = UiApi.entry()
+            UiApi.placeholder(item, text)
+            UiApi.limit(item, 1024)
+            UiApi.chars(item, 10)
+            listen(item, c"activate", UiApi.clicked_cb().raw(), id.to_u64())
+            item
+        }
+        "viewport" => {
+            // The previous width of the related panel must not become the
+            // minimum size of the next layout when switching to mobile.
+            let item = UiApi.scroll(0, 0)
+            UiApi.policy(item, 3, 3)
+            item
+        }
+        "scroll" | "strip" => {
+            let item = UiApi.scroll(0, 0)
+            if kind == "strip" {
+                UiApi.policy(item, 1, 2)
+                UiApi.request(item, -1, 38)
+            } else { UiApi.policy(item, 2, 1) }
+            item
+        }
+        "screen" => {
+            let area = UiApi.area()
+            UiApi.request(area, 280, 146)
+            area
+        }
+        "progress" => slider(id, text)
+        _ => caption(text, c"")
+    }
+}
+
+priv fn build_window(css: std.ffi.CStr) -> i32 needs { UiApi } {
+    if UiApi.init(0, 0) == 0 { return 0 }
+    let provider = UiApi.provider()
+    defer UiApi.release(provider)
+    if UiApi.load_css(provider, css, css.len(), 0) == 0 { return 0 }
+    UiApi.install(UiApi.screen(), provider, 600)
+    let win = UiApi.window(0)
+    register(0, win)
+    UiApi.size(win, 1110, 730)
+    UiApi.title(win, c"VoltTube")
+    UiApi.icon(win, c"video-x-generic")
+    listen(win, c"delete-event", UiApi.closing_cb().raw())
+    listen(win, c"key-press-event", UiApi.keyboard_cb().raw())
+    listen(win, c"size-allocate", UiApi.allocate_cb().raw())
+    1
+}

@@ -10,3 +10,4 @@
 /newpipe.db*
 /portable
 /.b2-link-*/
+/tests/__pycache__/

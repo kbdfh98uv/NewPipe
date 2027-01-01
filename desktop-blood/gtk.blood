@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv fn update_range(item: u64, position: u64, end: u64) needs { UiApi } {
+    if end > 0 && UiApi.get(item, c"dragging") != 0 { return }
+    if end == 0 { UiApi.save(item, c"dragging", 0) }
+    UiApi.save(item, c"updating", 1)
+    if end == 0 || UiApi.get(item, c"duration") != end {
+        UiApi.sensitive(item, if end > 0 { 1 } else { 0 })
+        UiApi.range(item, 0.0, if end > 0 { end.to_f64() } else { 1.0 })
+        UiApi.save(item, c"duration", end)
+    }
+    UiApi.value(item, if position > end { end.to_f64() } else { position.to_f64() })
+    UiApi.save(item, c"updating", 0)
+}
+
+priv fn alternate(id: i32, active: bool) needs { UiApi } {
+    let icon = w(id + 300)
+    UiApi.save(icon, c"alternate", if active { 1 } else { 0 })
+    UiApi.redraw(icon)
+}
+
+priv layer WindowSession: Gtk needs { UiApi } {
+    fn window(css: std.ffi.CStr) -> i32 { build_window(css) }
+    fn add(id: i32, parent: i32, kind: str, text: std.ffi.CStr, css: std.ffi.CStr, expand: i32) {
+        let item = make_widget(id, kind, text)
+        if id == 59 { UiApi.spacing(item, 4) }
+        if id == 1 { UiApi.spacing(item, 10) }
+        if id == 62 { UiApi.spacing(item, 16) }
+        style(item, css)
+        register(id, item)
+        pack(w(parent), item, expand)
+        UiApi.show(item, 1)
+    }
+    fn text(id: i32, text: std.ffi.CStr) {
+        let item = w(id)
+        if id == 1092 {
+            for i in 0..6 {
+                provide { std.mem.Arena } { style(item, cs("color$i"), false) }
+            }
+            provide { std.mem.Arena } { style(item, cs(avatar_class(text.to_str() ?? ""))) }
+            UiApi.request(item, 30, 30)
+            UiApi.align(item, 0.5)
+        }
+        if id == 9 { UiApi.show(item, if text.len() > 0 { 1 } else { 0 }) }
+        if id == 1092 {
+            provide { std.mem.Arena } { UiApi.set_label(item, cs(initial(text.to_str() ?? ""))) }
+        } else if id == 80 || id == 89 {
+            UiApi.tooltip(item, text)
+            if id == 80 { alternate(80, (text.to_str() ?? "") == "Seguir") }
+        } else if id == 2 || id == 37 || id == 45 || id == 1049 || id == 1076 || id == 1078 { UiApi.set_entry(item, text) }
+        else if UiApi.get(item, c"label") == 1 { UiApi.set_label(item, text) }
+        else { UiApi.set_button(item, text) }
+    }
+    fn read(id: i32, mut buf: [u8]) -> u64 {
+        let ptr = UiApi.entry_text(w(id))
+        let n = UiApi.length(ptr)
+        if n > buf.len() { return 0 }
+        let _ = UiApi.copy_text(mut buf, ptr, n)
+        n
+    }
+    fn visible(id: i32, show: i32) { UiApi.show(w(id), show) }
+    fn highlight(id: i32, on: i32) {
+        if id == 88 { alternate(id, on == 1) }
+        else { style(w(id), c"active", on == 1) }
+    }
+    fn progress(id: i32, position: u64, end: u64) { update_range(w(id), position, end) }
+    fn range_value(id: i32) -> u64 { UiApi.read_value(w(id)).to_u64() }
+    fn reset(id: i32) {
+        UiApi.save(w(id), c"updating", 1)
+        UiApi.reset(w(id))
+    }
+    fn choice(id: i32, value: u64, name: std.ffi.CStr) {
+        provide { std.mem.Arena } { UiApi.append(w(id), cs("$value"), name) }
+    }
+    fn done(id: i32, value: u64) {
+        provide { std.mem.Arena } { let _ = UiApi.activate(w(id), cs("$value")) }
+        UiApi.save(w(id), c"updating", 0)
+    }
+    fn selected(id: i32) -> u64 {
+        let key = UiApi.selected(w(id))
+        if key == 0 { 0u64 } else { UiApi.number(key, 0, 10) }
+    }
+    fn full(on: i32) {
+        if on == 1 { UiApi.full(w(0)) } else { UiApi.restore(w(0)) }
+    }
+    fn wid(id: i32) -> u64 {
+        UiApi.realize(w(id))
+        let surface = UiApi.surface(w(id))
+        if surface != 0 && UiApi.is_a(surface, UiApi.x11_type()) != 0 { UiApi.xid(surface) } else { 0u64 }
+    }
+    fn next(wait_ms: i32) -> i32 { wait_event(wait_ms) }
+    fn quit() { UiApi.destroy(w(0)) }
+    fn clear(id: i32) {
+        let rows = w(id)
+        for i in 0..UiApi.get(rows, c"count") { register(500 + i.to_i32(), 0) }
+        UiApi.save(rows, c"count", 0)
+        UiApi.foreach(rows, UiApi.discard_cb().raw(), 0)
+        UiApi.adjust(UiApi.adjustment(w(40)), 0.0)
+    }
+    fn layout(expanded: bool, watch: bool, cinema: bool, full: bool, mini: bool) {
+        arrange(expanded, watch, cinema, full, mini)
+    }
+    fn card(parent: i32, index: i32, title: std.ffi.CStr, subtitle: std.ffi.CStr, duration: std.ffi.CStr, detail: std.ffi.CStr, video: i32) {
+        if index < 0 || index >= 60 { return }
+        let rows = w(parent)
+        UiApi.save(rows, c"count", index.to_u64() + 1)
+        let item = if video == 2 { video_tile(index, title, subtitle, duration, detail) }
+            else { list_row(index, title, subtitle, duration, detail, video) }
+        pack(rows, item)
+        UiApi.show_all(item)
+    }
+    fn cover(index: i32, data: [u8]) { load_image(index, data) }
+}

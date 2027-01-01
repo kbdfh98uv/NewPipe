@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv fn initial(name: str) -> str {
+    let bytes = std.bytes.of_str(name)
+    if bytes.len() == 0 { return "" }
+    let end = 1u64
+    while end < bytes.len() && (bytes[end] & 0xc0) == 0x80 { end += 1 }
+    name[0..end]
+}
+
+priv fn avatar_class(name: str) -> str {
+    let sum = 0u64
+    for b in std.bytes.of_str(name) { sum += b.to_u64() }
+    "color${sum % 6}"
+}
+
+priv fn avatar(author: std.ffi.CStr) -> u64 needs { UiApi } {
+    let name = author.to_str() ?? ""
+    provide { std.mem.Arena } {
+        let label = UiApi.label(cs(initial(name)))
+        style(label, c"avatar")
+        style(label, cs(avatar_class(name)))
+        UiApi.valign(label, 1)
+        UiApi.request(label, 32, 32)
+        label
+    }
+}
+
+priv fn artwork(index: i32, duration: std.ffi.CStr, large: bool) -> u64 needs { UiApi } {
+    let overlay = UiApi.overlay()
+    let height = UiApi.get(w(54), c"tile-height").to_i32()
+    let area = if large { drawing(0, 140, if height > 0 { height } else { 180 }) }
+        else { drawing(0, 144, 81) }
+    UiApi.save(area, c"wide", if large { 1 } else { 0 })
+    register(500 + index, area)
+    pack(overlay, area)
+    if duration.len() > 0 {
+        let badge = caption(duration, if large { c"badge" } else { c"small-badge" })
+        UiApi.halign(badge, 2)
+        decoration(overlay, badge, 2)
+    }
+    overlay
+}
+
+priv fn video_tile(index: i32, title: std.ffi.CStr, author: std.ffi.CStr, duration: std.ffi.CStr, detail: std.ffi.CStr) -> u64 needs { UiApi } {
+    let tile = group(1, 10)
+    let play = new_button(200 + index)
+    style(play, c"tile")
+    UiApi.tooltip(play, title)
+    pack(play, artwork(index, duration, true))
+    pack(tile, play)
+    let row = group(0, 11)
+    UiApi.request(row, -1, 76)
+    if author.len() > 0 {
+        let channel = new_button(400 + index)
+        style(channel, c"tile")
+        UiApi.valign(channel, 1)
+        UiApi.tooltip(channel, author)
+        pack(channel, avatar(author))
+        pack(row, channel)
+    }
+    let text = group(1, 3)
+    let headline = caption(title, c"tile-title", 18)
+    UiApi.wrap(headline, 1)
+    UiApi.wrap_mode(headline, 2)
+    UiApi.lines(headline, 2)
+    pack(text, headline)
+    if author.len() > 0 { pack(text, caption(author, c"detail", 18)) }
+    if detail.len() > 0 { pack(text, caption(detail, c"detail", 18)) }
+    let info = new_button(200 + index)
+    style(info, c"tile")
+    UiApi.valign(info, 1)
+    pack(info, text)
+    pack(row, info, 1)
+    let menu = new_button(100 + index)
+    style(menu, c"tile")
+    UiApi.valign(menu, 1)
+    UiApi.tooltip(menu, c"Detalles, suscripción, listas y cola")
+    pack(menu, drawing(100, 19, 24))
+    pack(row, menu)
+    pack(tile, row)
+    tile
+}
+
+priv fn list_row(index: i32, title: std.ffi.CStr, subtitle: std.ffi.CStr, duration: std.ffi.CStr, detail: std.ffi.CStr, video: i32) -> u64 needs { UiApi } {
+    let related = video == 3
+    let button = new_button(if related { 200 + index } else { 100 + index })
+    style(button, if related { c"tile" } else { c"card" })
+    let row = group(0, if related { 10 } else { 16 })
+    pack(button, row)
+    if video != 0 { pack(row, artwork(index, duration, false)) }
+    let text = group(1, 5)
+    UiApi.valign(text, if related { 1 } else { 3 })
+    pack(row, text, 1)
+    let heading = caption(title, c"tile-title", if related { 12 } else { 70 })
+    if related {
+        UiApi.wrap(heading, 1)
+        UiApi.lines(heading, 2)
+        UiApi.request(heading, -1, 36)
+        UiApi.yalign(heading, 0.0)
+    }
+    pack(text, heading)
+    if subtitle.len() > 0 {
+        let sub = caption(subtitle, if related { c"small" } else { c"detail" }, if related { 12 } else { 54 })
+        if video == 0 {
+            UiApi.ellipsize(sub, 0)
+            UiApi.wrap(sub, 1)
+            UiApi.wrap_mode(sub, 2)
+        }
+        pack(text, sub)
+    }
+    if detail.len() > 0 { pack(text, caption(detail, c"detail", 48)) }
+    if video == 0 { pack(row, caption(duration, c"time")) }
+    button
+}
+
+// Decode at display resolution. Malformed or oversized images cannot ask for
+// a large display surface. The area owns the final pixbuf until it is replaced.
+@c_fn("vt_resize")
+pub fn resize_image(loader: u64, width: i32, height: i32, wide: u64) {
+    provide { UiApi } {
+        if width < 1 || height < 1 || width > 4096 || height > 4096 { UiApi.resize(loader, 1, 1) }
+        else if wide == 1 { UiApi.resize(loader, 320, 180) }
+        else { UiApi.resize(loader, 144, 81) }
+    }
+}
+
+priv fn load_image(index: i32, data: [u8]) needs { UiApi } {
+    if index < 0 || index >= 60 || data.len() < 8 || data.len() > 524288 { return }
+    let area = w(500 + index)
+    if area == 0 { return }
+    let png = data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71 &&
+        data[4] == 13 && data[5] == 10 && data[6] == 26 && data[7] == 10
+    if !png && (data[0] != 255 || data[1] != 216) { return }
+    let loader = UiApi.loader(if png { c"png" } else { c"jpeg" }, 0)
+    if loader == 0 { return }
+    defer UiApi.release(loader)
+    listen(loader, c"size-prepared", UiApi.resize_cb().raw(), UiApi.get(area, c"wide"))
+    let ok = UiApi.write(loader, data, 0)
+    if UiApi.finish(loader, 0) != 0 && ok != 0 {
+        let pix = UiApi.pixbuf(loader)
+        if pix != 0 {
+            UiApi.keep(area, c"thumbnail", UiApi.retain(pix), UiApi.unref_cb().raw())
+            UiApi.redraw(area)
+        }
+    }
+}

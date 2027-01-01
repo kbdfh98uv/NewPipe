@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+// GTK 3 on Linux LP64. Opaque handles are borrowed unless explicitly
+// retained. Network threads may only enqueue an idle source on the UI loop.
+priv shareable extern service UiSignal {
+    @c_symbol("vt_ready")
+    fn ready_cb() -> std.ffi.CFn<fn(u64) -> i32>
+    fn idle(callback: u64, data: u64) -> u32 = "g_idle_add"
+}
+
+priv extern service UiApi {
+    fn set_default(key: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "g_setenv"
+    fn init(argc: u64, argv: u64) -> i32 = "gtk_init_check"
+    fn provider() -> u64 = "gtk_css_provider_new"
+    fn load_css(style: u64, css: std.ffi.CStr, length: u64, error: u64) -> i32 = "gtk_css_provider_load_from_data"
+    fn install(screen: u64, provider: u64, priority: u32) = "gtk_style_context_add_provider_for_screen"
+    fn screen() -> u64 = "gdk_screen_get_default"
+    fn display() -> u64 = "gdk_display_get_default"
+    fn window(kind: i32) -> u64 = "gtk_window_new"
+    fn size(window: u64, width: i32, height: i32) = "gtk_window_set_default_size"
+    fn title(window: u64, title: std.ffi.CStr) = "gtk_window_set_title"
+    fn icon(window: u64, name: std.ffi.CStr) = "gtk_window_set_icon_name"
+    fn focus(window: u64) -> u64 = "gtk_window_get_focus"
+    fn grab(item: u64) = "gtk_widget_grab_focus"
+    fn select_text(item: u64, start: i32, end: i32) = "gtk_editable_select_region"
+    fn keyval(event: u64, mut key: u32) -> i32 = "gdk_event_get_keyval"
+    fn modifiers(event: u64, mut state: u32) -> i32 = "gdk_event_get_state"
+    fn connect(item: u64, signal: std.ffi.CStr, callback: u64, data: u64, destroy: u64, flags: i32) -> u64 = "g_signal_connect_data"
+    fn save(obj: u64, key: std.ffi.CStr, value: u64) = "g_object_set_data"
+    fn get(obj: u64, key: std.ffi.CStr) -> u64 = "g_object_get_data"
+    fn keep(obj: u64, key: std.ffi.CStr, value: u64, release: u64) = "g_object_set_data_full"
+    fn retain(obj: u64) -> u64 = "g_object_ref"
+    fn release(obj: u64) = "g_object_unref"
+    fn destroy(item: u64) = "gtk_widget_destroy"
+    fn context(item: u64) -> u64 = "gtk_widget_get_style_context"
+    fn style(context: u64, name: std.ffi.CStr) = "gtk_style_context_add_class"
+    fn remove(context: u64, name: std.ffi.CStr) = "gtk_style_context_remove_class"
+    fn label(text: std.ffi.CStr) -> u64 = "gtk_label_new"
+    fn align(item: u64, x: f32) = "gtk_label_set_xalign"
+    fn lines(item: u64, count: i32) = "gtk_label_set_lines"
+    fn yalign(item: u64, y: f32) = "gtk_label_set_yalign"
+    fn ellipsize(item: u64, mode: i32) = "gtk_label_set_ellipsize"
+    fn max_chars(item: u64, n: i32) = "gtk_label_set_max_width_chars"
+    fn wrap(item: u64, on: i32) = "gtk_label_set_line_wrap"
+    fn wrap_mode(item: u64, mode: i32) = "gtk_label_set_line_wrap_mode"
+    fn set_label(item: u64, text: std.ffi.CStr) = "gtk_label_set_text"
+    fn set_button(item: u64, text: std.ffi.CStr) = "gtk_button_set_label"
+    fn set_entry(item: u64, text: std.ffi.CStr) = "gtk_entry_set_text"
+    fn entry_text(item: u64) -> u64 = "gtk_entry_get_text"
+    fn length(text: u64) -> u64 = "strlen"
+    fn box_new(axis: i32, spacing: i32) -> u64 = "gtk_box_new"
+    fn orientation(item: u64, axis: i32) = "gtk_orientable_set_orientation"
+    fn reorder(parent: u64, item: u64, position: i32) = "gtk_box_reorder_child"
+    fn margin_start(item: u64, margin: i32) = "gtk_widget_set_margin_start"
+    fn child_packing(parent: u64, item: u64, expand: i32, fill: i32, padding: u32, side: i32) = "gtk_box_set_child_packing"
+    fn cells(item: u64) -> u64 = "gtk_cell_layout_get_cells"
+    fn first(list: u64, index: u32) -> u64 = "g_list_nth_data"
+    fn list_free(list: u64) = "g_list_free"
+    fn fixed(cell: u64, w: i32, h: i32) = "gtk_cell_renderer_set_fixed_size"
+    fn resize_window(win: u64, w: i32, h: i32) = "gtk_window_resize"
+    fn keep_above(win: u64, on: i32) = "gtk_window_set_keep_above"
+    fn spacing(item: u64, size: i32) = "gtk_box_set_spacing"
+    fn pack(parent: u64, item: u64, expand: i32, fill: i32, padding: u32) = "gtk_box_pack_start"
+    fn insert(parent: u64, item: u64, slot: i32) = "gtk_flow_box_insert"
+    fn add(parent: u64, item: u64) = "gtk_container_add"
+    fn foreach(parent: u64, callback: u64, data: u64) = "gtk_container_foreach"
+    fn button() -> u64 = "gtk_button_new"
+    fn titled(text: std.ffi.CStr) -> u64 = "gtk_button_new_with_label"
+    fn overlay() -> u64 = "gtk_overlay_new"
+    fn area() -> u64 = "gtk_drawing_area_new"
+    fn request(item: u64, width: i32, height: i32) = "gtk_widget_set_size_request"
+    fn width(item: u64) -> i32 = "gtk_widget_get_allocated_width"
+    fn height(item: u64) -> i32 = "gtk_widget_get_allocated_height"
+    fn valign(item: u64, axis: i32) = "gtk_widget_set_valign"
+    fn halign(item: u64, axis: i32) = "gtk_widget_set_halign"
+    fn float_over(parent: u64, item: u64) = "gtk_overlay_add_overlay"
+    fn pass(parent: u64, item: u64, on: i32) = "gtk_overlay_set_overlay_pass_through"
+    fn show_all(item: u64) = "gtk_widget_show_all"
+    fn show(item: u64, on: i32) = "gtk_widget_set_visible"
+    fn sensitive(item: u64, on: i32) = "gtk_widget_set_sensitive"
+    fn tooltip(item: u64, text: std.ffi.CStr) = "gtk_widget_set_tooltip_text"
+    fn redraw(item: u64) = "gtk_widget_queue_draw"
+    fn grid() -> u64 = "gtk_flow_box_new"
+    fn selection(grid: u64, mode: i32) = "gtk_flow_box_set_selection_mode"
+    fn homogeneous(grid: u64, on: i32) = "gtk_flow_box_set_homogeneous"
+    fn min_cols(grid: u64, count: u32) = "gtk_flow_box_set_min_children_per_line"
+    fn max_cols(grid: u64, count: u32) = "gtk_flow_box_set_max_children_per_line"
+    fn rows(grid: u64, size: u32) = "gtk_flow_box_set_row_spacing"
+    fn columns(grid: u64, size: u32) = "gtk_flow_box_set_column_spacing"
+    fn list_new() -> u64 = "gtk_combo_box_text_new"
+    fn reset(item: u64) = "gtk_combo_box_text_remove_all"
+    fn append(item: u64, key: std.ffi.CStr, text: std.ffi.CStr) = "gtk_combo_box_text_append"
+    fn activate(item: u64, key: std.ffi.CStr) -> i32 = "gtk_combo_box_set_active_id"
+    fn selected(item: u64) -> u64 = "gtk_combo_box_get_active_id"
+    fn number(text: u64, end: u64, base: u32) -> u64 = "g_ascii_strtoull"
+    fn scroll(horizontal: u64, vertical: u64) -> u64 = "gtk_scrolled_window_new"
+    fn policy(item: u64, horizontal: i32, vertical: i32) = "gtk_scrolled_window_set_policy"
+    fn adjustment(item: u64) -> u64 = "gtk_scrolled_window_get_vadjustment"
+    fn adjust(adjustment: u64, value: f64) = "gtk_adjustment_set_value"
+    fn entry() -> u64 = "gtk_entry_new"
+    fn placeholder(entry: u64, text: std.ffi.CStr) = "gtk_entry_set_placeholder_text"
+    fn limit(entry: u64, n: i32) = "gtk_entry_set_max_length"
+    fn chars(entry: u64, n: i32) = "gtk_entry_set_width_chars"
+    fn scale(axis: i32, low: f64, high: f64, step: f64) -> u64 = "gtk_scale_new_with_range"
+    fn draw_value(item: u64, on: i32) = "gtk_scale_set_draw_value"
+    fn range(item: u64, low: f64, high: f64) = "gtk_range_set_range"
+    fn value(item: u64, v: f64) = "gtk_range_set_value"
+    fn read_value(item: u64) -> f64 = "gtk_range_get_value"
+    fn full(win: u64) = "gtk_window_fullscreen"
+    fn restore(win: u64) = "gtk_window_unfullscreen"
+    fn realize(item: u64) = "gtk_widget_realize"
+    fn surface(item: u64) -> u64 = "gtk_widget_get_window"
+    fn x11_type() -> u64 = "gdk_x11_window_get_type"
+    fn is_a(obj: u64, kind: u64) -> i32 = "g_type_check_instance_is_a"
+    fn xid(window: u64) -> u64 = "gdk_x11_window_get_xid"
+    fn timeout(delay: u32, callback: u64, data: u64) -> u32 = "g_timeout_add"
+    fn cancel(source: u32) -> i32 = "g_source_remove"
+    fn iterate(context: u64, wait: i32) -> i32 = "g_main_context_iteration"
+    fn loader(kind: std.ffi.CStr, error: u64) -> u64 = "gdk_pixbuf_loader_new_with_type"
+    fn resize(loader: u64, w: i32, h: i32) = "gdk_pixbuf_loader_set_size"
+    fn write(loader: u64, bytes: [u8], error: u64) -> i32 = "gdk_pixbuf_loader_write"
+    fn finish(loader: u64, error: u64) -> i32 = "gdk_pixbuf_loader_close"
+    fn pixbuf(loader: u64) -> u64 = "gdk_pixbuf_loader_get_pixbuf"
+    fn pix_width(pix: u64) -> i32 = "gdk_pixbuf_get_width"
+    fn pix_height(pix: u64) -> i32 = "gdk_pixbuf_get_height"
+    fn pix_source(cr: u64, pix: u64, x: f64, y: f64) = "gdk_cairo_set_source_pixbuf"
+    fn copy_text(@ptr mut out: [u8], src: u64, n: u64) -> u64 = "memcpy"
+    @c_symbol("vt_clicked")
+    fn clicked_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("vt_changed")
+    fn changed_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("vt_discard")
+    fn discard_cb() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("vt_closing")
+    fn closing_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("vt_keyboard")
+    fn keyboard_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("vt_pressed")
+    fn pressed_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("vt_released")
+    fn released_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("vt_paint")
+    fn paint_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("vt_allocate")
+    fn allocate_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("vt_resize")
+    fn resize_cb() -> std.ffi.CFn<fn(u64, i32, i32, u64) -> ()>
+    @c_symbol("vt_tick")
+    fn tick_cb() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("vt_unref")
+    fn unref_cb() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+priv extern service Canvas {
+    fn source(cr: u64, r: f64, g: f64, b: f64, a: f64) = "cairo_set_source_rgba"
+    fn arc(cr: u64, x: f64, y: f64, radius: f64, start: f64, end: f64) = "cairo_arc"
+    fn fill(cr: u64) = "cairo_fill"
+    fn start(cr: u64, x: f64, y: f64) = "cairo_move_to"
+    fn to(cr: u64, x: f64, y: f64) = "cairo_line_to"
+    fn width(cr: u64, width: f64) = "cairo_set_line_width"
+    fn stroke(cr: u64) = "cairo_stroke"
+    fn close(cr: u64) = "cairo_close_path"
+    fn path(cr: u64) = "cairo_new_sub_path"
+    fn clip(cr: u64) = "cairo_clip"
+    fn paint(cr: u64) = "cairo_paint"
+    fn translate(cr: u64, x: f64, y: f64) = "cairo_translate"
+    fn scale(cr: u64, x: f64, y: f64) = "cairo_scale"
+    fn cap(cr: u64, kind: i32) = "cairo_set_line_cap"
+    fn join(cr: u64, kind: i32) = "cairo_set_line_join"
+}
+
+@c_fn("vt_ready")
+pub fn reply_ready(data: u64) -> i32 { 0 }

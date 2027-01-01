@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+priv fn glyph(cr: u64, id: u64) needs { Canvas } {
+    let white = 0xffffffu32
+    let text = if id == 3 || id == 100 { 0xaaaab2u32 } else if id >= 80 { 0xe2e2e2u32 } else { white }
+    Canvas.join(cr, 1)
+    Canvas.cap(cr, 1)
+    match id {
+        69 => {
+            for y in [-6.0f64, 0.0, 6.0] { segment(cr, -10.0, y, 10.0, y, 1.7, white) }
+        }
+        22 => {
+            rounded(cr, -18.0, -13.0, 36.0, 26.0, 8.0)
+            solid(cr, 0xff0033)
+            polygon(cr, [1.0, -11.0, -8.0, 2.0, -1.0, 2.0, -3.0, 11.0, 8.0, -2.0, 1.0, -2.0], white)
+        }
+        3 => {
+            ring(cr, -2.0, -2.0, 6.8, 1.8, text)
+            segment(cr, 3.0, 3.0, 9.0, 9.0, 1.8, text)
+        }
+        10 => polygon(cr, [-9.0, -1.0, 0.0, -9.0, 9.0, -1.0, 9.0, 9.0, 3.0, 9.0, 3.0, 2.0, -3.0, 2.0, -3.0, 9.0, -9.0, 9.0, -9.0, -1.0], text, 1.8)
+        12 | 16 => {
+            if id == 12 {
+                segment(cr, -6.0, -10.0, 6.0, -10.0, 1.8, text)
+                Canvas.translate(cr, 0.0, 2.0)
+            }
+            rounded(cr, -9.6, -6.6, 19.2, 13.2, 3.5)
+            outline(cr, 1.8, text)
+            polygon(cr, [-2.6, -4.0, 4.0, 0.0, -2.6, 4.0], text)
+        }
+        14 => {
+            for x in [-9.0f64, -4.0, 1.0] { segment(cr, x, -8.0, x, 9.0, 1.8, text) }
+            segment(cr, 5.0, -8.0, 10.0, 9.0, 1.8, text)
+        }
+        27 | 63 => {
+            let xs: Vec<f64> = [-5.0, 4.0, -2.0]
+            for i in 0..3 {
+                let y = i.to_f64() * 6.0 - 6.0
+                segment(cr, -10.0, y, 10.0, y, 1.8, text)
+                disc(cr, xs[i], y, 2.4, 0x0f0f0f)
+                ring(cr, xs[i], y, 2.4, 1.8, text)
+            }
+        }
+        80 | 180 => {
+            disc(cr, 0.0, 0.0, 18.0, 0xff2648)
+            if id == 80 {
+                segment(cr, -4.0, -6.0, -4.0, 6.0, 3.5, white)
+                segment(cr, 4.0, -6.0, 4.0, 6.0, 3.5, white)
+            } else { polygon(cr, [-5.0, -8.0, 8.0, 0.0, -5.0, 8.0], white) }
+        }
+        81 | 82 => {
+            if id == 81 {
+                Canvas.scale(cr, -1.0, 1.0)
+            }
+            polygon(cr, [-7.0, -7.0, 5.0, 0.0, -7.0, 7.0], text)
+            segment(cr, 7.0, -5.0, 7.0, 5.0, 2.0, text)
+        }
+        88 | 188 => {
+            polygon(cr, [-10.0, -3.0, -7.0, -3.0, -2.0, -8.0, -2.0, 8.0, -7.0, 3.0, -10.0, 3.0], text)
+            if id == 88 {
+                Canvas.arc(cr, -2.0, 0.0, 6.0, -0.8, 0.8)
+                outline(cr, 1.8, text)
+                Canvas.arc(cr, -2.0, 0.0, 10.0, -0.8, 0.8)
+                outline(cr, 1.8, text)
+            } else {
+                segment(cr, 2.0, -3.0, 9.0, 4.0, 1.8, text)
+                segment(cr, 2.0, 4.0, 9.0, -3.0, 1.8, text)
+            }
+        }
+        92 => {
+            rounded(cr, -9.0, -6.0, 18.0, 12.0, 2.0)
+            outline(cr, 1.8, text)
+            polygon(cr, [-5.0, 6.0, -5.0, 10.0, 0.0, 6.0], text, 1.6)
+        }
+        93 => {
+            Canvas.arc(cr, 0.0, -1.0, 7.0, -PI, 0.0)
+            outline(cr, 1.8, text)
+            segment(cr, -7.0, 0.0, -7.0, 5.0, 3.5, text)
+            segment(cr, 7.0, 0.0, 7.0, 5.0, 3.5, text)
+        }
+        89 => {
+            rounded(cr, -11.0, -6.5, 22.0, 13.0, 6.5)
+            outline(cr, 1.8, text)
+            polygon(cr, [-2.0, -4.0, 5.0, 0.0, -2.0, 4.0], text)
+        }
+        94 => {
+            ring(cr, 0.0, 0.0, 7.0, 3.0, text)
+            disc(cr, 0.0, 0.0, 2.8, text)
+            for k in [-1.0f64, 1.0] {
+                disc(cr, 8.0*k, 0.0, 2.0, text)
+                disc(cr, 0.0, 8.0*k, 2.0, text)
+                disc(cr, 5.6*k, 5.6*k, 2.0, text)
+                disc(cr, -5.6*k, 5.6*k, 2.0, text)
+            }
+        }
+        91 => {
+            for x in [-8.0f64, 8.0] {
+                for y in [-8.0f64, 8.0] { polygon(cr, [x*0.4, y, x, y, x, y*0.4], text, 1.7) }
+            }
+        }
+        98 | 99 => {
+            rounded(cr, -9.5, -6.0, 19.0, 12.0, 1.0)
+            outline(cr, 1.8, text)
+            if id == 99 {
+                rounded(cr, -1.0, -2.0, 8.0, 6.0, 1.0)
+                solid(cr, text)
+            }
+        }
+        _ => {
+            for y in [-5.0f64, 0.0, 5.0] { disc(cr, 0.0, y, 1.65, text) }
+        }
+    }
+}
+
+@c_fn("vt_paint")
+pub fn paint_area(item: u64, cr: u64, id: u64) -> i32 {
+    provide { UiApi, Canvas } {
+        let width = UiApi.width(item).to_f64()
+        let height = UiApi.height(item).to_f64()
+        if id >= 70 && id <= 78 { poster(cr, id - 70, width, height) }
+        else if id == 0 {
+            rounded(cr, 0.0, 0.0, width, height, if width > 160.0 { 12.0 } else { 9.0 })
+            Canvas.clip(cr)
+            let pix = UiApi.get(item, c"thumbnail")
+            if pix == 0 { ink(cr, 0x252525) }
+            else {
+                let x = UiApi.pix_width(pix).to_f64()
+                let y = UiApi.pix_height(pix).to_f64()
+                let scale = if width/x > height/y { width/x } else { height/y }
+                Canvas.translate(cr, (width-scale*x)/2.0, (height-scale*y)/2.0)
+                Canvas.scale(cr, scale, scale)
+                UiApi.pix_source(cr, pix, 0.0, 0.0)
+            }
+            Canvas.paint(cr)
+        } else {
+            Canvas.translate(cr, width/2.0, height/2.0)
+            glyph(cr, if UiApi.get(item, c"alternate") != 0 { id + 100 } else { id })
+        }
+    }
+    0
+}

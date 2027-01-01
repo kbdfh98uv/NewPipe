@@ -3,7 +3,7 @@ namespace npb
 
 priv service Mpv {
     fn available() -> i32
-    fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, nano: i32, single_thread: i32) -> i32
+    fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, single_thread: i32, settings: Settings) -> i32
     fn stop()
     fn poll(wait_ms: i32) -> i32
     fn time(duration: i32) -> u64
@@ -33,12 +33,12 @@ priv fn playable(s: Settings, arg: str) -> Page needs { http.Client } {
 }
 
 priv fn start_player(s: Settings, v: Video, wid: u64, resume: u64, fallback: bool = false) -> bool needs { Mpv } {
-    let tracks = select_tracks(v.tracks, s.height, s.audio)
+    let tracks = select_tracks(v.tracks, s.height, s.audio, "", 0, 0, s.codec)
     let format: str = ""
     if fallback {
         if tracks.url.is_empty() { return false }
         let failed = tracks.url.clone()
-        tracks = select_tracks(v.tracks, s.height, s.audio, failed)
+        tracks = select_tracks(v.tracks, s.height, s.audio, failed, 0, 0, s.codec)
     }
     if tracks.url.is_empty() {
         if !s.base.is_empty() || !valid_id(v.id) { return false }
@@ -56,8 +56,8 @@ priv fn open_selection(s: Settings, tracks: Selection, wid: u64, resume: u64, fo
         let .Ok(fmt) = try std.ffi.CStr.from_str(format) else { return false }
         let small = s.profile == "potato" && tracks.height > 0 && tracks.height <= 480
         Mpv.start(video, audio, fmt, wid, resume, if s.audio { 1 } else { 0 },
-            if s.headless { 1 } else { 0 }, if s.profile == "nano" { 1 } else { 0 },
-            if s.profile == "nano" || small { 1 } else { 0 }) == 1
+            if s.headless { 1 } else { 0 },
+            if s.profile == "nano" || small { 1 } else { 0 }, s) == 1
     }
 }
 
@@ -78,7 +78,7 @@ priv fn play_cli(s: Settings, v: Video) -> u8 needs { Mpv, Sql, std.sys.Stdio } 
     }
     defer Mpv.stop()
     let playing = false
-    let retried = select_tracks(v.tracks, s.height, s.audio).url.is_empty()
+    let retried = select_tracks(v.tracks, s.height, s.audio, "", 0, 0, s.codec).url.is_empty()
     let last: u64 = 0
     let length: u64 = 0
     let saved: u64 = 0

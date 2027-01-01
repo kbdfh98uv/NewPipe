@@ -35,7 +35,111 @@ priv fn library_action(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv } fails {
     }
 }
 
+priv fn panel_event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv, std.sys.Fs } fails { StorageError } {
+    match key {
+        1003 => {
+            set_text(2, "")
+            navigate(mut s, Route {})
+        }
+        1010 | 1011 | 1012 | 1013 | 1014 | 1015 | 1016 | 1017 | 1018 => {
+            let topic = TOPICS[(key - 1010).to_u64()]
+            set_text(2, topic)
+            navigate(mut s, search_route(topic))
+        }
+        1021 => navigate(mut s, Route { kind: "player" }, false)
+        1022 => navigate(mut s, Route { kind: "player", arg: "comments" }, false)
+        1042 => {
+            s.diagnostics = !s.diagnostics
+            set_text(1043, "VoltTube · Blood · GTK 3 · Room v9    ·    ${s.config.db}")
+            show(1043, s.diagnostics)
+        }
+        1050 => {
+            if !s.player.video.id.is_empty() {
+                set_text(9, "Detené la reproducción antes de restaurar la biblioteca.")
+            } else { show(1052, true) }
+        }
+        1051 => {
+            let ok = (try export_backup(input(1049))) is .Ok(_)
+            set_text(9, if ok { "Copia exportada." } else { "No se pudo exportar. Elegí una ruta nueva." })
+        }
+        1054 => {
+            show(1052, false)
+            let ok = (try import_backup(input(1049))) is .Ok(_)
+            set_text(9, if ok { "Biblioteca restaurada." } else { "No se pudo restaurar la copia." })
+            if ok {
+                s.last_feed = Page {}
+                s.back.clear()
+            }
+        }
+        1055 => show(1052, false)
+        1073 => {
+            if s.last_feed.videos.is_empty() { set_text(9, "Actualizá el feed para ver las novedades.") }
+            else {
+                let page = s.last_feed.clone()
+                navigate(mut s, Route { kind: "feed" })
+                s.page = page
+                render(s)
+                s.pending = .Some(Job { serial: s.serial, route: Route { kind: "covers" }, settings: s.config.clone(), rows: s.page.videos.clone() })
+            }
+        }
+        1076 | 1078 | 1079 => {
+            let id = input(1076)
+            if !valid_id(id) { set_text(9, "Escribí un ID de canal válido."); return }
+            subscribe(id, id, input(1078))?
+            set_text(1076, "")
+            set_text(1078, "")
+            set_text(9, "Suscripción guardada.")
+        }
+        1081 => navigate(mut s, Route { kind: "subscriptions" })
+        1088 => navigate(mut s, Route { kind: "history" })
+        1093 => library_action(mut s, 31)?
+        1094 => library_action(mut s, 32)?
+        1096 => library_action(mut s, 33)?
+        1097 => library_action(mut s, 34)?
+        1100 | 1101 | 1102 => {
+            s.config.profile = PROFILES[(key - 1100).to_u64()].clone()
+            s.config.height = profile_height(s.config.profile)
+            s.config.ahead_mib = if key == 1100 { 2 } else { 6 }
+            s.config.back_mib = if key == 1100 { 0 } else { 1 }
+            s.config.textures_mib = if key == 1100 { 1 } else { 2 }
+            preferences(s.config)
+        }
+        1110 | 1111 | 1112 | 1113 | 1114 => {
+            s.config.height = HEIGHTS[(key - 1110).to_u64()]
+            preferences(s.config)
+        }
+        1120 | 1121 => {
+            s.config.codec = if key == 1120 { "h264" } else { "vp9" }
+            preferences(s.config)
+        }
+        1122 => {
+            s.config.hw_auto = !s.config.hw_auto
+            preferences(s.config)
+            set_text(9, if s.config.hw_auto { "mpv detectará la aceleración compatible al iniciar el próximo vídeo." } else { "Decodificación por CPU." })
+        }
+        1130 | 1131 | 1132 => {
+            let value = Gtk.range_value(key)
+            if key == 1130 { s.config.back_mib = value }
+            if key == 1131 { s.config.ahead_mib = if value < 1 { 1 } else { value } }
+            if key == 1132 { s.config.textures_mib = if value < 1 { 1 } else { value } }
+            cache_settings(s.config)
+        }
+        1200 | 1201 => controls(mut s, key - 1090)?
+        _ => {}
+    }
+}
+
 priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv, std.sys.Fs } fails { StorageError } {
+    if key >= 1000 { panel_event(mut s, key)?; return }
+    if key >= 400 {
+        let index = (key - 400).to_u64()
+        if index < s.page.videos.len() {
+            let id = s.page.videos[index].channel_id.clone()
+            if valid_id(id) { navigate(mut s, Route { kind: "channel", arg: id }) }
+            else { choose(mut s, index)? }
+        }
+        return
+    }
     if key >= 200 {
         let index = (key - 200).to_u64()
         if index < s.page.videos.len() {
@@ -48,17 +152,26 @@ priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv, std.sys.Fs } fail
     if key >= 80 && key != 90 { controls(mut s, key)?; return }
     if key >= 31 && key <= 36 { library_action(mut s, key)?; return }
     if key >= 10 && key <= 16 {
-        let tabs = ["home", "feed", "subscriptions", "groups", "history", "lists", "player"]
+        let tabs = ["home", "feed", "channels", "groups", "library", "lists", "player"]
+        if key == 10 { set_text(2, "") }
         navigate(mut s, Route { kind: tabs[(key - 10).to_u64()].clone() })
         return
     }
     match key {
+        79 => update_layout(s)
+        22 | 60 => {
+            set_text(2, "")
+            navigate(mut s, Route {})
+        }
+        27 | 63 => navigate(mut s, Route { kind: "settings" })
         2 | 3 => {
             let query = input(2)
             if !query.is_empty() { navigate(mut s, search_route(query)) }
         }
         7 | 90 => {
-            if s.full { fullscreen(mut s, false) } else { go_back(mut s) }
+            if s.full { fullscreen(mut s, false) }
+            else if s.mini { controls(mut s, 99)? }
+            else { go_back(mut s) }
         }
         66 => navigate(mut s, Route { kind: "queue" })
         67 => {
@@ -70,28 +183,8 @@ priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv, std.sys.Fs } fail
             s.queue.clear()
             navigate(mut s, Route { kind: "queue" }, false)
         }
-        64 => {
-            s.config.profile = match s.config.profile {
-                "nano" => "potato"
-                "potato" => "normal"
-                _ => "nano"
-            }
-            s.config.height = profile_height(s.config.profile)
-            preferences(s.config)
-        }
         65 => {
             set_text(9, if save_settings(s.config) { "Preferencias guardadas." } else { "No se pudieron guardar las preferencias." })
-        }
-        17 => {
-            s.config.height = match s.config.height {
-                360 => 480
-                480 => 720
-                720 => 1080
-                1080 => 2160
-                _ => 360
-            }
-            preferences(s.config)
-            set_text(9, "Calidad máxima para la próxima reproducción: ${s.config.height}p")
         }
         18 => {
             s.config.audio = !s.config.audio
@@ -108,11 +201,14 @@ priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv, std.sys.Fs } fail
             if base == "invalid" { set_text(9, "Escribí el origen completo, por ejemplo https://ejemplo.org"); return }
             s.config.base = base
             preferences(s.config)
+            set_text(1125, if s.config.base.is_empty() { "YouTube directo (experimental)" } else { "Proveedor personalizado activo." })
             let route = s.route.clone()
             navigate(mut s, route, false)
         }
         47 => { show(44, false); preferences(s.config) }
         28 => {
+            let kind = s.route.kind
+            if s.page.videos.is_empty() || !(kind == "search" || kind == "feed" || kind == "channel" || kind == "playlist" || kind == "history" || kind == "home") { return }
             s.grid = !s.grid
             s.serial += 1
             Gtk.clear(41)
@@ -126,7 +222,7 @@ priv fn event(mut s: Desktop, key: i32) needs { Gtk, Sql, Mpv, std.sys.Fs } fail
         }
         69 => {
             s.sidebar = !s.sidebar
-            show(57, s.sidebar)
+            update_layout(s)
         }
         70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 => {
             let topic = TOPICS[(key - 70).to_u64()]
@@ -159,8 +255,17 @@ priv fn event_loop(mut s: Desktop, jobs: std.sync.Channel<Job>, replies: std.syn
                 Gtk.cover(reply.index.to_i32(), reply.cover)
             } else {
                 s.page = reply.page
+                if s.route.kind == "feed" && s.page.error.is_empty() { s.last_feed = s.page.clone() }
                 if s.route.kind == "auto" && !s.page.videos.is_empty() {
                     let v = s.page.videos[0].clone()
+                    // A details response may omit metadata from the search row.
+                    for known in s.suggestions {
+                        if known.id != v.id { continue }
+                        if v.channel_id.is_empty() { v.channel_id = known.channel_id.clone() }
+                        if v.author.is_empty() { v.author = known.author.clone() }
+                        if v.thumbnail.is_empty() { v.thumbnail = known.thumbnail.clone() }
+                        break
+                    }
                     if (try begin_playback(mut s, v)) is .Err(_) { set_text(9, "No se pudo iniciar el vídeo.") }
                 } else {
                     render(s)
@@ -206,7 +311,7 @@ priv fn desktop(config: Settings) -> u8 needs { Gtk, UiSignal, Sql, Mpv, http.Cl
     let current = std.sync.Atomic.new<u64>(0)
     let state = Desktop { config: config.clone() }
     scope {
-        let work = fork { worker(jobs, replies, current) }
+        let work = fork { worker(jobs, replies, current, config.textures_mib) }
         event_loop(mut state, jobs, replies, current)
         current.store(0, .Release)
         jobs.close()

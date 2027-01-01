@@ -50,15 +50,21 @@ priv fn audio_file(lib: u64, h: u64, url: std.ffi.CStr) -> bool needs { Media } 
 }
 
 priv fn configure_player(lib: u64, h: u64, url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr,
-    wid: u64, ms: u64, audio: i32, headless: i32, nano: i32, single_thread: i32) -> bool needs { Media } {
+    wid: u64, ms: u64, audio: i32, headless: i32, single_thread: i32, settings: Settings) -> bool needs { Media } {
     let opt = Media.symbol(lib, c"mpv_set_option_string")
     if Media.set(opt, h, c"config", c"no") < 0 || Media.set(opt, h, c"load-scripts", c"no") < 0 ||
         Media.set(opt, h, c"terminal", c"no") < 0 || Media.set(opt, h, c"network-timeout", c"12") < 0 ||
         Media.set(opt, h, c"tls-verify", c"yes") < 0 ||
         Media.set(opt, h, c"ytdl", if format.len() > 0 { c"yes" } else { c"no" }) < 0 ||
-        Media.set(opt, h, c"demuxer-max-bytes", if nano == 1 { c"2MiB" } else { c"6MiB" }) < 0 ||
-        Media.set(opt, h, c"demuxer-max-back-bytes", if nano == 1 { c"128KiB" } else { c"1MiB" }) < 0 ||
+
         Media.set(opt, h, c"vd-lavc-threads", if single_thread == 1 { c"1" } else { c"2" }) < 0 { return false }
+    provide { std.mem.Arena } {
+        if Media.set(opt, h, c"demuxer-max-bytes", cs("${settings.ahead_mib}MiB")) < 0 ||
+            Media.set(opt, h, c"demuxer-max-back-bytes", cs("${settings.back_mib}MiB")) < 0 { return false }
+    }
+    if settings.hw_auto && audio == 0 && headless == 0 {
+        let _ = Media.set(opt, h, c"hwdec", c"auto-safe")
+    }
     if format.len() > 0 && Media.set(opt, h, c"ytdl-format", format) < 0 { return false }
     if headless == 1 {
         if Media.set(opt, h, c"vo", c"null") < 0 || Media.set(opt, h, c"ao", c"null") < 0 { return false }
@@ -99,7 +105,7 @@ priv layer PlayerSession: Mpv needs { Media, std.Unsafe } {
         if module.load(.Relaxed) == 0 { module.store(open_module(), .Relaxed) }
         if module.load(.Relaxed) != 0 { 1 } else { 0 }
     }
-    fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, nano: i32, single_thread: i32) -> i32 {
+    fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, single_thread: i32, settings: Settings) -> i32 {
         let lib = module.load(.Relaxed)
         if lib == 0 { return 0 }
         let _ = Media.locale(1, c"C")
@@ -108,7 +114,7 @@ priv layer PlayerSession: Mpv needs { Media, std.Unsafe } {
         if old != 0 { Media.destroy(destroy, old) }
         let h = Media.create(Media.symbol(lib, c"mpv_create"))
         if h == 0 { return 0 }
-        if !configure_player(lib, h, url, companion, format, wid, ms, audio, headless, nano, single_thread) {
+        if !configure_player(lib, h, url, companion, format, wid, ms, audio, headless, single_thread, settings) {
             Media.destroy(destroy, h)
             return 0
         }

@@ -7,9 +7,16 @@ pub struct Selection {
     pub height: u64 = 0
 }
 
-// Prefer a muxed stream at equal resolution. Never send a silent adaptive
+priv fn codec_match(mime: str, preferred: str) -> bool {
+    if preferred == "vp9" { mime.contains("vp9") || mime.contains("vp09") }
+    else if preferred == "h264" { mime.contains("avc1") || mime.contains("h264") }
+    else { false }
+}
+
+// Prefer the requested codec and then a muxed stream at equal resolution.
+// Never send a silent adaptive
 // stream to the player without a companion audio track.
-pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool, failed: str = "", exact: u64 = 0, audio: u64 = 0) -> Selection {
+pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool, failed: str = "", exact: u64 = 0, audio: u64 = 0, codec: str = "") -> Selection {
     let sound: str = ""
     let rate: u64 = 0
     let original = false
@@ -31,6 +38,7 @@ pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool, failed:
     }
     if audio_only && !sound.is_empty() { return Selection { url: sound } }
     let best = Selection {}
+    let preferred = false
     let fallback: str = ""
     for t in tracks {
         if t.url == failed || t.role == "alternate" || t.audio_only || (t.video_only && (sound.is_empty() || audio_only)) { continue }
@@ -41,8 +49,15 @@ pub fn select_tracks(tracks: Vec<Track>, ceiling: u64, audio_only: bool, failed:
             continue
         }
         if exact == 0 && t.height > ceiling { continue }
-        if !best.url.is_empty() && (t.height < best.height ||
-            (t.height == best.height && (t.video_only || best.audio.is_empty()))) { continue }
+        let matches = codec_match(t.mime, codec)
+        if !best.url.is_empty() {
+            if t.height < best.height { continue }
+            if t.height == best.height {
+                if preferred && !matches { continue }
+                if preferred == matches && (t.video_only || best.audio.is_empty()) { continue }
+            }
+        }
+        preferred = matches
         best = Selection {
             url: t.url.clone(), height: t.height,
             audio: if t.video_only { sound.clone() } else { "" },
