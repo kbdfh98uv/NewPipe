@@ -38,6 +38,10 @@ priv fn end_playback(mut s: Desktop, finished: bool) needs { Gtk, Sql, Mpv } fai
 }
 
 priv fn begin_playback(mut s: Desktop, v: Video) needs { Gtk, Sql, Mpv } fails { StorageError } {
+    if Mpv.available() == 0 {
+        set_text(9, "Instalá libmpv2 para reproducir vídeos.")
+        return
+    }
     end_playback(mut s, false)?
     let resume = progress(v.id)
     s.player = Playback {

@@ -2,6 +2,7 @@
 namespace npb
 
 priv extern service Mpv {
+    fn available() -> i32 = "vt_player_available"
     fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, nano: i32) -> i32 = "vt_player_start"
     fn stop() = "vt_player_stop"
     fn poll(wait_ms: i32) -> i32 = "vt_player_poll"
@@ -60,6 +61,10 @@ priv fn save_position(id: str, position: u64, length: u64) needs { Sql } fails {
 }
 
 priv fn play_cli(s: Settings, v: Video) -> u8 needs { Mpv, Sql, std.sys.Stdio } fails { StorageError } {
+    if Mpv.available() == 0 {
+        std.sys.Stdio.eprintln("No se pudo cargar libmpv.so.2. Instalá libmpv2 para reproducir.")
+        return 1
+    }
     let resume = progress(v.id)
     if !start_player(s, v, 0, resume) {
         std.sys.Stdio.eprintln("No hay pistas compatibles o libmpv no pudo iniciarse.")

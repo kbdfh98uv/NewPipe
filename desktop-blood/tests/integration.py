@@ -117,6 +117,7 @@ def desktop(env):
         return sp.run(["xdotool", *args], capture_output=True, text=True, timeout=4).stdout.strip()
 
     log = Path("requests.log")
+    previous_thumbs = log.read_text().count("/thumb.jpg ")
     before = log.read_text().count("/sample.mp4 ")
     p = sp.Popen([BIN, "gui"], env=env, stderr=sp.PIPE, text=True)
     try:
@@ -126,13 +127,16 @@ def desktop(env):
         x("key", "ctrl+k")
         x("type", "prueba")
         x("key", "Return")
-        wait_for(lambda: "/thumb.jpg " in log.read_text())
+        wait_for(lambda: log.read_text().count("/thumb.jpg ") > previous_thumbs)
+        maps = Path(f"/proc/{p.pid}/maps")
+        assert "libmpv.so" not in maps.read_text(), "Player loaded while browsing"
         time.sleep(.5)
         x("mousemove", "--window", window, "440", "210", "click", "1")
         time.sleep(.6)
         x("mousemove", "--window", window, "293", "156", "click", "1")
         wait_for(lambda: log.read_text().count("/sample.mp4 ") > before)
         wait_for(lambda: rows(env, "history"))
+        assert "libmpv.so" in maps.read_text(), "No libmpv in the active player"
         time.sleep(1.6)
         x("key", "space")
         time.sleep(.3)

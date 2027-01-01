@@ -25,7 +25,7 @@ priv struct Reply {
 // Network requests and thumbnails stay off the GTK thread. A new navigation
 // invalidates the old generation, including its remaining thumbnail work.
 priv fn worker(jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, current: std.sync.Atomic<u64>)
-    needs { http.Client, std.sys.Clock } {
+    needs { http.Client, std.sys.Clock, UiSignal } {
     let .Ok(images) = try cache.Cache.new<str, Vec<u8>>(cache.Config { max_entries: 96, max_weight: 2097152 }) else { return }
     while (try jobs.recv()) is .Ok(job) {
         let serial = job.serial
@@ -42,6 +42,7 @@ priv fn worker(jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, cu
         for v in page.videos { urls.push(v.thumbnail.clone()) }
         if r.kind != "covers" {
             if replies.send(Reply { serial: serial, page: page }) is .Err(_) { return }
+            UiSignal.wake()
         }
         for i in 0..urls.len() {
             if serial != current.load(.Acquire) || std.tasks.scope_cancelled() { break }
@@ -58,6 +59,7 @@ priv fn worker(jobs: std.sync.Channel<Job>, replies: std.sync.Channel<Reply>, cu
             }
             if bytes.is_empty() { continue }
             if replies.send(Reply { serial: serial, index: i, cover: bytes }) is .Err(_) { return }
+            UiSignal.wake()
         }
     }
 }

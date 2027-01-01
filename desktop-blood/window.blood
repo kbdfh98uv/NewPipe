@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 namespace npb
 
+// Only g_idle_add may run on the network worker. GTK stays on the main thread.
+priv shareable extern service UiSignal {
+    fn wake() = "vt_wake"
+}
+
 priv extern service Gtk {
     fn window(css: std.ffi.CStr) -> i32 = "vt_window"
     fn add(id: i32, parent: i32, kind: std.ffi.CStr, text: std.ffi.CStr, css: std.ffi.CStr, expand: i32) = "vt_add"
@@ -11,7 +16,7 @@ priv extern service Gtk {
     fn progress(id: i32, position: u64, end: u64) = "vt_progress"
     fn full(on: i32) = "vt_full"
     fn wid(id: i32) -> u64 = "vt_wid"
-    fn next() -> i32 = "vt_next"
+    fn next(wait_ms: i32) -> i32 = "vt_next"
     fn quit() = "vt_quit"
     fn clear(id: i32) = "vt_clear"
     fn card(parent: i32, index: i32, title: std.ffi.CStr, subtitle: std.ffi.CStr, duration: std.ffi.CStr, detail: std.ffi.CStr, video: i32) = "vt_card"

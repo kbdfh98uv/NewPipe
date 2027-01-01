@@ -115,7 +115,7 @@ priv fn cli(args: Vec<str>, s: Settings) -> u8 needs { Sql, Mpv, http.Client, st
 }
 
 pub fn main() -> u8 {
-    provide { Gtk, Sql, Mpv, tls.awslc.Sys, tls.awslc.Live, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+    provide { Gtk, UiSignal, Sql, Mpv, tls.awslc.Sys, tls.awslc.Live, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
         let config = settings()
         let local = local_instance(config.base)
         let policy = http.ClientReactorConfig { allow_http: local, allow_private_ips: local }

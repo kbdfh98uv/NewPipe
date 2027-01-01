@@ -147,11 +147,26 @@ uint64_t vt_wid(int id) {
     GdkWindow *window = gtk_widget_get_window(w[id]);
     return window && GDK_IS_X11_WINDOW(window) ? GDK_WINDOW_XID(window) : 0;
 }
-int vt_next(void) {
-    while (!action && !closing && gtk_events_pending()) gtk_main_iteration_do(FALSE);
+// The network worker may post a wakeup between the last channel read and
+// entering GTK. Queue a real source so that this notification cannot be lost.
+static gboolean reply_ready(gpointer data) {
+    (void)data;
+    return G_SOURCE_REMOVE;
+}
+void vt_wake(void) { g_idle_add(reply_ready, NULL); }
+
+static gboolean playback_tick(gpointer data) {
+    (void)data;
+    return G_SOURCE_CONTINUE;
+}
+int vt_next(int wait_ms) {
+    if (!closing && !action) {
+        guint timer = wait_ms > 0 ? g_timeout_add(wait_ms, playback_tick, NULL) : 0;
+        g_main_context_iteration(NULL, wait_ms != 0);
+        if (timer) g_source_remove(timer);
+    }
     int value = action;
     action = 0;
-    if (!value && !closing) g_usleep(16000);
     return closing ? -1 : value;
 }
 void vt_quit(void) { gtk_widget_destroy(w[0]); }

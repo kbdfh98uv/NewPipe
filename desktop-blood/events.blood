@@ -144,11 +144,19 @@ priv fn event_loop(mut s: Desktop, jobs: std.sync.Channel<Job>, replies: std.syn
                 }
             }
         }
-        if timer.elapsed_ms() >= 150 {
+        if !s.player.video.id.is_empty() && timer.elapsed_ms() >= 150 {
             timer = std.time.Timer.start()
             if (try tick(mut s)) is .Err(_) { set_text(9, "No se pudo guardar el progreso.") }
         }
-        let key = Gtk.next()
+        // Never sleep through a job scheduled by tick() or an autoplay reply.
+        let wait: i32 = -1
+        if s.serial != current.load(.Relaxed) { wait = 0 }
+        else if s.pending is .Some(_) { wait = 12 }
+        else if !s.player.video.id.is_empty() {
+            let elapsed = timer.elapsed_ms()
+            wait = if elapsed < 150 { (150 - elapsed).to_i32() } else { 0 }
+        }
+        let key = Gtk.next(wait)
         if key < 0 { break }
         if key > 0 {
             if (try event(mut s, key)) is .Err(_) { set_text(9, "No se pudo actualizar la biblioteca.") }
@@ -159,7 +167,7 @@ priv fn event_loop(mut s: Desktop, jobs: std.sync.Channel<Job>, replies: std.syn
     }
 }
 
-priv fn desktop(config: Settings) -> u8 needs { Gtk, Sql, Mpv, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+priv fn desktop(config: Settings) -> u8 needs { Gtk, UiSignal, Sql, Mpv, http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if !create_window(config) {
         std.sys.Stdio.eprintln("VoltTube necesita una sesión gráfica GTK. Ejecutá npb --help para usar la CLI.")
         return 1
