@@ -177,6 +177,9 @@ priv fn build_window(css: std.ffi.CStr) -> i32 needs { UiApi } {
     UiApi.icon(win, c"video-x-generic")
     listen(win, c"delete-event", UiApi.closing_cb().raw())
     listen(win, c"key-press-event", UiApi.keyboard_cb().raw())
+    if UiApi.env_value(c"NP_GTK_SMOKE_TEST") != 0 {
+        let _ = UiApi.timeout(2000, UiApi.tick_cb().raw(), 1)
+    }
     listen(win, c"size-allocate", UiApi.allocate_cb().raw())
     1
 }

@@ -97,7 +97,16 @@ pub fn on_release(item: u64, event: u64, id: u64) -> i32 {
 }
 
 @c_fn("vt_tick")
-pub fn on_tick(data: u64) -> i32 { 1 }
+pub fn on_tick(data: u64) -> i32 {
+    if data == 0 { return 1 }
+    // CI closes the mapped GTK window through its normal delete-event path.
+    provide { UiApi } {
+        let win = w(0)
+        if UiApi.mapped(win) == 0 || UiApi.width(win) <= 1 { return 1 }
+        UiApi.request_close(win)
+    }
+    0
+}
 
 @c_fn("vt_discard")
 pub fn discard_child(item: u64, data: u64) {

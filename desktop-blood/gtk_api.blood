@@ -11,6 +11,9 @@ priv shareable extern service UiSignal {
 
 priv extern service UiApi {
     fn set_default(key: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "g_setenv"
+    fn env_value(key: std.ffi.CStr) -> u64 = "g_getenv"
+    fn mapped(item: u64) -> i32 = "gtk_widget_get_mapped"
+    fn request_close(win: u64) = "gtk_window_close"
     fn init(argc: u64, argv: u64) -> i32 = "gtk_init_check"
     fn provider() -> u64 = "gtk_css_provider_new"
     fn load_css(style: u64, css: std.ffi.CStr, length: u64, error: u64) -> i32 = "gtk_css_provider_load_from_data"

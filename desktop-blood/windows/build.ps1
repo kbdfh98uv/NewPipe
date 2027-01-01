@@ -35,17 +35,17 @@ function Test-VoltTube($exe) {
     & $exe --help
     & $exe history
     & $exe subscriptions
-    $p = Start-Process $exe -ArgumentList gui -PassThru
+    Write-Host "Testing GTK lifecycle in $exe"
+    $env:NP_GTK_SMOKE_TEST = '1'
     try {
-        for ($i=0; $i -lt 40; $i++) {
-            Start-Sleep -Milliseconds 500
-            $p.Refresh()
-            if ($p.HasExited) { throw "VoltTube exited $($p.ExitCode)" }
-            if ($p.MainWindowHandle -ne 0) { break }
+        $p = Start-Process $exe -ArgumentList gui -PassThru -NoNewWindow
+        if (!$p.WaitForExit(45000)) {
+            $p.Kill()
+            throw "GTK did not map and close within 45s ($exe)"
         }
-        Start-Sleep 2
-        if (!$p.CloseMainWindow() -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'Window smoke failed' }
-    } finally { if (!$p.HasExited) { $p.Kill() } }
+        if ($p.ExitCode -ne 0) { throw "GTK exited with code $($p.ExitCode) ($exe)" }
+        if (($p.ExitTime - $p.StartTime).TotalMilliseconds -lt 1800) { throw "GTK exited before smoke timer ($exe)" }
+    } finally { Remove-Item Env:NP_GTK_SMOKE_TEST }
 }
 Test-VoltTube .\train.exe
 $raw = @(Get-ChildItem profiles\*.profraw | Where-Object Length -gt 0 | ForEach-Object FullName)
@@ -55,6 +55,7 @@ llvm-profdata show volt.profdata
 & $blood @flags --pgo "use=$PWD\volt.profdata" -o dist\VoltTube.exe
 Copy-Item "$env:UCRT\bin\*.dll" dist
 if (!(Test-Path dist\libmpv-2.dll)) { throw 'Missing mpv runtime' }
+New-Item -ItemType Directory -Path dist\share,dist\lib | Out-Null
 Copy-Item "$env:UCRT\share\glib-2.0" dist\share\glib-2.0 -Recurse -Force
 Copy-Item "$env:UCRT\share\licenses" dist\licenses -Recurse
 Copy-Item "$env:UCRT\lib\gdk-pixbuf-2.0" dist\lib\gdk-pixbuf-2.0 -Recurse -Force
