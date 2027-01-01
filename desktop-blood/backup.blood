@@ -7,10 +7,8 @@ priv fn export_data() -> Vec<u8> needs { Sql } fails { StorageError } {
     validate_db(true)?
     let bytes = single("SELECT page_count*page_size FROM pragma_page_count(),pragma_page_size()")?
     if (std.num.parse_u64(bytes) ?? (DB_LIMIT + 1)) > DB_LIMIT { fail StorageError {} }
-    let size = Sql.snapshot()
-    if size == 0 || size > DB_LIMIT { fail StorageError {} }
-    let buf = Vec.filled<u8>(size, 0)
-    Sql.copy_snapshot(mut buf.items.slice_mut(0, size))
+    let buf = Sql.snapshot()
+    if buf.is_empty() { fail StorageError {} }
     let archive = zip.Archive.new()
     if (try archive.put("newpipe.db", buf, .Stored)) is .Err(_) { fail StorageError {} }
     zip.Archive.to_bytes(archive)

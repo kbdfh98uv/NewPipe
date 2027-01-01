@@ -3,8 +3,8 @@ Package {
     version: "0.1.0"
     entry: "npb.main"
     ffi: Ffi {
-        symbols: ["vt_*"]
-        common: Link { c_sources: ["native/database.c", "native/player.c", "native/window.c"], libs: ["sqlite3", "dl", "gtk-3", "gdk-3", "gdk_pixbuf-2.0", "gobject-2.0", "glib-2.0", "cairo"] }
+        symbols: ["vt_*", "@indirect", "dlopen", "dlclose", "dlsym", "setlocale", "g_free", "g_memdup2", "sqlite3_*", "open", "write", "close", "fsync", "unlink", "memcpy", "memmove"]
+        common: Link { c_sources: ["native/window.c"], libs: ["sqlite3", "dl", "gtk-3", "gdk-3", "gdk_pixbuf-2.0", "gobject-2.0", "glib-2.0", "cairo"] }
     }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

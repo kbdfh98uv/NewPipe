@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 namespace npb
 
-priv extern service Mpv {
-    fn available() -> i32 = "vt_player_available"
-    fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, nano: i32, single_thread: i32) -> i32 = "vt_player_start"
-    fn stop() = "vt_player_stop"
-    fn poll(wait_ms: i32) -> i32 = "vt_player_poll"
-    fn time(duration: i32) -> u64 = "vt_time"
-    fn control(cmd: std.ffi.CStr, arg: std.ffi.CStr, mode: std.ffi.CStr) = "vt_control"
+priv service Mpv {
+    fn available() -> i32
+    fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, nano: i32, single_thread: i32) -> i32
+    fn stop()
+    fn poll(wait_ms: i32) -> i32
+    fn time(duration: i32) -> u64
+    fn control(cmd: std.ffi.CStr, arg: std.ffi.CStr, mode: std.ffi.CStr)
 }
 
 priv fn direct_url(arg: str) -> str {

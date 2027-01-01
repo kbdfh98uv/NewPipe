@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+// Load the system player lazily. All calls use libmpv ABI 2 (Linux LP64).
+// Handles are scoped to the main thread. Indirect call addresses come only
+// from the named symbols checked in open_module, never from provider data.
+priv extern service Media {
+    fn load(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn symbol(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn unload(handle: u64) -> i32 = "dlclose"
+    fn locale(category: i32, name: std.ffi.CStr) -> u64 = "setlocale"
+    fn dup(@ptr words: [u64], bytes: u64) -> u64 = "g_memdup2"
+    fn free(ptr: u64) = "g_free"
+    @indirect fn version(fp: u64) -> u64
+    @indirect fn create(fp: u64) -> u64
+    @indirect fn destroy(fp: u64, handle: u64)
+    @indirect fn set(fp: u64, handle: u64, key: std.ffi.CStr, value: std.ffi.CStr) -> i32
+    @indirect fn option(fp: u64, handle: u64, key: std.ffi.CStr, kind: i32, @ptr values: [u64]) -> i32
+    @indirect fn init(fp: u64, handle: u64) -> i32
+    @indirect fn command(fp: u64, handle: u64, request: u64, @ptr args: [u64]) -> i32
+    @indirect fn wait(fp: u64, handle: u64, seconds: f64) -> u64
+    @indirect fn property(fp: u64, handle: u64, name: std.ffi.CStr, kind: i32, mut seconds: f64) -> i32
+}
+
+priv fn open_module() -> u64 needs { Media } {
+    let lib = Media.load(c"libmpv.so.2", 2)
+    if lib == 0 { return 0 }
+    for symbol in [c"mpv_client_api_version", c"mpv_create", c"mpv_terminate_destroy", c"mpv_set_option",
+        c"mpv_set_option_string", c"mpv_initialize", c"mpv_command_async", c"mpv_get_property", c"mpv_wait_event"] {
+        if Media.symbol(lib, symbol) == 0 {
+            let _ = Media.unload(lib)
+            return 0
+        }
+    }
+    if Media.version(Media.symbol(lib, c"mpv_client_api_version")) >> 16 != 2 {
+        let _ = Media.unload(lib)
+        return 0
+    }
+    lib
+}
+
+priv fn audio_file(lib: u64, h: u64, url: std.ffi.CStr) -> bool needs { Media } {
+    // A URL may contain colons. Use an mpv_node array of one string instead of
+    // splitting a path list. mpv_set_option copies the nodes synchronously.
+    let entry = Media.dup([url.as_ptr(), 1], 16)
+    defer Media.free(entry)
+    let list = Media.dup([1, entry, 0], 24)
+    defer Media.free(list)
+    Media.option(Media.symbol(lib, c"mpv_set_option"), h, c"audio-files", 6, [list, 7]) >= 0
+}
+
+priv fn configure_player(lib: u64, h: u64, url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr,
+    wid: u64, ms: u64, audio: i32, headless: i32, nano: i32, single_thread: i32) -> bool needs { Media } {
+    let opt = Media.symbol(lib, c"mpv_set_option_string")
+    if Media.set(opt, h, c"config", c"no") < 0 || Media.set(opt, h, c"load-scripts", c"no") < 0 ||
+        Media.set(opt, h, c"terminal", c"no") < 0 || Media.set(opt, h, c"network-timeout", c"12") < 0 ||
+        Media.set(opt, h, c"tls-verify", c"yes") < 0 ||
+        Media.set(opt, h, c"ytdl", if format.len() > 0 { c"yes" } else { c"no" }) < 0 ||
+        Media.set(opt, h, c"demuxer-max-bytes", if nano == 1 { c"2MiB" } else { c"6MiB" }) < 0 ||
+        Media.set(opt, h, c"demuxer-max-back-bytes", if nano == 1 { c"128KiB" } else { c"1MiB" }) < 0 ||
+        Media.set(opt, h, c"vd-lavc-threads", if single_thread == 1 { c"1" } else { c"2" }) < 0 { return false }
+    if format.len() > 0 && Media.set(opt, h, c"ytdl-format", format) < 0 { return false }
+    if headless == 1 {
+        if Media.set(opt, h, c"vo", c"null") < 0 || Media.set(opt, h, c"ao", c"null") < 0 { return false }
+    } else if wid != 0 {
+        if Media.option(Media.symbol(lib, c"mpv_set_option"), h, c"wid", 4, [wid]) < 0 ||
+            Media.set(opt, h, c"vo", c"x11") < 0 { return false }
+    } else {
+        if Media.set(opt, h, c"input-default-bindings", c"yes") < 0 ||
+            Media.set(opt, h, c"input-vo-keyboard", c"yes") < 0 ||
+            Media.set(opt, h, c"osc", c"yes") < 0 { return false }
+    }
+    if audio == 1 && Media.set(opt, h, c"vid", c"no") < 0 { return false }
+    if companion.len() > 0 && !audio_file(lib, h, companion) { return false }
+    if ms != 0 {
+        provide { std.mem.Arena } {
+            let seconds = cs("${ms / 1000}.${ms / 100 % 10}${ms / 10 % 10}${ms % 10}")
+            if Media.set(opt, h, c"start", seconds) < 0 { return false }
+        }
+    }
+    if Media.init(Media.symbol(lib, c"mpv_initialize"), h) < 0 { return false }
+    Media.command(Media.symbol(lib, c"mpv_command_async"), h, 0,
+        [c"loadfile".as_ptr(), url.as_ptr(), c"replace".as_ptr(), 0]) >= 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct PlayerEvent {
+    id: i32
+    error: i32
+    request: u64
+    data: u64
+}
+
+priv layer PlayerSession: Mpv needs { Media, std.Unsafe } {
+    let module: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let player: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn available() -> i32 {
+        if module.load(.Relaxed) == 0 { module.store(open_module(), .Relaxed) }
+        if module.load(.Relaxed) != 0 { 1 } else { 0 }
+    }
+    fn start(url: std.ffi.CStr, companion: std.ffi.CStr, format: std.ffi.CStr, wid: u64, ms: u64, audio: i32, headless: i32, nano: i32, single_thread: i32) -> i32 {
+        let lib = module.load(.Relaxed)
+        if lib == 0 { return 0 }
+        let _ = Media.locale(1, c"C")
+        let destroy = Media.symbol(lib, c"mpv_terminate_destroy")
+        let old = player.swap(0, .Relaxed)
+        if old != 0 { Media.destroy(destroy, old) }
+        let h = Media.create(Media.symbol(lib, c"mpv_create"))
+        if h == 0 { return 0 }
+        if !configure_player(lib, h, url, companion, format, wid, ms, audio, headless, nano, single_thread) {
+            Media.destroy(destroy, h)
+            return 0
+        }
+        player.store(h, .Relaxed)
+        1
+    }
+    fn stop() {
+        let h = player.swap(0, .Relaxed)
+        if h != 0 { Media.destroy(Media.symbol(module.load(.Relaxed), c"mpv_terminate_destroy"), h) }
+    }
+    fn poll(wait_ms: i32) -> i32 {
+        let h = player.load(.Relaxed)
+        if h == 0 { return 0 }
+        let wait = Media.symbol(module.load(.Relaxed), c"mpv_wait_event")
+        let delay = wait_ms.to_f64() / 1000.0
+        loop {
+            let ptr = Media.wait(wait, h, delay)
+            if ptr == 0 { return -1 }
+            // mpv owns both records until the next wait on this handle.
+            let e = std.ffi.Ptr.from_raw<PlayerEvent>(ptr).read()
+            delay = 0.0
+            if e.id == 0 { return 0 }
+            if e.id == 8 { return 1 }
+            if e.id == 1 { return 3 }
+            if e.id == 5 && e.request == 0 && e.error < 0 { return -1 }
+            if e.id == 7 {
+                if e.data == 0 { return -1 }
+                let reason = std.ffi.Ptr.from_raw<i32>(e.data).read()
+                if reason == 5 { continue }
+                if reason == 4 { return -1 }
+                return if reason == 0 { 2 } else { 3 }
+            }
+        }
+    }
+    fn time(duration: i32) -> u64 {
+        let h = player.load(.Relaxed)
+        if h == 0 { return 0 }
+        let sec: f64 = 0.0
+        let name = if duration == 1 { c"duration" } else { c"time-pos" }
+        if Media.property(Media.symbol(module.load(.Relaxed), c"mpv_get_property"), h, name, 5, mut sec) < 0 ||
+            !(sec > 0.0 && sec < 10000000000.0) { return 0 }
+        (sec * 1000.0).to_u64()
+    }
+    fn control(cmd: std.ffi.CStr, arg: std.ffi.CStr, mode: std.ffi.CStr) {
+        let h = player.load(.Relaxed)
+        if h != 0 {
+            let last = if mode.len() > 0 { mode.as_ptr() } else { 0 }
+            let _ = Media.command(Media.symbol(module.load(.Relaxed), c"mpv_command_async"), h, 1, [cmd.as_ptr(), arg.as_ptr(), last, 0])
+        }
+    }
+}

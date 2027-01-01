@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace npb
+
+// SQLite 3 ABI on Linux LP64. Each SqlSession owns its connection, statement
+// and optional staging database. SQLite copies parameters before the call returns.
+priv extern service SQLite {
+    fn db_open(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn db_close(db: u64) -> i32 = "sqlite3_close_v2"
+    fn configure(db: u64, key: i32, on: i32, previous: u64) -> i32 = "sqlite3_db_config"
+    fn limit(db: u64, key: i32, n: i32) -> i32 = "sqlite3_limit"
+    fn timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    fn exec(db: u64, text: std.ffi.CStr, cb: u64, ctx: u64, err: u64) -> i32 = "sqlite3_exec"
+    fn prepare(db: u64, text: std.ffi.CStr, size: i32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn bind(stmt: u64, index: i32, text: std.ffi.CStr, n: i32, destructor: u64) -> i32 = "sqlite3_bind_text"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn finish(stmt: u64) -> i32 = "sqlite3_finalize"
+    fn text(stmt: u64, col: i32) -> u64 = "sqlite3_column_text"
+    fn size(stmt: u64, col: i32) -> i32 = "sqlite3_column_bytes"
+    fn begin_copy(dst: u64, dst_name: std.ffi.CStr, src: u64, src_name: std.ffi.CStr) -> u64 = "sqlite3_backup_init"
+    fn copy_pages(job: u64, n: i32) -> i32 = "sqlite3_backup_step"
+    fn end_copy(job: u64) -> i32 = "sqlite3_backup_finish"
+    fn allocate(bytes: u64) -> u64 = "sqlite3_malloc64"
+    fn release(ptr: u64) = "sqlite3_free"
+    fn serialize(db: u64, name: std.ffi.CStr, mut length: i64, flags: u32) -> u64 = "sqlite3_serialize"
+    fn deserialize(db: u64, name: std.ffi.CStr, ptr: u64, length: u64, capacity: u64, flags: u32) -> i32 = "sqlite3_deserialize"
+    fn file_control(db: u64, name: std.ffi.CStr, code: i32, mut limit: i64) -> i32 = "sqlite3_file_control"
+    fn copy_in(dest: u64, data: [u8]) -> u64 = "memmove"
+    fn copy_out(@ptr mut buf: [u8], src: u64, n: u64) -> u64 = "memcpy"
+    fn create(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 = "open"
+    fn write(fd: i32, data: [u8]) -> i64 = "write"
+    fn sync(fd: i32) -> i32 = "fsync"
+    fn close(fd: i32) -> i32 = "close"
+    fn unlink(path: std.ffi.CStr) -> i32 = "unlink"
+}
+
+priv fn connect_db(path: std.ffi.CStr) -> u64 needs { SQLite } {
+    let db: u64 = 0
+    // READWRITE | CREATE | NOFOLLOW, defensive mode, untrusted schema.
+    if SQLite.db_open(path, mut db, 0x01000006, 0) != 0 ||
+        SQLite.configure(db, 1010, 1, 0) != 0 || SQLite.configure(db, 1017, 0, 0) != 0 {
+        let _ = SQLite.db_close(db)
+        return 0
+    }
+    let _ = SQLite.limit(db, 0, 8388608)
+    let _ = SQLite.timeout(db, 3000)
+    db
+}
+
+priv fn copy_database(dst: u64, src: u64) -> bool needs { SQLite } {
+    if src == 0 || dst == 0 { return false }
+    let job = SQLite.begin_copy(dst, c"main", src, c"main")
+    if job == 0 { return false }
+    let status = SQLite.copy_pages(job, -1)
+    SQLite.end_copy(job) == 0 && status == 101
+}
+
+priv layer SqlSession: Sql needs { SQLite } {
+    let db: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let stmt: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let staging: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn open(path: std.ffi.CStr) -> i32 {
+        let _ = SQLite.finish(stmt.swap(0, .Relaxed))
+        let _ = SQLite.db_close(staging.swap(0, .Relaxed))
+        let _ = SQLite.db_close(db.swap(0, .Relaxed))
+        let h = connect_db(path)
+        db.store(h, .Relaxed)
+        if h == 0 { 0 } else { 1 }
+    }
+    fn close() {
+        let _ = SQLite.finish(stmt.swap(0, .Relaxed))
+        let _ = SQLite.db_close(staging.swap(0, .Relaxed))
+        let _ = SQLite.db_close(db.swap(0, .Relaxed))
+    }
+    fn script(sql: std.ffi.CStr) -> i32 {
+        let tmp = staging.load(.Relaxed)
+        let h = if tmp == 0 { db.load(.Relaxed) } else { tmp }
+        if h != 0 && SQLite.exec(h, sql, 0, 0, 0) == 0 { 1 } else { 0 }
+    }
+    fn prepare(sql: std.ffi.CStr) -> i32 {
+        let _ = SQLite.finish(stmt.swap(0, .Relaxed))
+        let tmp = staging.load(.Relaxed)
+        let h = if tmp == 0 { db.load(.Relaxed) } else { tmp }
+        let out: u64 = 0
+        if h == 0 || SQLite.prepare(h, sql, -1, mut out, 0) != 0 || out == 0 { return 0 }
+        stmt.store(out, .Relaxed)
+        1
+    }
+    fn bind(index: i32, text: std.ffi.CStr) -> i32 {
+        let h = stmt.load(.Relaxed)
+        if h != 0 && SQLite.bind(h, index, text, -1, std.u64.MAX) == 0 { 1 } else { 0 }
+    }
+    fn step() -> i32 {
+        let h = stmt.load(.Relaxed)
+        if h == 0 { return -1 }
+        match SQLite.step(h) { 100 => 1, 101 => 0, _ => -1 }
+    }
+    fn column(index: i32, mut buf: [u8]) -> u64 {
+        let h = stmt.load(.Relaxed)
+        if h == 0 { return 0 }
+        let src = SQLite.text(h, index)
+        if src == 0 { return 0 }
+        let size = SQLite.size(h, index).to_u64()
+        let n = if size > buf.len() { buf.len() } else { size }
+        if n > 0 { let _ = SQLite.copy_out(mut buf, src, n) }
+        n
+    }
+    fn finish() { let _ = SQLite.finish(stmt.swap(0, .Relaxed)) }
+    fn stage(data: [u8]) -> i32 {
+        let n = data.len()
+        if db.load(.Relaxed) == 0 || staging.load(.Relaxed) != 0 || n < 100 || n > DB_LIMIT { return 0 }
+        if (std.bytes.to_str(data[0..15]) ?? "") != "SQLite format 3" || data[15] != 0 { return 0 }
+        let tmp = connect_db(c":memory:")
+        if tmp == 0 { return 0 }
+        staging.store(tmp, .Relaxed)
+        let ptr = SQLite.allocate(n)
+        if ptr == 0 { return 0 }
+        let _ = SQLite.copy_in(ptr, data)
+        // Standalone archive images have no WAL sidecar. SQLite owns the buffer
+        // on success and on failure with FREEONCLOSE | RESIZEABLE.
+        let _ = SQLite.copy_in(ptr + 18, [1, 1])
+        if SQLite.deserialize(tmp, c"main", ptr, n, n, 3) != 0 { return 0 }
+        let limit: i64 = 67108864
+        if SQLite.file_control(tmp, c"main", 36, mut limit) == 0 { 1 } else { 0 }
+    }
+    fn unstage() { let _ = SQLite.db_close(staging.swap(0, .Relaxed)) }
+    fn restore() -> i32 {
+        if copy_database(db.load(.Relaxed), staging.load(.Relaxed)) { 1 } else { 0 }
+    }
+    fn snapshot() -> Vec<u8> {
+        let tmp = connect_db(c":memory:")
+        if tmp == 0 { return [] }
+        let ok = copy_database(tmp, db.load(.Relaxed))
+        let length: i64 = 0
+        let src = if ok { SQLite.serialize(tmp, c"main", mut length, 0) } else { 0 }
+        let _ = SQLite.db_close(tmp)
+        if src == 0 { return [] }
+        defer SQLite.release(src)
+        if length < 100 || length > 67108864 { return [] }
+        let n = length.to_u64()
+        let bytes = Vec.filled<u8>(n, 0)
+        let _ = SQLite.copy_out(mut bytes.items.slice_mut(0, n), src, n)
+        bytes[18] = 1
+        bytes[19] = 1
+        bytes
+    }
+    fn create_file(path: std.ffi.CStr, data: [u8]) -> i32 {
+        // O_WRONLY | O_CREAT | O_EXCL, mode 0600.
+        let fd = SQLite.create(path, 193, 384)
+        if fd < 0 { return 0 }
+        let i: u64 = 0
+        while i < data.len() {
+            let n = SQLite.write(fd, data[i..data.len()])
+            if n <= 0 { break }
+            i += n.to_u64()
+        }
+        let ok = i == data.len() && SQLite.sync(fd) == 0
+        if SQLite.close(fd) == 0 && ok { return 1 }
+        let _ = SQLite.unlink(path)
+        0
+    }
+}

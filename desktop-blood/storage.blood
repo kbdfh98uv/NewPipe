@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 namespace npb
 
-priv extern service Sql {
-    fn open(path: std.ffi.CStr) -> i32 = "vt_open"
-    fn close() = "vt_close"
-    fn script(sql: std.ffi.CStr) -> i32 = "vt_script"
-    fn prepare(sql: std.ffi.CStr) -> i32 = "vt_prepare"
-    fn bind(index: i32, data: [u8]) -> i32 = "vt_bind"
-    fn step() -> i32 = "vt_step"
-    fn column(index: i32, mut buf: [u8]) -> u64 = "vt_column"
-    fn finish() = "vt_finish"
-    fn stage(data: [u8]) -> i32 = "vt_stage"
-    fn unstage() = "vt_unstage"
-    fn restore() -> i32 = "vt_restore"
-    fn snapshot() -> u64 = "vt_snapshot"
-    fn copy_snapshot(mut buf: [u8]) = "vt_copy_snapshot"
-    fn create_file(path: std.ffi.CStr, data: [u8]) -> i32 = "vt_create_file"
+priv service Sql {
+    fn open(path: std.ffi.CStr) -> i32
+    fn close()
+    fn script(sql: std.ffi.CStr) -> i32
+    fn prepare(sql: std.ffi.CStr) -> i32
+    fn bind(index: i32, text: std.ffi.CStr) -> i32
+    fn step() -> i32
+    fn column(index: i32, mut buf: [u8]) -> u64
+    fn finish()
+    fn stage(data: [u8]) -> i32
+    fn unstage()
+    fn restore() -> i32
+    fn snapshot() -> Vec<u8>
+    fn create_file(path: std.ffi.CStr, data: [u8]) -> i32
 }
 
 @derive(Copy)
@@ -34,7 +33,10 @@ priv fn prepare(sql: str, args: Vec<str>) needs { Sql } fails { StorageError } {
         if Sql.prepare(s) == 0 { fail StorageError {} }
     }
     for i in 0..args.len() {
-        if Sql.bind((i + 1).to_i32(), std.bytes.of_str(args[i])) == 0 { fail StorageError {} }
+        provide { std.mem.Arena } {
+            let .Ok(value) = try std.ffi.CStr.from_str(args[i]) else { fail StorageError {} }
+            if Sql.bind((i + 1).to_i32(), value) == 0 { fail StorageError {} }
+        }
     }
 }
 

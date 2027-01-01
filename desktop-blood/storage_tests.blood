@@ -1,7 +1,7 @@
 namespace npb
 
 test "open Room schema" {
-    provide { Sql } {
+    provide { SQLite, SqlSession } {
         open_db(":memory:")?
         defer Sql.close()
         validate_db(true)?
@@ -9,7 +9,7 @@ test "open Room schema" {
 }
 
 test "subscriptions with groups and quotes use bound parameters" {
-    provide { Sql } {
+    provide { SQLite, SqlSession } {
         open_db(":memory:")?
         defer Sql.close()
         subscribe("UC_a", "L'été", "Cine")?
@@ -24,7 +24,7 @@ test "subscriptions with groups and quotes use bound parameters" {
 }
 
 test "history and playlist are separate, ZIP backup restores progress" {
-    provide { Sql } {
+    provide { SQLite, SqlSession } {
         open_db(":memory:")?
         defer Sql.close()
         let v = Video { id: "one", title: "Una prueba", author: "Autor" }
@@ -49,17 +49,15 @@ test "history and playlist are separate, ZIP backup restores progress" {
 }
 
 priv fn snapshot_zip() -> Vec<u8> needs { Sql } fails { StorageError } {
-    let size = Sql.snapshot()
-    if size == 0 { fail StorageError {} }
-    let buf = Vec.filled<u8>(size, 0)
-    Sql.copy_snapshot(mut buf.items.slice_mut(0, size))
+    let buf = Sql.snapshot()
+    if buf.is_empty() { fail StorageError {} }
     let out = zip.Archive.new()
     if (try out.put("newpipe.db", buf, .Deflated)) is .Err(_) { fail StorageError {} }
     zip.Archive.to_bytes(out)
 }
 
 test "upgrade Room 8 in memory and reject a future version without replacing data" {
-    provide { Sql } {
+    provide { SQLite, SqlSession } {
         open_db(":memory:")?
         defer Sql.close()
         subscribe("UCdemo", "Canal", "")?
